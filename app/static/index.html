@@ -49,6 +49,9 @@
   /* activity feed — grows with the window (unlike the old fixed 420px box) */
   #feed { flex: 1; min-height: 320px; overflow-y: auto; display: flex; flex-direction: column;
           gap: 6px; font-size: 13px; }
+  /* "Show more" is the permanent last child of the feed, centered under the
+     newest visible item (hidden items are display:none and take no space) */
+  #show-more { align-self: center; margin-top: 4px; }
   /* flat system lines (polls, settings, channel changes, alert acks…) */
   .ev { padding: 6px 10px; border-radius: 6px; background: var(--panel2);
         border-left: 3px solid var(--border); word-break: break-word; }
@@ -194,9 +197,9 @@
     <h2>Live activity<button class="hlp" onclick="openHelp('activity')" title="How to read the feed">?</button></h2>
     <div class="row">
       <button class="small" onclick="pollNow()">Poll now</button>
-      <span class="hint grow">Pipeline runs automatically on the intervals set in Settings &rarr; Timing. One bubble per driver message; newest at the top.</span>
+      <span class="hint grow">Pipeline runs automatically on the intervals set in Settings &rarr; Timing. One bubble per driver message; newest at the top. The 10 newest items are shown — "Show more" reveals older ones.</span>
     </div>
-    <div id="feed"></div>
+    <div id="feed"><button id="show-more" class="small" data-sort="-Infinity" style="display:none" onclick="showMoreItems()">Show more</button></div>
   </section>
 
   <!-- RIGHT: tabs -->
@@ -448,12 +451,39 @@ function tab(name) {
 //   * system lines  — flat .ev rows (polls, settings, channel changes, acks…)
 //   * message bubbles — ONE .bubble card per driver message, created when the
 //     message is detected and updated IN PLACE as its stages land.
+// Only the newest items are SHOWN (FEED_PAGE at a time); everything older is
+// display:none'd and the "Show more" button reveals the next batch. Hidden
+// items take no space, so the button sits right under the newest visible one.
 const BUBBLE_STATUS = {
   classifying: 'Classifying…', queued: 'Queued', rechecking: 'Re-checking',
   rechecked: 'Re-checked', retrying: 'Retrying', alerted: 'Alert posted',
   failed: 'Failed', dryrun: 'Dry run', done: 'Done',
 };
 const bubbleCards = new Map();  // bubble key -> DOM node (for in-place updates)
+
+// ---------- feed pagination ----------
+const FEED_PAGE = 10;
+let feedVisible = FEED_PAGE;   // items shown so far — only ever grows ("Show more")
+
+function applyFeedVisibility() {
+  const feed = $('feed');
+  const btn = $('show-more');
+  let shown = 0, hidden = 0;
+  for (const child of feed.children) {
+    if (child.id === 'show-more') continue;   // the button is managed below
+    const vis = shown < feedVisible;
+    const want = vis ? '' : 'none';
+    if (child.style.display !== want) child.style.display = want;
+    if (vis) shown++; else hidden++;
+  }
+  const want = hidden > 0 ? '' : 'none';
+  if (btn.style.display !== want) btn.style.display = want;
+}
+
+function showMoreItems() {
+  feedVisible += FEED_PAGE;
+  applyFeedVisibility();
+}
 
 // Live countdown on queued bubbles: "⏳ fires in 9:42". One 1s ticker updates
 // every .b-count element; the fire time comes from the bubble's queued.fire_at.
@@ -527,8 +557,11 @@ function bubbleHtml(b) {
 
 function feedTrim() {
   const feed = $('feed');
-  while (feed.children.length > 400) {
-    const last = feed.removeChild(feed.lastChild);
+  // The "Show more" button is permanently the last child; cap the items above
+  // it (400 items + button = 401 children is the ceiling).
+  while (feed.children.length > 401) {
+    const last = feed.children[feed.children.length - 2];
+    feed.removeChild(last);
     if (last.dataset.key) bubbleCards.delete(last.dataset.key);
   }
 }
@@ -545,6 +578,7 @@ function feedInsert(node, sortKey) {
   }
   feed.insertBefore(node, ref);  // ref === null -> append at the end
   feedTrim();
+  applyFeedVisibility();
   feed.scrollTop = nearTop ? 0 : feed.scrollTop + (feed.scrollHeight - before);
 }
 
