@@ -23,16 +23,25 @@ distribute.
 
 **Easiest:** double-click `Start Driver Assistant.bat`. On first run it
 installs Python 3.12 itself if the machine has no Python 3.10+ (per-user
-install, no admin rights needed), then the app's Python dependencies, and — if
-Strata isn't on the machine — installs Strata itself (official installer, no
-admin rights needed). Every computer is different, so the launcher never picks
-or downloads a model for you: if Strata isn't already serving, it opens
-Strata's own setup window, where you choose the model that fits your hardware
-(the catalog marks each model fits / tight / does not fit for your graphics
-card and RAM) and download it. The app then starts in its own **native window**
-(pywebview + Windows WebView2 — no browser tab) once the server is up — or
-after 5 minutes, and it begins classifying as soon as Strata is ready. In
-Settings → Strata, **Load models** lists whatever the server is serving, so
+install, no admin rights needed), then the app's Python dependencies — and
+then the app window opens **immediately**. Nothing optional ever holds back
+startup:
+
+- **Strata is optional.** The launcher never installs it and never waits for
+  it — the app runs fully with DeepSeek or any API provider configured in
+  Settings. If Strata is *already* installed but not serving, the launcher
+  opens its setup window in the background (where you choose the model that
+  fits your hardware — the catalog marks each model fits / tight / does not
+  fit for your graphics card and RAM) and starts the app anyway; the app
+  begins classifying as soon as Strata is ready. To set Strata up on a
+  machine that doesn't have it: run the official installer once
+  (`irm https://github.com/Niko1221/Strata/releases/latest/download/install.ps1 | iex`
+  in PowerShell), then run `strata launch` to interactively pick and download
+  a model (keep the default port 8080 so the app can connect).
+- **GitHub CLI (gh)** is provisioned best-effort *after* the app window opens;
+  it never delays startup.
+
+In Settings → Strata, **Load models** lists whatever the server is serving, so
 you can point the app at your chosen model in one click.
 
 Or manually:

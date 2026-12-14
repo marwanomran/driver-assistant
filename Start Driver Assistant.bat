@@ -8,11 +8,10 @@ REM     downloads and installs Python 3.12 for the current user
 REM     (no admin rights needed)
 REM  2. Installs app dependencies (incl. pywebview) on first run only,
 REM     then verifies pywebview really imported
-REM  3. Installs Strata if it is not on this machine
-REM  4. If Strata is not serving, opens its interactive setup window so you
-REM     pick the model that fits THIS computer (nothing is pre-chosen or
-REM     pre-downloaded), then downloads it
-REM  5. Starts Driver Assistant in its own native app window
+REM  3. Strata (OPTIONAL local AI) is never installed or awaited here:
+REM     if it is already installed but not serving, its window opens in
+REM     the background and the app starts immediately anyway
+REM  4. Starts Driver Assistant in its own native app window
 REM ============================================================
 cd /d "%~dp0"
 
@@ -78,65 +77,27 @@ pause
 exit /b 1
 
 :strata_install
-REM ---------- 3. Strata: install if missing ----------
+REM ---------- 3. Strata: OPTIONAL - never blocks or fails the app ----------
+REM The app runs fully with DeepSeek or any API provider configured in
+REM Settings. Nothing here installs Strata or downloads a model, so a
+REM machine that will use an API provider starts in seconds.
 set "STRATA_CLI=%LOCALAPPDATA%\Strata\terminal\current\bin\strata.cmd"
-if exist "%STRATA_CLI%" goto strata_server
-echo [setup] Strata was not found - installing it now (no admin rights needed)...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm -TimeoutSec 120 https://github.com/Niko1221/Strata/releases/latest/download/install.ps1 | iex"
-if exist "%STRATA_CLI%" goto strata_server
-echo [error] Strata installation failed.
-echo         Open PowerShell and run the official installer, then start this file again:
-echo         irm https://github.com/Niko1221/Strata/releases/latest/download/install.ps1 ^| iex
-pause
-exit /b 1
-
-:strata_server
-REM ---------- 4. Strata server: start in its own window if not up ----------
+if not exist "%STRATA_CLI%" goto app
 call :strata_up
 if not errorlevel 1 goto app
-echo [strata] Strata is not serving yet.
-
-:launch_strata
-REM Interactive setup - every computer is different, so no model is
-REM pre-chosen or pre-downloaded here. The Strata screens list any saved
-REM presets first; a new machine goes through the model catalog, which marks
-REM each model fits / tight / does not fit for this graphics card and RAM,
-REM then downloads what you picked.
-echo [strata] Opening the Strata window - choose a model for this computer...
-echo [strata]   Arrows select, Enter continues, ? explains a screen, q quits.
-echo [strata]   Tip: keep the defaults - port 8080 - so the app can connect.
+echo [strata] Strata is installed but not serving yet - opening it in its own
+echo [strata] window (pick/download a model there; keep port 8080). The app
+echo [strata] starts NOW and begins classifying once Strata is ready.
 start "Strata" cmd /k call "%STRATA_CLI%" launch
 
-:wait_loop
-echo [strata] Waiting for the server - up to 5 minutes.
-echo [strata] Choose/download in the Strata window if needed; the app starts
-echo [strata] anyway and begins classifying once Strata is ready.
-set /a waits=0
-:wait_inner
-call :strata_up
-if not errorlevel 1 goto strata_ready
-set /a waits+=1
-if %waits% lss 60 goto wait_tick
-goto strata_timeout
-:wait_tick
-ping -n 6 127.0.0.1 >nul
-goto wait_inner
-
-:strata_ready
-echo [ok] Strata is ready at http://127.0.0.1:8080
-goto app
-
-:strata_timeout
-echo [warn] Strata is still loading after 5 minutes - starting the app anyway.
-echo [warn] It will begin classifying once Strata is ready.
-
 :app
-REM ---------- 5. Driver Assistant (native app window, no browser) ----------
-REM Best-effort GitHub CLI (gh) provisioning BEFORE the app opens. The app
-REM updates via git; gh is optional repo tooling. This must never block or
-REM break the app — if gh is present or cannot be installed, it just continues.
-call :gh_ensure
+REM ---------- 4. Driver Assistant (native app window, no browser) ----------
+REM The app window opens IMMEDIATELY once dependencies are present — nothing
+REM optional (Strata, gh) runs before it. Best-effort GitHub CLI (gh)
+REM provisioning happens AFTER: the app updates via git; gh is optional
+REM repo tooling and must never delay or break startup.
 start "Driver Assistant" cmd /k call "%PYCMD%" desktop.py
+call :gh_ensure
 exit /b 0
 
 REM ---------- subroutine: is the Strata server responding? ----------
