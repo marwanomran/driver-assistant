@@ -6,14 +6,18 @@ REM
 REM  1. Python (app needs 3.10+): if it is not installed, this
 REM     downloads and installs Python 3.12 for the current user
 REM     (no admin rights needed)
-REM  2. Self-update (git copies only): if this folder is a git working copy
+REM  2. Git (needed for self-updates): if git is missing, install it now
+REM     (winget, else the official per-user installer; capped at 3 min,
+REM     never fatal). Startup may briefly wait on this so a machine
+REM     missing git can still self-update on this very launch.
+REM  3. Self-update (git copies only): if this folder is a git working copy
 REM     and a newer release exists, it updates FIRST and reopens itself, so
 REM     an old install always ends up on the latest version. Never blocks
-REM     startup - no git / not a repo / offline / diverged history all just
+REM     startup - not a repo / offline / diverged history all just
 REM     start the app as-is.
-REM  3. Installs app dependencies (incl. pywebview) on first run only,
+REM  4. Installs app dependencies (incl. pywebview) on first run only,
 REM     then verifies pywebview really imported
-REM  4. Starts Driver Assistant in its own native app window
+REM  5. Starts Driver Assistant in its own native app window
 REM
 REM  Strata (OPTIONAL local AI) is handled entirely by the app itself: when
 REM  it is the active provider and not serving, the app starts it in the
@@ -48,7 +52,7 @@ echo [setup] Installing Python for this user (no admin needed)...
 del "%PYINSTALLER%" >nul 2>nul
 REM The installer puts Python here; PrependPath updates PATH for future sessions.
 set "PYCMD=%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
-if exist "%PYCMD%" goto check_update
+if exist "%PYCMD%" goto git_step
 echo [error] Python installation did not complete.
 echo         Install Python 3.10+ manually from https://www.python.org/downloads/ and try again.
 pause
@@ -56,12 +60,24 @@ exit /b 1
 
 :py_from_launcher
 for /f "delims=" %%p in ('py -3 -c "import sys;print(sys.executable)"') do set "PYCMD=%%p"
-if defined PYCMD goto check_update
+if defined PYCMD goto git_step
 set "PYCMD=py"
-goto check_update
+goto git_step
 
 :py_from_path
 set "PYCMD=python"
+
+:git_step
+REM ---------- 2. Git (needed for self-update; installed if missing) ----------
+REM Git is only needed to UPDATE this copy, never to run it - but without it
+REM a clone can never self-update. Best effort: the script caps itself at
+REM 180 s and every failure path exits 0, so startup always continues.
+if exist "%~dp0scripts\git_ensure.ps1" powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\git_ensure.ps1"
+REM Make git usable in THIS session: a fresh install updates the registry
+REM PATH, but this cmd session started before it existed. Prepend the known
+REM install dirs so the update check below (and the app itself) find git.
+if exist "%ProgramFiles%\Git\cmd\git.exe" set "PATH=%ProgramFiles%\Git\cmd;%PATH%"
+if exist "%LOCALAPPDATA%\Programs\Git\cmd\git.exe" set "PATH=%LOCALAPPDATA%\Programs\Git\cmd;%PATH%"
 
 :check_update
 REM ---------- 2. Self-update (git copies only; best effort, never blocks) ----------

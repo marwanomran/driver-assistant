@@ -30,11 +30,13 @@ startup:
 - **It keeps itself up to date.** When the app folder is a git clone of the
   repository, the launcher checks for a newer release on every launch. If one
   exists it updates first (a few seconds), then opens the updated app, and the
-  activity feed reports the result. Anything unexpected — no git installed, a
-  plain folder copy, no network, or diverged history — simply starts the app
-  as-is, so updates can never hold back startup. Updating through the app
-  (Settings → Updates → **Update now**) also updates the launcher itself, so
-  every copy gets this behavior after its first update.
+  activity feed reports the result. If git itself is missing it is installed
+  first (winget, else the official per-user installer — no admin needed, capped
+  at 3 minutes, never fatal). Anything else unexpected — a plain folder copy,
+  no network, or diverged history — simply starts the app as-is, so updates can
+  never hold back startup. Updating through the app (Settings → Updates →
+  **Update now**) also updates the launcher itself, so every copy gets this
+  behavior after its first update.
 - **Strata is optional.** Nothing Strata-related ever holds back startup —
   the app runs fully with DeepSeek or any API provider configured in Settings.
   The **app itself** handles Strata: if Strata is the active provider and its
@@ -84,9 +86,10 @@ plain **git fast-forwards** — no zips, no installers.
 - **The launcher self-updates on every launch.** If the app folder is a git
   working copy, `Start Driver Assistant.bat` checks for a newer release before
   opening the app; if one exists it fast-forwards first and then opens the
-  updated app (the feed reports the result). This never holds back startup —
-  no git, a plain folder, no network, or diverged history all just start the
-  app as-is.
+  updated app (the feed reports the result). Git is a required dependency for
+  this: when it is missing the launcher installs it first (best effort, capped
+  at 3 minutes). Beyond that, nothing ever holds back startup — a plain folder,
+  no network, or diverged history all just start the app as-is.
 - **Checking:** while the app runs it checks the remote in the background (at
   most once per 30 minutes). If a newer version exists, a feed event appears and
   the Settings → Updates banner offers **Update now** — a running app never
@@ -215,10 +218,13 @@ scripts/
   launcher_update_check.ps1  # pre-start check: is this git copy behind origin?
   launcher_update_apply.ps1  # detached apply: fast-forward, refresh deps,
                              # write outcome, relaunch via the .bat
+  git_ensure.ps1             # pre-start git provisioning: install git if
+                             # missing (winget -> official per-user installer)
 tests/
   test_pipeline.py     # mocked Slack/AI unit tests + read-only guard
   test_updater.py      # git update flow vs a local bare remote (no network)
   test_launcher_update.py  # launcher self-update scripts vs fake repos (no network)
+  test_git_ensure.py       # git provisioning decision tree (hermetic, no install)
   test_strata_launch.py    # Strata auto-launch hook (fake CLI, hermetic)
   test_live_strata.py  # live classification smoke test (Strata)
 extracted/
