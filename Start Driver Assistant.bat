@@ -9,8 +9,9 @@ REM     (no admin rights needed)
 REM  2. Installs app dependencies (incl. pywebview) on first run only,
 REM     then verifies pywebview really imported
 REM  3. Installs Strata if it is not on this machine
-REM  4. Starts Strata in its own window if it is not serving
-REM     (first run may download the engine + model - large)
+REM  4. If Strata is not serving, opens its interactive setup window so you
+REM     pick the model that fits THIS computer (nothing is pre-chosen or
+REM     pre-downloaded), then downloads it
 REM  5. Starts Driver Assistant in its own native app window
 REM ============================================================
 cd /d "%~dp0"
@@ -96,19 +97,20 @@ if not errorlevel 1 goto app
 echo [strata] Strata is not serving yet.
 
 :launch_strata
-set "PRESET_FILE=%APPDATA%\Strata\launch-presets\qwen4-gsq-iq3_xxs.json"
-echo [strata] Starting Strata in its own window...
-echo [strata] First run may download the engine and model - this can take a while.
-if exist "%PRESET_FILE%" goto launch_preset
-REM No saved preset on this machine: launch from the catalog instead.
-start "Strata" cmd /k call "%STRATA_CLI%" launch --family qwen4-35b-a3b --model gsq-rco-iq3_xxs --yes --no-tui
-goto wait_loop
-
-:launch_preset
-start "Strata" cmd /k call "%STRATA_CLI%" launch --preset Qwen4-GSQ-IQ3_XXS --yes --no-tui
+REM Interactive setup - every computer is different, so no model is
+REM pre-chosen or pre-downloaded here. The Strata screens list any saved
+REM presets first; a new machine goes through the model catalog, which marks
+REM each model fits / tight / does not fit for this graphics card and RAM,
+REM then downloads what you picked.
+echo [strata] Opening the Strata window - choose a model for this computer...
+echo [strata]   Arrows select, Enter continues, ? explains a screen, q quits.
+echo [strata]   Tip: keep the defaults - port 8080 - so the app can connect.
+start "Strata" cmd /k call "%STRATA_CLI%" launch
 
 :wait_loop
-echo [strata] Waiting for the model to load (up to 5 minutes)...
+echo [strata] Waiting for the server - up to 5 minutes.
+echo [strata] Choose/download in the Strata window if needed; the app starts
+echo [strata] anyway and begins classifying once Strata is ready.
 set /a waits=0
 :wait_inner
 call :strata_up

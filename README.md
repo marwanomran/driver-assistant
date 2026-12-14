@@ -25,10 +25,15 @@ distribute.
 installs Python 3.12 itself if the machine has no Python 3.10+ (per-user
 install, no admin rights needed), then the app's Python dependencies, and — if
 Strata isn't on the machine — installs Strata itself (official installer, no
-admin rights needed) and starts it in its own window, waiting for the model to
-load (first time this downloads the engine + model, which is large). If Strata
-is already serving, it just starts the app in its own **native window**
-(pywebview + Windows WebView2 — no browser tab).
+admin rights needed). Every computer is different, so the launcher never picks
+or downloads a model for you: if Strata isn't already serving, it opens
+Strata's own setup window, where you choose the model that fits your hardware
+(the catalog marks each model fits / tight / does not fit for your graphics
+card and RAM) and download it. The app then starts in its own **native window**
+(pywebview + Windows WebView2 — no browser tab) once the server is up — or
+after 5 minutes, and it begins classifying as soon as Strata is ready. In
+Settings → Strata, **Load models** lists whatever the server is serving, so
+you can point the app at your chosen model in one click.
 
 Or manually:
 
@@ -92,8 +97,10 @@ update endpoint degrades gracefully.
    known channel IDs by ID instead (scanning then tells you to do exactly that).
 3. **Settings** → pick the AI provider. Click **Load models** to list the
    models available on the provider and pick one from the dropdown (or type a
-   name manually). Strata is live on this machine; LM Studio was offline during
-   the build. Cloud alternatives are built in — paste an API key to activate:
+   name manually). Strata serves whatever model you launched; if you turned on
+   an API key in Strata's access screen, paste the same key into the Strata
+   card. LM Studio was offline during the build. Cloud alternatives are built
+   in — paste an API key to activate:
    - **DeepSeek** — key from platform.deepseek.com (very cheap per message)
    - **Kimi / Moonshot** — key from platform.kimi.ai (or platform.moonshot.cn)
    - **Qwen / DashScope** — key from Alibaba Cloud Model Studio; international
