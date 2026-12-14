@@ -616,6 +616,33 @@ class Pipeline:
                 outcome=f"Waiting {mins} min before re-check "
                         f"(app restarted while queued)")
 
+    async def recover_stuck_bubbles(self) -> None:
+        """Finalize bubbles left at 'classifying' by a previous run.
+
+        A persisted bubble can only still be 'classifying' when the previous
+        run ended before finalizing the message: the app was closed or killed
+        mid-processing (older builds also never finalized live-mode 'log'
+        messages, which left them spinning forever). The message is already
+        marked seen, so it will never be reprocessed — finalize the bubble
+        here so the feed tells the truth instead of spinning forever."""
+        for key, bub in db.load_bubbles().items():
+            if bub.get("status") != "classifying":
+                continue
+            result = bub.get("result") or {}
+            if result:
+                # Classification completed, outcome never written: finalize
+                # exactly like the normal 'log' path does.
+                qt = result.get("query_type") or "?"
+                await feed.update_bubble(
+                    key, status="done",
+                    outcome=f"logged — no action needed ({qt})")
+            else:
+                # Killed mid-classification: it was never classified at all.
+                await feed.update_bubble(
+                    key, status="failed",
+                    error="Interrupted by app restart — classification never "
+                          "completed (message already seen; not reprocessed)")
+
     async def stop(self) -> None:
         self.running = False
         for t in self._tasks:
@@ -929,6 +956,16 @@ class Pipeline:
                 queued={"fire_at": fire_at, "delay_minutes": mins},
                 outcome=f"waiting {mins} min for the thread re-check "
                         f"(fires {time.strftime('%H:%M', time.localtime(fire_at))})")
+        elif action == "log":
+            # Classified, no action needed: finalize the bubble and record the
+            # decision. This branch used to be missing, so in LIVE mode the
+            # bubble stayed at "classifying" forever and no decision was
+            # logged — the feed looked like everything reverted on restart.
+            db.log_decision(ts, channel["id"], channel.get("name", ""),
+                            sender, text, link, cls, "log")
+            await feed.update_bubble(
+                key, status="done",
+                outcome=f"logged — no action needed ({cls.get('query_type', '?')})")
 
     async def check_delayed_queue(self) -> None:
         now = time.time()

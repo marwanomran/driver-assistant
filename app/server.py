@@ -116,6 +116,10 @@ async def _startup():
     # Recreate feed bubbles for still-pending delayed alerts (queue is in
     # SQLite and survives restarts; the bubbles were in memory only).
     await pipeline.restore_queued_bubbles()
+    # Finalize bubbles left spinning at 'classifying' by a previous run
+    # (killed mid-processing, or older builds that never finalized 'log'
+    # messages). Runs after queued seeding so queue items stay 'queued'.
+    await pipeline.recover_stuck_bubbles()
     pipeline.start()
     await feed.publish("startup", "Driver Assistant started (dry-run by default)")
     # Announce a completed self-update (written by the detached updater script)

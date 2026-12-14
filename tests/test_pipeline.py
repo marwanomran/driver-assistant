@@ -1906,6 +1906,119 @@ def test_queued_bubbles_seeded_on_startup():
     print("queued bubble seeding on startup OK")
 
 
+def test_log_action_finalizes_bubble():
+    """LIVE mode: a message classified as 'no action needed' (route 'log')
+    must finalize the bubble as Done and record a 'log' decision. This path
+    used to fall through silently, leaving the bubble stuck at 'classifying'
+    forever and nothing in the decisions tab."""
+    from app.activity import feed
+
+    db.init_db()
+    orig_chat = ai_client.chat
+    try:
+        db.set_setting("dry_run", False)
+        db.set_setting("slack_token", "xoxb-fake")
+        db.set_setting("active_provider", "strata")
+        db.set_setting("providers", {"strata": {"label": "Strata (local)",
+                                                "base_url": "http://127.0.0.1:1/v1",
+                                                "api_key": "", "model": "m"}})
+
+        async def fake_chat(provider_cfg, system_prompt, user_text, **kw):
+            return ("Query type: Dispatch\nRequires attention: no\n"
+                    "Wait 10 minutes: no\nAlert now: no\n"
+                    "Reasoning: routine update.\nLink: link")
+        ai_client.chat = fake_chat
+        p = Pipeline()
+
+        class FakeClient:
+            async def history(self, cid, oldest=None, limit=50):
+                return []
+
+            @staticmethod
+            def permalink(cid, ts, domain=""):
+                return f"https://x/archives/{cid}/p{ts.replace('.', '')}"
+
+            async def auth_test(self):
+                return {"url": "https://x"}
+
+        async def run():
+            await feed.clear_persisted()
+            await p.process_message({"id": "C901", "name": "901-test"},
+                                    {"ts": "901.001", "text": "[Sam] ok",
+                                     "user": "u1"}, FakeClient())
+            bub = next((b for b in feed.bubbles_snapshot()
+                        if b["key"] == "C901:901.001"), None)
+            assert bub, feed.bubbles_snapshot()
+            assert bub.get("status") == "done", bub.get("status")
+            assert "no action needed" in bub.get("outcome", ""), bub.get("outcome")
+            decs = [d for d in db.recent_decisions() if d["ts"] == "901.001"]
+            assert decs and decs[0]["action"] == "log", decs
+
+        asyncio.run(run())
+        print("log action finalizes bubble (live mode) OK")
+    finally:
+        ai_client.chat = orig_chat
+        db.set_setting("dry_run", True)
+        asyncio.run(feed.clear_persisted())
+
+
+def test_stuck_bubbles_recovered_on_startup():
+    """Startup recovery: persisted bubbles still at 'classifying' (the app was
+    killed mid-processing, or an old build never finalized 'log' messages) get
+    finalized — Done when the classification result exists, Failed when it
+    doesn't. Finalized or queued bubbles are never touched."""
+    from app.activity import feed
+
+    db.init_db()
+
+    async def run():
+        await feed.clear_persisted()
+        # classified, but the outcome was never written (the old 'log' gap)
+        await feed.update_bubble("C900:900.001", created=900.001,
+                                 text="[Sam] ok", channel_name="900-sam",
+                                 sender="U900", status="classifying",
+                                 result={"query_type": "Dispatch"})
+        # killed mid-classification: no result yet
+        await feed.update_bubble("C900:900.002", created=900.002,
+                                 text="[Sam] eta?", channel_name="900-sam",
+                                 sender="U900", status="classifying")
+        # already finalized / waiting: must not be touched
+        await feed.update_bubble("C900:900.003", created=900.003,
+                                 text="[Sam] done", channel_name="900-sam",
+                                 sender="U900", status="done",
+                                 outcome="logged — no action needed (Dispatch)")
+        await feed.update_bubble("C900:900.004", created=900.004,
+                                 text="[Sam] waiting", channel_name="900-sam",
+                                 sender="U900", status="queued",
+                                 queued={"fire_at": 900.004 + 600,
+                                         "delay_minutes": 10})
+
+        p = Pipeline()
+        await p.recover_stuck_bubbles()
+
+        snaps = {b["key"]: b for b in feed.bubbles_snapshot()}
+        assert len(snaps) == 4, snaps
+        b1 = snaps["C900:900.001"]
+        assert b1["status"] == "done", b1["status"]
+        assert "no action needed" in b1.get("outcome", ""), b1.get("outcome")
+        assert "Dispatch" in b1.get("outcome", ""), b1.get("outcome")
+        b2 = snaps["C900:900.002"]
+        assert b2["status"] == "failed", b2["status"]
+        assert "restart" in b2.get("error", ""), b2.get("error")
+        assert snaps["C900:900.003"]["status"] == "done"
+        assert snaps["C900:900.003"]["outcome"] == \
+            "logged — no action needed (Dispatch)"
+        assert snaps["C900:900.004"]["status"] == "queued"
+
+    asyncio.run(run())
+
+    async def cleanup():
+        await feed.clear_persisted()
+
+    asyncio.run(cleanup())
+    print("stuck bubble recovery on startup OK")
+
+
 _SECRET_PATTERNS = [
     r"xox[baprs]-[A-Za-z0-9-]{10,}",          # Slack tokens (real-shaped only)
     r"sk-ant-[A-Za-z0-9_-]{20,}",             # Anthropic API key
@@ -2013,6 +2126,8 @@ if __name__ == "__main__":
     test_reactions_in_ai_context()
     test_feed_persistence_survives_restart()
     test_queued_bubbles_seeded_on_startup()
+    test_log_action_finalizes_bubble()
+    test_stuck_bubbles_recovered_on_startup()
     test_no_secrets_in_tracked_files()
     test_thread_prompt_afterhours_rules_and_migration()
     print("\nALL TESTS PASSED")
