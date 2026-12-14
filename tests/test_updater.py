@@ -1,0 +1,197 @@
+"""Tests for the git-based self-update (app/updater.py).
+
+Runs with a throwaway data dir + a LOCAL BARE REPO as the fake remote, so the
+end-to-end flow (clone -> commit to remote -> app detects -> gates pass) works
+without any network. Run: python tests/test_updater.py
+"""
+import os
+import subprocess
+import sys
+import tempfile
+
+_tmp = tempfile.mkdtemp(prefix="da_upd_")
+os.environ["DA_DATA_DIR"] = _tmp
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from app import config, db  # noqa: E402
+config.DB_PATH = os.path.join(_tmp, "test.db")
+db.init_db()
+
+from app import updater  # noqa: E402
+
+_GIT_FLAGS = ["-c", "user.name=Test", "-c", "user.email=test@test.local"]
+
+
+def _git(args, cwd):
+    proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True,
+                          text=True, timeout=60)
+    assert proc.returncode == 0, f"git {args} failed: {proc.stderr}"
+    return proc.stdout.strip()
+
+
+def _write(path, text):
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def test_version_and_status_non_repo():
+    """A folder that is not a git repo degrades gracefully everywhere."""
+    plain = tempfile.mkdtemp(prefix="da_plain_", dir=_tmp)
+    cwd = os.getcwd()
+    try:
+        os.chdir(plain)
+        ver = updater.version_string()
+        assert ver["repo"] is False and ver["version"] == "dev"
+        st = updater.check(force=True)
+        assert st["status"] == "repo=false"
+        gates = updater.update_gates()
+        assert gates["ok"] is False and "not a git repository" in gates["reason"]
+        res = updater.write_update_script()
+        assert res["ok"] is False
+    finally:
+        os.chdir(cwd)
+    print("non-repo graceful degradation OK")
+
+
+def test_git_flow_end_to_end():
+    """Bare remote + clone: up-to-date -> new commit -> update detected ->
+    gates pass -> apply writes the updater script + state file."""
+    root = tempfile.mkdtemp(prefix="da_repo_", dir=_tmp)
+    bare = os.path.join(root, "remote.git")
+    work = os.path.join(root, "work")
+    _git(["init", "--bare", "-b", "main", bare], root)
+    _git(["clone", bare, work], root)
+    _write(os.path.join(work, "a.txt"), "v1\n")
+    _git(_GIT_FLAGS + ["add", "-A"], work)
+    _git(_GIT_FLAGS + ["commit", "-m", "init"], work)
+    _git(["branch", "-M", "main"], work)
+    _git(["push", "-u", "origin", "main"], work)
+    _git(_GIT_FLAGS + ["tag", "v1.0.0"], work)
+    _git(["push", "origin", "v1.0.0"], work)
+
+    cwd = os.getcwd()
+    try:
+        os.chdir(work)
+        ver = updater.version_string()
+        assert ver["repo"] is True and ver["tag"] == "v1.0.0", ver
+
+        st = updater.check(force=True)
+        assert st["status"] == "ok", st
+
+        # Remote gets a new commit (simulating the next release).
+        _write(os.path.join(bare, "..", "seed.txt"), "seed\n")
+        seed = os.path.join(root, "seed")
+        _git(["clone", bare, seed], root)
+        _write(os.path.join(seed, "b.txt"), "v2\n")
+        _git(_GIT_FLAGS + ["add", "-A"], seed)
+        _git(_GIT_FLAGS + ["commit", "-m", "v2"], seed)
+        _git(["push", "origin", "main"], seed)
+        _git(_GIT_FLAGS + ["tag", "v1.0.1"], seed)
+        _git(["push", "origin", "v1.0.1"], seed)
+
+        st = updater.check(force=True)
+        assert st["status"] == "update", st
+        assert st["behind"] == 1, st
+
+        gates = updater.update_gates()
+        assert gates["ok"] is True and gates["behind"] == 1, gates
+
+        # Apply: writes the detached updater script + snapshots requirements.
+        _write(os.path.join(work, "requirements.txt"), "fastapi\n")
+        res = updater.write_update_script()
+        assert res["ok"] is True, res
+        script = os.path.join(config.DATA_DIR, "update_apply.ps1")
+        assert os.path.exists(script), "updater script was not written"
+        content = open(script, encoding="utf-8").read()
+        assert "git pull --ff-only" in content
+        assert work.replace("\\", "/") in content or work in content
+        assert os.path.exists(os.path.join(config.DATA_DIR, "requirements.before.txt"))
+
+        # State file round-trip.
+        assert updater.read_update_result() is None
+        _write(os.path.join(config.DATA_DIR, updater.UPDATE_STATE_NAME),
+               '{"status": "updated", "detail": "Repository updated.", "ts": "x"}')
+        result = updater.read_update_result()
+        assert result["status"] == "updated" and "Repository updated" in result["detail"]
+        updater.clear_update_result()
+        assert updater.read_update_result() is None
+    finally:
+        os.chdir(cwd)
+    print("git update flow (clone -> remote commit -> detect -> gates -> apply) OK")
+
+
+def test_dirty_tree_and_diverged_blocked():
+    """Gates block updates when the tree is dirty or local commits diverge."""
+    root = tempfile.mkdtemp(prefix="da_gate_", dir=_tmp)
+    bare = os.path.join(root, "remote.git")
+    work = os.path.join(root, "work")
+    _git(["init", "--bare", "-b", "main", bare], root)
+    _git(["clone", bare, work], root)
+    _write(os.path.join(work, "a.txt"), "v1\n")
+    _git(_GIT_FLAGS + ["add", "-A"], work)
+    _git(_GIT_FLAGS + ["commit", "-m", "init"], work)
+    _git(["branch", "-M", "main"], work)
+    _git(["push", "-u", "origin", "main"], work)
+
+    # updater.* resolves the repo from the CURRENT directory, so chdir into work.
+    cwd = os.getcwd()
+    os.chdir(work)
+    try:
+        # Dirty tree: uncommitted change blocks the update.
+        _write(os.path.join(work, "a.txt"), "dirty\n")
+        gates = updater.update_gates()
+        assert gates["ok"] is False and "clean" in gates["reason"], gates
+        _git(_GIT_FLAGS + ["checkout", "--", "a.txt"], work)
+
+        # Local commit + remote commit: diverged -> blocked, not fast-forwardable.
+        seed = os.path.join(root, "seed")
+        _git(["clone", bare, seed], root)
+        _write(os.path.join(seed, "b.txt"), "remote\n")
+        _git(_GIT_FLAGS + ["add", "-A"], seed)
+        _git(_GIT_FLAGS + ["commit", "-m", "remote"], seed)
+        _git(["push", "origin", "main"], seed)
+        _write(os.path.join(work, "c.txt"), "local\n")
+        _git(_GIT_FLAGS + ["add", "-A"], work)
+        _git(_GIT_FLAGS + ["commit", "-m", "local"], work)
+        gates = updater.update_gates()
+        assert gates["ok"] is False and "diverge" in gates["reason"], gates
+        st = updater.check(force=True)
+        assert st["status"] == "diverged", st
+        print("dirty-tree + diverged gates OK")
+    finally:
+        os.chdir(cwd)
+
+
+def test_throttle():
+    """Background checks are throttled; forced checks always run."""
+    root = tempfile.mkdtemp(prefix="da_thr_", dir=_tmp)
+    bare = os.path.join(root, "remote.git")
+    work = os.path.join(root, "work")
+    _git(["init", "--bare", "-b", "main", bare], root)
+    _git(["clone", bare, work], root)
+    _write(os.path.join(work, "a.txt"), "v1\n")
+    _git(_GIT_FLAGS + ["add", "-A"], work)
+    _git(_GIT_FLAGS + ["commit", "-m", "init"], work)
+    _git(["branch", "-M", "main"], work)
+    _git(["push", "-u", "origin", "main"], work)
+
+    cwd = os.getcwd()
+    try:
+        os.chdir(work)
+        st1 = updater.check(force=True)
+        assert st1["status"] == "ok", st1
+        st2 = updater.check(force=False)   # throttled (just checked)
+        assert st2["status"] == "throttled", st2
+        st3 = updater.check(force=True)    # forced -> runs again
+        assert st3["status"] == "ok", st3
+    finally:
+        os.chdir(cwd)
+    print("check throttling OK")
+
+
+if __name__ == "__main__":
+    test_version_and_status_non_repo()
+    test_git_flow_end_to_end()
+    test_dirty_tree_and_diverged_blocked()
+    test_throttle()
+    print("\nALL UPDATER TESTS PASSED")

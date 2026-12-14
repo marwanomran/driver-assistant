@@ -130,6 +130,10 @@ echo [warn] It will begin classifying once Strata is ready.
 
 :app
 REM ---------- 5. Driver Assistant (native app window, no browser) ----------
+REM Best-effort GitHub CLI (gh) provisioning BEFORE the app opens. The app
+REM updates via git; gh is optional repo tooling. This must never block or
+REM break the app — if gh is present or cannot be installed, it just continues.
+call :gh_ensure
 start "Driver Assistant" cmd /k call "%PYCMD%" desktop.py
 exit /b 0
 
@@ -143,3 +147,24 @@ exit /b %errorlevel%
 :up_curl
 curl -s -m 3 -o nul http://127.0.0.1:8080/v1/models
 exit /b %errorlevel%
+
+REM ---------- subroutine: ensure GitHub CLI (gh) is available (best effort) ----------
+REM Optional provisioning only. Never returns an error that stops the app:
+REM every failure path exits 0 so the launcher continues to the app window.
+:gh_ensure
+where gh >nul 2>nul
+if not errorlevel 1 exit /b 0
+REM Already installed but not on this session's PATH yet.
+if exist "%ProgramFiles%\GitHub CLI\gh.exe" exit /b 0
+echo [setup] GitHub CLI (gh) was not found - installing it (optional, best effort)...
+where winget >nul 2>nul
+if errorlevel 1 (
+  echo [warn] winget is not available - skipping the optional GitHub CLI install.
+  exit /b 0
+)
+winget install --id GitHub.cli -e --silent --accept-source-agreements --accept-package-agreements >nul 2>nul
+where gh >nul 2>nul
+if not errorlevel 1 exit /b 0
+if exist "%ProgramFiles%\GitHub CLI\gh.exe" exit /b 0
+echo [warn] GitHub CLI could not be installed automatically - it is optional and the app will still run.
+exit /b 0

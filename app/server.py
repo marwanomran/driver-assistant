@@ -30,6 +30,7 @@ from .prompt import (DEFAULT_SYSTEM_PROMPT, DEFAULT_THREAD_PROMPT,
                      LEGACY_THREAD_PROMPT)
 from . import slack_client
 from .slack_client import SlackReadOnlyClient
+from . import updater
 
 app = FastAPI(title="Driver Assistant")
 
@@ -116,6 +117,29 @@ async def _startup():
     await pipeline.restore_queued_bubbles()
     pipeline.start()
     await feed.publish("startup", "Driver Assistant started (dry-run by default)")
+    # Announce a completed self-update (written by the detached updater script)
+    result = updater.read_update_result()
+    if result:
+        updater.clear_update_result()
+        if result.get("status") == "updated":
+            await feed.publish("update", f"Updated to {result.get('detail', 'latest version')}", result)
+        else:
+            await feed.publish("update", f"Update failed: {result.get('detail', 'unknown error')}", result)
+    # Background update check (throttled, notify-only). If behind, publish a
+    # feed event; the UI banner is driven by /api/update/status on load.
+    asyncio.create_task(_update_startup_check())
+
+
+async def _update_startup_check():
+    try:
+        await asyncio.sleep(3)
+        status = updater.check(force=False)
+        if status.get("status") == "update":
+            await feed.publish("update",
+                              f"Update available — {status.get('behind', 0)} commit(s) behind. "
+                              f"Open Settings → Updates to update now.", status)
+    except Exception:
+        pass  # updates must never disturb the app
 
 
 @app.on_event("shutdown")
@@ -426,6 +450,46 @@ async def reset_to_defaults():
     pipeline.start()
     await feed.publish("reset", "All settings reset to defaults — database recreated")
     return {"ok": True}
+
+
+# ---------------- updates ----------------
+
+@app.get("/api/update/status")
+async def update_status():
+    """Current version + whether an update is available (throttled git fetch)."""
+    ver = updater.version_string()
+    status = updater.check(force=False)
+    return {"version": ver, "status": status}
+
+
+@app.post("/api/update/check")
+async def update_check():
+    """Force a fresh check (ignores the throttle)."""
+    status = updater.check(force=True)
+    if status.get("status") == "update":
+        await feed.publish("update", status.get("message", "Update available"), status)
+    elif status.get("status") == "diverged":
+        await feed.publish("update", status.get("message", "Update blocked"), status)
+    return status
+
+
+@app.post("/api/update/apply")
+async def update_apply():
+    """Run safety gates, then hand off to the detached updater script.
+
+    Notify-only by design: the app does NOT restart on its own. When the user
+    clicks Update now, the gates must pass (clean tree, fast-forward, no local
+    divergence) before the updater script is launched; the app then closes."""
+    gates = updater.update_gates()
+    if not gates.get("ok"):
+        await feed.publish("update", f"Update blocked: {gates.get('reason', 'unknown')}", gates)
+        return JSONResponse(status_code=400, content={"ok": False, "error": gates.get("reason")})
+    result = updater.write_update_script()
+    if not result.get("ok"):
+        await feed.publish("update", f"Update failed: {result.get('error', 'unknown')}", result)
+        return JSONResponse(status_code=500, content={"ok": False, "error": result.get("error")})
+    await feed.publish("update", "Update started — the app will close, update, and reopen.", result)
+    return {"ok": True, "message": result.get("message", "Update started.")}
 
 
 # ---------------- alert sound ----------------

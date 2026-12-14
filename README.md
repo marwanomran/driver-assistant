@@ -52,6 +52,33 @@ the UI, and can be pasted/changed at any time from Settings. Settings →
 **Reset everything to defaults** deletes the database and starts fresh
 (dry-run ON).
 
+## Updating the app
+
+The app folder is a clone of its (private) GitHub repository, so updates are
+plain **git fast-forwards** — no zips, no installers.
+
+- **Checking:** on startup the app checks the remote in the background (at most
+  once per 30 minutes). If a newer version exists, a feed event appears and the
+  Settings → Updates banner offers **Update now**. Nothing ever updates on its
+  own — you always decide.
+- **Check for updates** (Settings → Updates) forces an immediate check and
+  reports "Up to date", "Update available (N commits behind)", or the reason a
+  check failed.
+- **Update now** runs safety gates first: the working tree must be clean, the
+  update must be a fast-forward, and no local commits may diverge from the
+  remote. If a gate fails, the update is blocked with an explanation and the app
+  keeps running on the current version.
+- When the gates pass, the app writes a small detached updater script into your
+  data folder, closes, fast-forwards the repo, refreshes Python dependencies
+  only if `requirements.txt` changed, and reopens via the launcher. The outcome
+  ("Updated to …" / "Update failed: …") is shown in the feed on the next start.
+
+Your settings, tokens, channels, prompts and alert history live in
+`Documents\DriverAssistant` and are never touched by updates. Pending delayed
+alerts survive because the queue is in the database. A copy that is not a git
+repository (e.g. a plain folder) simply reports "updates unavailable" — every
+update endpoint degrades gracefully.
+
 ## First-time setup in the UI
 
 1. **Settings** tab → paste your Slack token. Use a **user token (`xoxp-`)** to
@@ -142,9 +169,12 @@ app/
                    # full-thread AI re-check on expiry
   activity.py      # WebSocket broadcast + history replay
   server.py        # FastAPI routes + single-page UI
+  updater.py       # git-based self-update: version, throttled check, safety
+                   # gates, detached updater script (notify-only, no auto-restart)
   static/index.html
 tests/
   test_pipeline.py     # mocked Slack/AI unit tests + read-only guard
+  test_updater.py      # git update flow vs a local bare remote (no network)
   test_live_strata.py  # live classification smoke test (Strata)
 extracted/
   RECONSTRUCTED_PROMPT.md  # why the prompt was reconstructed + evidence

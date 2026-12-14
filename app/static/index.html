@@ -334,6 +334,15 @@
       <div class="row" style="margin-top:8px">
         <button class="small ghost" onclick="resetDefaults()">Reset everything to defaults</button>
       </div>
+
+      <h2 style="font-size:13px;margin-top:16px">Updates<button class="hlp" onclick="openHelp('updates')" title="How updating works">?</button></h2>
+      <div class="hint">The app checks its GitHub repository for new versions. When an update is found, nothing happens on its own — you decide. <b>Update now</b> fast-forwards the app folder (git), refreshes dependencies if they changed, and reopens the app. Your settings, tokens and history live in Documents and are never touched.</div>
+      <div class="row" style="flex-wrap:wrap;gap:10px;margin-top:8px">
+        <span class="hint">Version: <b id="update-version">…</b></span>
+        <button class="small" id="update-check-btn" onclick="checkForUpdates()">Check for updates</button>
+        <button class="small primary" id="update-apply-btn" onclick="applyUpdate()" style="display:none">Update now</button>
+      </div>
+      <div class="hint" id="update-result" style="margin-top:6px"></div>
     </div>
 
     <div class="tabpane" id="pane-prompt">
@@ -855,6 +864,7 @@ async function loadSettings() {
   $('thread-scan').checked = s.thread_scan_enabled !== false;
   $('thread-scan-interval').value = s.thread_scan_interval_seconds ?? 60;
   $('provider-fallback').checked = s.provider_fallback === true;
+  refreshUpdateStatus(false);
 
   const sel = $('active-provider');
   // Only ENABLED providers can be selected; disabled ones stay on their cards.
@@ -1018,6 +1028,61 @@ async function resetDefaults() {
     location.reload();
   } catch (e) {
     alert('Reset failed: ' + e.message);
+  }
+}
+
+// ---------- updates ----------
+async function refreshUpdateStatus(force = false) {
+  const url = force ? '/api/update/check' : '/api/update/status';
+  try {
+    const r = await fetch(url, {method: force ? 'POST' : 'GET'});
+    const j = await r.json();
+    const ver = j.version || {};
+    $('update-version').textContent = ver.repo
+      ? `${ver.version}${ver.sha ? ' · ' + ver.sha : ''}`
+      : 'dev (not a git copy)';
+    const st = j.status || {};
+    const btn = $('update-apply-btn');
+    const out = $('update-result');
+    btn.style.display = 'none';
+    if (st.status === 'update') {
+      out.textContent = st.message;
+      btn.style.display = '';
+    } else if (st.status === 'diverged') {
+      out.textContent = st.message;
+    } else if (st.status === 'error') {
+      out.textContent = 'Check failed: ' + (st.message || 'git error');
+    } else if (st.status === 'repo=false') {
+      out.textContent = st.message;
+    } else if (st.status === 'throttled') {
+      out.textContent = st.message;
+    } else {
+      out.textContent = st.message || 'Up to date.';
+    }
+  } catch (e) {
+    $('update-result').textContent = 'Check failed: ' + e.message;
+  }
+}
+async function checkForUpdates() {
+  const btn = $('update-check-btn');
+  btn.disabled = true;
+  $('update-result').textContent = 'Checking…';
+  await refreshUpdateStatus(true);
+  btn.disabled = false;
+}
+async function applyUpdate() {
+  if (!confirm('Update now?\n\nThe app will close, fast-forward the repository, refresh dependencies if needed, and reopen automatically.')) return;
+  const btn = $('update-apply-btn');
+  btn.disabled = true;
+  $('update-result').textContent = 'Starting update…';
+  try {
+    const r = await fetch('/api/update/apply', {method: 'POST'});
+    const j = await r.json();
+    if (!r.ok || j.ok === false) throw new Error(j.error || 'update failed');
+    $('update-result').textContent = j.message || 'Update started — the app will close and reopen.';
+  } catch (e) {
+    $('update-result').textContent = 'Update failed: ' + e.message;
+    btn.disabled = false;
   }
 }
 
@@ -1312,6 +1377,7 @@ const HELP_TOPICS = [
   ['prompts', 'Prompts & questions'],
   ['reply', 'Suggest reply'],
   ['activity', 'Live activity feed'],
+  ['updates', 'Updating the app'],
 ];
 
 const HELP = {
@@ -1506,6 +1572,20 @@ activity: { title: 'Live activity feed', html: `
 </ul>
 <p>The <b>badge</b> on the bubble shows its stage: Classifying… &rarr; Queued &rarr; Re-checked &rarr; Alert posted / Done, colored by status (blue = working, purple = queued, teal = re-check, yellow = dry-run/retry, red = alert/failed, green = done). Plain grey lines below/above are <b>system events</b> (poll summaries, settings changes, channel adds/removes, alert acknowledgments) — they are not driver messages.</p>
 <p>Newest items appear at the <b>top</b>. New activity won't pull you away while you're reading older items, but if you're at the top you'll always see the latest. The feed keeps the last ~400 items and ~100 message bubbles; reconnects replay the full state silently (no re-beeping). <b>Poll now</b> triggers an immediate scan instead of waiting for the next interval.</p>` },
+
+updates: { title: 'Updating the app', html: `
+<p>The app folder is a clone of its GitHub repository. Updates are plain <b>git fast-forwards</b> — no zips, no installers.</p>
+<h2>How checking works</h2>
+<ul>
+  <li>On startup the app checks the remote in the background (at most once per 30 minutes). If a newer version exists, a feed event and the Settings banner appear.</li>
+  <li><b>Check for updates</b> (Settings &rarr; Updates) forces an immediate check: "Up to date", "Update available (N commits behind)", "Check failed", or "updates unavailable" when the folder is not a git copy.</li>
+  <li><b>Update now</b> runs safety gates first — the working tree must be clean, the update must be a fast-forward, and no local commits may diverge from the remote. If any gate fails, the update is blocked with an explanation and the app keeps running on the current version.</li>
+</ul>
+<h2>What Update now does</h2>
+<div class="step"><b class="n">1</b> The app writes a small detached updater script into your data folder and closes.</div>
+<div class="step"><b class="n">2</b> The script waits for the app to exit, runs <code>git pull --ff-only</code>, and refreshes Python dependencies only if <code>requirements.txt</code> changed.</div>
+<div class="step"><b class="n">3</b> It reopens the app via the launcher and records the outcome — the feed shows "Updated to …" or "Update failed: …" on the next start.</div>
+<p>Your settings, tokens, channels, prompts and alert history live in <b>Documents\\DriverAssistant</b> and are never touched by updates. Pending delayed alerts survive because the queue is in the database.</p>` },
 };
 
 let helpTopic = null;
