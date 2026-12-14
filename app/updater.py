@@ -115,6 +115,7 @@ def _setting(key: str, default):
     return default if val is None else val
 
 
+# v1.0.10 — version bump only (no functional change): tests the update flow.
 def version_string() -> dict:
     """{version, sha, tag, repo} describing the RUNNING copy. Never raises."""
     root = repo_root()
