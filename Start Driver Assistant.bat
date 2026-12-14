@@ -8,10 +8,11 @@ REM     downloads and installs Python 3.12 for the current user
 REM     (no admin rights needed)
 REM  2. Installs app dependencies (incl. pywebview) on first run only,
 REM     then verifies pywebview really imported
-REM  3. Strata (OPTIONAL local AI) is never installed or awaited here:
-REM     if it is already installed but not serving, its window opens in
-REM     the background and the app starts immediately anyway
-REM  4. Starts Driver Assistant in its own native app window
+REM  3. Starts Driver Assistant in its own native app window
+REM
+REM  Strata (OPTIONAL local AI) is handled entirely by the app itself: when
+REM  it is the active provider and not serving, the app starts it in the
+REM  background on launch. Nothing Strata-related runs in this launcher.
 REM ============================================================
 cd /d "%~dp0"
 
@@ -60,56 +61,33 @@ set "PYCMD=python"
 :deps
 REM ---------- 2. App dependencies ----------
 call "%PYCMD%" -c "import fastapi, uvicorn, httpx, websockets, webview" >nul 2>nul
-if not errorlevel 1 goto strata_install
+if not errorlevel 1 goto app
 echo [setup] First run: installing Driver Assistant dependencies...
 call "%PYCMD%" -m pip install -r requirements.txt
 
 REM ---------- 2b. Make sure pywebview (native window) is really present ----------
 call "%PYCMD%" -c "import webview" >nul 2>nul
-if not errorlevel 1 goto strata_install
+if not errorlevel 1 goto app
 echo [setup] pywebview was not found - installing it now...
 call "%PYCMD%" -m pip install pywebview
 call "%PYCMD%" -c "import webview" >nul 2>nul
-if not errorlevel 1 goto strata_install
+if not errorlevel 1 goto app
 echo [error] pywebview could not be installed, but the native window needs it.
 echo         Try manually:  python -m pip install pywebview
 pause
 exit /b 1
 
-:strata_install
-REM ---------- 3. Strata: OPTIONAL - never blocks or fails the app ----------
-REM The app runs fully with DeepSeek or any API provider configured in
-REM Settings. Nothing here installs Strata or downloads a model, so a
-REM machine that will use an API provider starts in seconds.
-set "STRATA_CLI=%LOCALAPPDATA%\Strata\terminal\current\bin\strata.cmd"
-if not exist "%STRATA_CLI%" goto app
-call :strata_up
-if not errorlevel 1 goto app
-echo [strata] Strata is installed but not serving yet - opening it in its own
-echo [strata] window (pick/download a model there; keep port 8080). The app
-echo [strata] starts NOW and begins classifying once Strata is ready.
-start "Strata" cmd /k call "%STRATA_CLI%" launch
-
 :app
-REM ---------- 4. Driver Assistant (native app window, no browser) ----------
-REM The app window opens IMMEDIATELY once dependencies are present — nothing
-REM optional (Strata, gh) runs before it. Best-effort GitHub CLI (gh)
-REM provisioning happens AFTER: the app updates via git; gh is optional
-REM repo tooling and must never delay or break startup.
+REM ---------- 3. Driver Assistant (native app window, no browser) ----------
+REM The app window opens IMMEDIATELY once dependencies are present. Strata
+REM (optional local AI) is handled by the app itself once it is running: if
+REM it is the active provider and not serving, the app starts it in the
+REM background. Best-effort GitHub CLI (gh) provisioning happens AFTER: the
+REM app updates via git; gh is optional repo tooling and must never delay
+REM or break startup.
 start "Driver Assistant" cmd /k call "%PYCMD%" desktop.py
 call :gh_ensure
 exit /b 0
-
-REM ---------- subroutine: is the Strata server responding? ----------
-:strata_up
-where curl >nul 2>nul
-if not errorlevel 1 goto up_curl
-call "%PYCMD%" -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/v1/models', timeout=3).status==200 else 1)" >nul 2>nul
-exit /b %errorlevel%
-
-:up_curl
-curl -s -m 3 -o nul http://127.0.0.1:8080/v1/models
-exit /b %errorlevel%
 
 REM ---------- subroutine: ensure GitHub CLI (gh) is available (best effort) ----------
 REM Optional provisioning only. Never returns an error that stops the app:

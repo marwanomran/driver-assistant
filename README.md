@@ -27,17 +27,19 @@ install, no admin rights needed), then the app's Python dependencies — and
 then the app window opens **immediately**. Nothing optional ever holds back
 startup:
 
-- **Strata is optional.** The launcher never installs it and never waits for
-  it — the app runs fully with DeepSeek or any API provider configured in
-  Settings. If Strata is *already* installed but not serving, the launcher
-  opens its setup window in the background (where you choose the model that
-  fits your hardware — the catalog marks each model fits / tight / does not
-  fit for your graphics card and RAM) and starts the app anyway; the app
-  begins classifying as soon as Strata is ready. To set Strata up on a
+- **Strata is optional.** Nothing Strata-related ever holds back startup —
+  the app runs fully with DeepSeek or any API provider configured in Settings.
+  The **app itself** handles Strata: if Strata is the active provider and its
+  local server isn't up, it starts Strata in the background on launch using
+  your most recently used saved preset (no screens, no questions, nothing is
+  ever downloaded from here) and notes it in the activity feed. This only
+  works after you've run Strata's guided setup once — on a machine that
+  hasn't, the feed tells you to run `strata launch` once to pick and download
+  a model (keep the default port 8080 so the app can connect); after that the
+  app starts Strata automatically on every launch. To install Strata on a
   machine that doesn't have it: run the official installer once
   (`irm https://github.com/Niko1221/Strata/releases/latest/download/install.ps1 | iex`
-  in PowerShell), then run `strata launch` to interactively pick and download
-  a model (keep the default port 8080 so the app can connect).
+  in PowerShell).
 - **GitHub CLI (gh)** is provisioned best-effort *after* the app window opens;
   it never delays startup.
 

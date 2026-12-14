@@ -30,6 +30,7 @@ from .prompt import (DEFAULT_SYSTEM_PROMPT, DEFAULT_THREAD_PROMPT,
                      LEGACY_THREAD_PROMPT)
 from . import slack_client
 from .slack_client import SlackReadOnlyClient
+from . import strata_launch
 from . import updater
 
 app = FastAPI(title="Driver Assistant")
@@ -128,6 +129,10 @@ async def _startup():
     # Background update check (throttled, notify-only). If behind, publish a
     # feed event; the UI banner is driven by /api/update/status on load.
     asyncio.create_task(_update_startup_check())
+    # Strata is the active provider but not serving? Start it in the
+    # background (saved preset, no screens). Silent when Strata is up, not
+    # installed, or has no saved model yet — those cases only note the feed.
+    asyncio.create_task(_ensure_strata_running())
 
 
 async def _update_startup_check():
@@ -140,6 +145,62 @@ async def _update_startup_check():
                               f"Open Settings → Updates to update now.", status)
     except Exception:
         pass  # updates must never disturb the app
+
+
+async def _ensure_strata_running():
+    """When Strata is the active provider and its server is not up, start it
+    in the background using the most recently used saved preset. Never
+    downloads anything, never opens screens, and never disturbs the app:
+    every branch either does nothing or notes the activity feed."""
+    try:
+        await asyncio.sleep(2)  # let the app finish starting first
+        if db.get_setting("active_provider", "strata") != "strata":
+            return
+        providers = db.get_setting("providers", {}) or {}
+        cfg = providers.get("strata") or DEFAULT_PROVIDERS["strata"]
+        host, port = strata_launch.parse_base_url(cfg.get("base_url", ""))
+        if strata_launch.port_up(host, port):
+            return  # already serving — nothing to do
+        cli = strata_launch.strata_cli()
+        if cli is None:
+            await feed.publish(
+                "strata",
+                "Strata is the active provider but is not installed on this "
+                "machine — install it, or pick another provider in Settings.")
+            return
+        preset = await asyncio.to_thread(strata_launch.latest_preset, cli)
+        if not preset:
+            await feed.publish(
+                "strata",
+                "Strata is installed but no model is set up yet — run "
+                "`strata launch` once to pick and download a model. After "
+                "that, the app starts Strata automatically on launch.")
+            return
+        if not strata_launch.start_background(cli, preset):
+            await feed.publish(
+                "strata",
+                f"Strata is not serving and could not be started in the "
+                f"background (preset: {preset}).")
+            return
+        await feed.publish(
+            "strata",
+            f"Strata is not serving — starting it in the background "
+            f"(preset: {preset}). Classification begins once it is ready.")
+        deadline = time.time() + 240  # big models can take minutes to load
+        while time.time() < deadline:
+            await asyncio.sleep(5)
+            if strata_launch.port_up(host, port):
+                await feed.publish(
+                    "strata",
+                    f"Strata is up at http://{host}:{port} — classification "
+                    f"active.")
+                return
+        await feed.publish(
+            "strata",
+            "Strata did not come up within 4 minutes — it may still be "
+            "loading, or need a one-time setup (`strata launch`).")
+    except Exception:
+        pass  # Strata handling must never disturb the app
 
 
 @app.on_event("shutdown")
