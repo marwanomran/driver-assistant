@@ -704,6 +704,10 @@ def test_driver_name_extraction_and_auto_add():
     assert is_driver_channel_name("22933_tymir-dewitt-au")
     assert not is_driver_channel_name("__driver-issues2")
     assert not is_driver_channel_name("Add external people")
+    # only EXACTLY 5 leading digits count as driver channels
+    assert not is_driver_channel_name("2024-warehouse-notes")    # 4 digits
+    assert not is_driver_channel_name("229331_tymir-dewitt-au")  # 6 digits
+    assert is_driver_channel_name("25929")                       # 5 digits alone
     # real names from the workspace scrape
     assert extract_driver_name("22933_tymir-dewitt-au") == "Tymir Dewitt"
     assert extract_driver_name("25929-christopher-holman-au") == "Christopher Holman"
@@ -722,6 +726,7 @@ def test_driver_name_extraction_and_auto_add():
         {"id": "C1TEST00001", "name": "22933_tymir-dewitt-au"},
         {"id": "C1TEST00002", "name": "__driver-issues2"},   # not numeric -> skipped
         {"id": "C1TEST00003", "name": "25929-christopher-holman-au"},
+        {"id": "C1TEST00004", "name": "2024-warehouse-notes"},  # 4 digits -> skipped
     ]
     added = _auto_add_channels(chans)
     assert added == 2
@@ -730,6 +735,7 @@ def test_driver_name_extraction_and_auto_add():
     assert by_id["C1TEST00001"]["auto_scan"] == 1
     assert by_id["C1TEST00003"]["driver"] == "Christopher Holman"
     assert "C1TEST00002" not in by_id
+    assert "C1TEST00004" not in by_id
 
     # a manually configured driver name survives a re-import
     db.set_channel_driver("C1TEST00001", "Tymir DeWitt (manual)")

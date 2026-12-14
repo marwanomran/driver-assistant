@@ -1441,7 +1441,7 @@ slack_session: { title: 'Browser-session workaround (no admin scopes)', html: `
 <div class="step"><b class="n">1</b> On the Channels tab press <b>Open Slack login</b> &mdash; a separate login window opens at your workspace&rsquo;s Slack. It runs in its own process, so it can never crash the main app.</div>
 <div class="step"><b class="n">2</b> Sign in to your workspace there (same account as usual).</div>
 <div class="step"><b class="n">3</b> The helper detects the login and <b>reads the channel list straight from the page</b> &mdash; it scrolls the sidebar to collect every channel, then stores the list in the app. Zero Slack API calls. A green <b>Capture Slack session</b> button still appears inside the window as an optional manual fallback.</div>
-<div class="step"><b class="n">4</b> The app picks up the new list automatically: it lists the channels (numbers-first filter on by default) and adds every channel whose name starts with a number with scanning on and the driver name parsed from the name &mdash; no manual clicks needed. You can still press <b>List all channels</b> or <b>Auto-add</b> manually any time.</div>
+<div class="step"><b class="n">4</b> The app picks up the new list automatically: it lists the channels (5-digit filter on by default) and adds every channel whose name starts with a 5-digit number with scanning on and the driver name parsed from the name &mdash; no manual clicks needed. You can still press <b>List all channels</b> or <b>Auto-add</b> manually any time.</div>
 <h2>Notes</h2>
 <ul>
   <li>Captured credentials stay on this machine only and are used for READ operations only.</li>

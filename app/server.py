@@ -890,10 +890,11 @@ async def import_channels(payload: dict):
 
 
 def _auto_add_channels(chans: list) -> int:
-    """Add every channel whose name starts with a digit (the driver-channel
-    convention) to the monitored list, with scanning on and the driver name
-    parsed out of the channel name. A driver name the user configured
-    manually is never overwritten. Returns how many channels were added."""
+    """Add every channel whose name starts with a 5-digit number (the
+    driver-channel convention) to the monitored list, with scanning on and
+    the driver name parsed out of the channel name. A driver name the user
+    configured manually is never overwritten. Returns how many channels
+    were added."""
     existing = {c["id"]: c for c in db.list_channels()}
     added = 0
     for c in chans:
@@ -924,8 +925,8 @@ def _with_driver(chans: list) -> list:
 @app.post("/api/channels/auto-add")
 async def auto_add_channels():
     """(Re-)apply auto-add to the stored scraped list: channels whose names
-    start with a digit are added/refreshed with their parsed driver name.
-    Lets the user re-apply without re-opening the login window."""
+    start with a 5-digit number are added/refreshed with their parsed driver
+    name. Lets the user re-apply without re-opening the login window."""
     rec = db.get_setting("imported_channels") or {}
     chans = rec.get("channels") or []
     if not chans:

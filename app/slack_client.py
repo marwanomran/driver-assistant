@@ -162,10 +162,12 @@ class SlackReadOnlyClient:
         return out
 
     async def scan_5digit_channels(self) -> list[dict]:
-        """Channels whose NAME begins with 5 digits."""
+        """Channels whose NAME begins with a 5-digit number (exactly 5 —
+        a 6-digit id is not the driver-channel convention)."""
+        from .channel_names import is_driver_channel_name
         channels = await self.list_channels()
         return [ch for ch in channels
-                if ch.get("name", "")[:5].isdigit() and len(ch["name"][:5]) == 5]
+                if is_driver_channel_name(ch.get("name", ""))]
 
     async def history(self, channel_id: str, oldest: Optional[str] = None,
                       limit: int = 50) -> list[dict]:
