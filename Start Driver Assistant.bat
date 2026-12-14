@@ -6,9 +6,14 @@ REM
 REM  1. Python (app needs 3.10+): if it is not installed, this
 REM     downloads and installs Python 3.12 for the current user
 REM     (no admin rights needed)
-REM  2. Installs app dependencies (incl. pywebview) on first run only,
+REM  2. Self-update (git copies only): if this folder is a git working copy
+REM     and a newer release exists, it updates FIRST and reopens itself, so
+REM     an old install always ends up on the latest version. Never blocks
+REM     startup - no git / not a repo / offline / diverged history all just
+REM     start the app as-is.
+REM  3. Installs app dependencies (incl. pywebview) on first run only,
 REM     then verifies pywebview really imported
-REM  3. Starts Driver Assistant in its own native app window
+REM  4. Starts Driver Assistant in its own native app window
 REM
 REM  Strata (OPTIONAL local AI) is handled entirely by the app itself: when
 REM  it is the active provider and not serving, the app starts it in the
@@ -43,7 +48,7 @@ echo [setup] Installing Python for this user (no admin needed)...
 del "%PYINSTALLER%" >nul 2>nul
 REM The installer puts Python here; PrependPath updates PATH for future sessions.
 set "PYCMD=%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
-if exist "%PYCMD%" goto deps
+if exist "%PYCMD%" goto check_update
 echo [error] Python installation did not complete.
 echo         Install Python 3.10+ manually from https://www.python.org/downloads/ and try again.
 pause
@@ -51,21 +56,40 @@ exit /b 1
 
 :py_from_launcher
 for /f "delims=" %%p in ('py -3 -c "import sys;print(sys.executable)"') do set "PYCMD=%%p"
-if defined PYCMD goto deps
+if defined PYCMD goto check_update
 set "PYCMD=py"
-goto deps
+goto check_update
 
 :py_from_path
 set "PYCMD=python"
 
+:check_update
+REM ---------- 2. Self-update (git copies only; best effort, never blocks) ----------
+REM If a newer release exists, the copy updates FIRST and then reopens itself,
+REM so people who downloaded an old version always end up on the latest one.
+REM cmd.exe keeps this .bat locked while it runs, so the pull happens in a
+REM detached helper AFTER this launcher exits (scripts/launcher_update_apply.ps1),
+REM which then relaunches the .bat. Every non-update outcome falls through to
+REM normal startup; the fetch itself is capped so a dead network can't hang us.
+where git >nul 2>nul
+if errorlevel 1 goto deps
+if not exist "%~dp0scripts\launcher_update_check.ps1" goto deps
+if not exist "%~dp0.git" goto deps
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\launcher_update_check.ps1" -Root "%~dp0."
+if not "%ERRORLEVEL%"=="10" goto deps
+echo [update] A newer version is available - updating before launch...
+echo           The app will open automatically once the update finishes.
+start "" /min powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0scripts\launcher_update_apply.ps1" -Root "%~dp0." -Bat "%~dp0Start Driver Assistant.bat" -PyCmd "%PYCMD%"
+exit /b 0
+
 :deps
-REM ---------- 2. App dependencies ----------
+REM ---------- 3. App dependencies ----------
 call "%PYCMD%" -c "import fastapi, uvicorn, httpx, websockets, webview" >nul 2>nul
 if not errorlevel 1 goto app
 echo [setup] First run: installing Driver Assistant dependencies...
 call "%PYCMD%" -m pip install -r requirements.txt
 
-REM ---------- 2b. Make sure pywebview (native window) is really present ----------
+REM ---------- 3b. Make sure pywebview (native window) is really present ----------
 call "%PYCMD%" -c "import webview" >nul 2>nul
 if not errorlevel 1 goto app
 echo [setup] pywebview was not found - installing it now...
@@ -78,7 +102,7 @@ pause
 exit /b 1
 
 :app
-REM ---------- 3. Driver Assistant (native app window, no browser) ----------
+REM ---------- 4. Driver Assistant (native app window, no browser) ----------
 REM The app window opens IMMEDIATELY once dependencies are present. Strata
 REM (optional local AI) is handled by the app itself once it is running: if
 REM it is the active provider and not serving, the app starts it in the

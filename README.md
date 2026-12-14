@@ -27,6 +27,14 @@ install, no admin rights needed), then the app's Python dependencies — and
 then the app window opens **immediately**. Nothing optional ever holds back
 startup:
 
+- **It keeps itself up to date.** When the app folder is a git clone of the
+  repository, the launcher checks for a newer release on every launch. If one
+  exists it updates first (a few seconds), then opens the updated app, and the
+  activity feed reports the result. Anything unexpected — no git installed, a
+  plain folder copy, no network, or diverged history — simply starts the app
+  as-is, so updates can never hold back startup. Updating through the app
+  (Settings → Updates → **Update now**) also updates the launcher itself, so
+  every copy gets this behavior after its first update.
 - **Strata is optional.** Nothing Strata-related ever holds back startup —
   the app runs fully with DeepSeek or any API provider configured in Settings.
   The **app itself** handles Strata: if Strata is the active provider and its
@@ -73,10 +81,16 @@ the UI, and can be pasted/changed at any time from Settings. Settings →
 The app folder is a clone of its (private) GitHub repository, so updates are
 plain **git fast-forwards** — no zips, no installers.
 
-- **Checking:** on startup the app checks the remote in the background (at most
-  once per 30 minutes). If a newer version exists, a feed event appears and the
-  Settings → Updates banner offers **Update now**. Nothing ever updates on its
-  own — you always decide.
+- **The launcher self-updates on every launch.** If the app folder is a git
+  working copy, `Start Driver Assistant.bat` checks for a newer release before
+  opening the app; if one exists it fast-forwards first and then opens the
+  updated app (the feed reports the result). This never holds back startup —
+  no git, a plain folder, no network, or diverged history all just start the
+  app as-is.
+- **Checking:** while the app runs it checks the remote in the background (at
+  most once per 30 minutes). If a newer version exists, a feed event appears and
+  the Settings → Updates banner offers **Update now** — a running app never
+  updates on its own; you always decide.
 - **Check for updates** (Settings → Updates) forces an immediate check and
   reports "Up to date", "Update available (N commits behind)", or the reason a
   check failed.
@@ -193,12 +207,19 @@ app/
                    # full-thread AI re-check on expiry
   activity.py      # WebSocket broadcast + history replay
   server.py        # FastAPI routes + single-page UI
+  strata_launch.py # optional local-AI (Strata) background auto-launch
   updater.py       # git-based self-update: version, throttled check, safety
                    # gates, detached updater script (notify-only, no auto-restart)
   static/index.html
+scripts/
+  launcher_update_check.ps1  # pre-start check: is this git copy behind origin?
+  launcher_update_apply.ps1  # detached apply: fast-forward, refresh deps,
+                             # write outcome, relaunch via the .bat
 tests/
   test_pipeline.py     # mocked Slack/AI unit tests + read-only guard
   test_updater.py      # git update flow vs a local bare remote (no network)
+  test_launcher_update.py  # launcher self-update scripts vs fake repos (no network)
+  test_strata_launch.py    # Strata auto-launch hook (fake CLI, hermetic)
   test_live_strata.py  # live classification smoke test (Strata)
 extracted/
   RECONSTRUCTED_PROMPT.md  # why the prompt was reconstructed + evidence
