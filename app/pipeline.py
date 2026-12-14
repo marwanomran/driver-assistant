@@ -457,6 +457,13 @@ class Pipeline:
         return db.get_setting("dry_run", True) is not False
 
     @staticmethod
+    def alert_post_enabled() -> bool:
+        """Slack posting toggle for alerts (default ON). OFF = sound-only
+        mode: alerts still fire locally — Alerts tab + sound alarm — but
+        nothing is posted to the Slack alert channel."""
+        return db.get_setting("alert_post_enabled", True) is not False
+
+    @staticmethod
     def alert_channel() -> str:
         return db.get_setting("alert_channel", "") or ""
 
@@ -803,6 +810,17 @@ class Pipeline:
                     key, status="dryrun", sound=True,
                     outcome=f"[DRY-RUN] would ALERT NOW ({cls.get('query_type')}) "
                             f"to {self.alert_channel() or 'unset channel'}")
+            elif not self.alert_post_enabled():
+                # Slack posting OFF (sound-only mode): the alert still fires
+                # locally — Alerts tab + sound alarm — but nothing is posted.
+                self._persist_alert(
+                    "sound-only", ts, channel, text, link,
+                    f"ALERT — {cls.get('query_type', '?')} (Slack posting OFF)",
+                    cls.get("reasoning", ""))
+                await feed.update_bubble(
+                    key, status="alerted", sound=True, error="",
+                    outcome=f"ALERT NOW ({cls.get('query_type', '?')}) — sound "
+                            f"alarm only; Slack posting is OFF")
             else:
                 posted, detail = await self.send_alert(alert_text)
                 if posted:
@@ -916,6 +934,24 @@ class Pipeline:
                     key, status="dryrun", sound=True,
                     outcome=f"[DRY-RUN] {mins}-min window expired, thread shows "
                             f"no resolution — would ALERT NOW")
+            elif not self.alert_post_enabled():
+                # Slack posting OFF (sound-only mode): fire locally with the
+                # sound alarm; the queue item is done (no retry loop).
+                preview = payload.get("msg", {}).get("text", "")[:150]
+                db.mark_queue(item["id"], "fired")
+                db.log_decision(ts, ch.get("id", ""), ch.get("name", ""),
+                                "", preview, link, verdict or {},
+                                "fired-sound-only")
+                self._persist_alert(
+                    "sound-only", ts, ch, preview, link,
+                    f"ALERT — {mins} min passed, thread shows no resolution "
+                    f"(Slack posting OFF)",
+                    (verdict or {}).get("reasoning", ""))
+                await feed.update_bubble(
+                    key, status="alerted", sound=True, error="",
+                    outcome=f"{mins}-min window expired, thread shows no "
+                            f"resolution — sound alarm only; Slack posting "
+                            f"is OFF")
             else:
                 preview = payload.get("msg", {}).get("text", "")[:150]
                 posted, detail = await self.send_alert(

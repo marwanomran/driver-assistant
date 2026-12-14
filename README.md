@@ -147,6 +147,12 @@ The **Dry-run** checkbox in Settings is the go-live switch:
   The write client additionally refuses to work unless explicitly approved,
   so it can never fire while dry-run is on. Use **Send test alert** to verify.
 
+With dry-run OFF you can still choose **not** to post: untick **Post alerts to
+Slack** (Settings → Alert channel) for **sound-only mode** — alerts still fire
+locally (Alerts tab, acknowledgment, and the sound alarm, which keeps looping
+until acknowledged) but no message is sent to the alert channel. The toggle
+only governs posting; the sound is never affected by it.
+
 ### Suggest reply (manual, user-confirmed)
 
 Each alert in the **Alerts** tab has a **Suggest reply** button. The AI drafts

@@ -969,6 +969,106 @@ def test_alert_sound_loop_setting():
     print("alert sound loop setting (default ON, persists) OK")
 
 
+def test_alert_post_toggle():
+    """'Post alerts to Slack' toggle: default ON; OFF = sound-only mode where
+    alerts still fire locally (persisted, unacked, alarm) but nothing posts."""
+    from app import server
+    from app.pipeline import Pipeline
+
+    db.init_db()
+    db.clear_alerts()
+
+    # default: posting ON (unset -> True everywhere)
+    con = db._conn()
+    con.execute("DELETE FROM settings WHERE key='alert_post_enabled'")
+    con.commit()
+    con.close()
+    assert Pipeline.alert_post_enabled() is True
+    s = asyncio.run(server.get_settings())
+    assert s["alert_post_enabled"] is True
+
+    # toggle OFF via POST /api/settings -> persists
+    res = asyncio.run(server.update_settings({"alert_post_enabled": False}))
+    assert res["ok"] is True
+    assert Pipeline.alert_post_enabled() is False
+    s = asyncio.run(server.get_settings())
+    assert s["alert_post_enabled"] is False
+
+    # sound-only mode: both fire paths persist 'sound-only' alerts and
+    # never call send_alert
+    db.set_setting("dry_run", False)
+    db.set_setting("slack_token", "xoxb-fake")
+    db.set_setting("active_provider", "strata")
+    db.set_setting("providers", {"strata": {"label": "Strata (local)",
+                                            "base_url": "http://127.0.0.1:1/v1",
+                                            "api_key": "", "model": "m"}})
+    p = Pipeline()
+    posts = []
+
+    async def spy(text):
+        posts.append(text)
+        return (True, "posted")
+    p.send_alert = spy
+
+    async def fake_chat(provider_cfg, system_prompt, user_text, **kw):
+        return ("Query type: Dispatch\nRequires attention: yes\n"
+                "Wait 10 minutes: no\nAlert now: yes\n"
+                "Reasoning: urgent.\nLink: link")
+    ai_client.chat = fake_chat
+
+    async def run():
+        class FakeClient:
+            @staticmethod
+            def permalink(cid, ts, domain=""):
+                return f"https://x/archives/{cid}/p{ts.replace('.', '')}"
+
+            async def auth_test(self):
+                return {"url": "https://x"}
+
+        # immediate fire in sound-only mode
+        await p.process_message({"id": "C9", "name": "22933-test-driver"},
+                               {"ts": "888.1", "text": "urgent help", "user": "u1"},
+                               FakeClient)
+        assert posts == [], "sound-only mode must never post to Slack"
+        alerts = db.list_alerts()
+        assert len(alerts) == 1, f"expected 1 alert, got {alerts}"
+        assert alerts[0]["kind"] == "sound-only"
+        assert db.unacked_count() == 1   # still counted for the alarm/loop
+
+        # delayed fire in sound-only mode
+        db.enqueue_delayed("888.2",
+                           {"channel": {"id": "C9", "name": "22933-test-driver"},
+                            "msg": {"ts": "888.2", "text": "still stuck"},
+                            "link": "https://x/p8882"}, -5)
+
+        async def not_resolved(payload, ts):
+            return {"resolved": "no", "responded_by": "", "reasoning": "none"}
+        p._verify_thread = not_resolved
+        await p.check_delayed_queue()
+        assert posts == [], "sound-only mode must never post to Slack"
+        alerts = db.list_alerts()
+        assert len(alerts) == 2, f"expected 2 alerts, got {alerts}"
+        assert all(a["kind"] == "sound-only" for a in alerts)
+        assert db.unacked_count() == 2
+        con = db._conn()
+        row = con.execute(
+            "SELECT status FROM delayed_queue WHERE message_ts='888.2'").fetchone()
+        con.close()
+        assert row["status"] == "fired", row["status"]
+
+        # toggle back ON -> posting resumes (no retry loop for the old item)
+        await server.update_settings({"alert_post_enabled": True})
+        db.enqueue_delayed("888.3",
+                           {"channel": {"id": "C9", "name": "22933-test-driver"},
+                            "msg": {"ts": "888.3", "text": "post me"},
+                            "link": "https://x/p8883"}, -5)
+        await p.check_delayed_queue()
+        assert len(posts) == 1, f"posting must resume when ON, got {posts}"
+
+    asyncio.run(run())
+    print("alert post toggle (sound-only mode, default ON) OK")
+
+
 def test_provider_toggles_and_fallback():
     """Per-provider Enabled toggles + opt-in auto-fallback."""
     from app import server
@@ -1629,8 +1729,9 @@ def test_queued_bubbles_seeded_on_startup():
 
     async def run():
         await feed.clear_persisted()
-        fire_at = time.time() + 600
-        db.enqueue_delayed("800.001", {
+        # use the value enqueue actually stored — computing it separately
+        # races the clock (coarse Windows time resolution made this flaky)
+        fire_at = db.enqueue_delayed("800.001", {
             "channel": {"id": "C800", "name": "800-kyle"},
             "msg": {"ts": "800.001", "text": "[Kyle] home time?",
                     "user": "U800"},
@@ -1757,6 +1858,7 @@ if __name__ == "__main__":
     test_bubble_lifecycle()
     test_default_sound()
     test_alert_sound_loop_setting()
+    test_alert_post_toggle()
     test_provider_toggles_and_fallback()
     test_parse_suggestions()
     test_suggest_and_send_reply()

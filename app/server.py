@@ -254,6 +254,7 @@ async def get_settings():
         "decision_thresholds": s.get("decision_thresholds", DEFAULT_THRESHOLDS),
         "loading": _loading_with_defaults(s.get("loading", {})),
         "dry_run": s.get("dry_run", True),
+        "alert_post_enabled": s.get("alert_post_enabled", True),
         "thinking": s.get("thinking", True),
         "thinking_effort": s.get("thinking_effort", "medium"),
         "alert_channel": s.get("alert_channel", ""),
@@ -411,6 +412,8 @@ async def update_settings(payload: dict):
         db.set_setting("loading", current)
     if "dry_run" in payload:
         db.set_setting("dry_run", bool(payload["dry_run"]))
+    if "alert_post_enabled" in payload:
+        db.set_setting("alert_post_enabled", bool(payload["alert_post_enabled"]))
     if "alert_channel" in payload:
         db.set_setting("alert_channel", (payload["alert_channel"] or "").strip())
     if "alert_ack_required" in payload:
@@ -693,6 +696,12 @@ async def test_alert():
                              "error": "Dry-run is ON — turn it off in Settings to allow "
                                       "posting (this is the go-live switch)"},
                             status_code=400)
+    if not pipeline.alert_post_enabled():
+        return JSONResponse(
+            {"ok": False,
+             "error": "Slack alert posting is OFF (sound-only mode) — tick "
+                      "'Post alerts to Slack' in Settings to test posting"},
+            status_code=400)
     channel = pipeline.alert_channel()
     if not channel:
         return JSONResponse({"ok": False, "error": "No alert channel configured"}, status_code=400)

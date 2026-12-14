@@ -135,7 +135,7 @@ def init_db(migrate: bool = True) -> None:
         );
         CREATE TABLE IF NOT EXISTS alerts (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            kind TEXT NOT NULL,          -- immediate | delayed | dry-run
+            kind TEXT NOT NULL,          -- immediate | delayed | dry-run | sound-only
             channel_id TEXT,
             channel_name TEXT,
             title TEXT,

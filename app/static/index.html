@@ -284,6 +284,10 @@
         <button class="small ghost" onclick="testAlert()">Send test alert</button>
       </div>
       <div class="row" style="margin-top:8px">
+        <label><input type="checkbox" id="alert-post-enabled" checked onchange="saveAlertPostEnabled()"> Post alerts to Slack &mdash; alerts also send a message to the alert channel above</label>
+      </div>
+      <div class="hint">OFF = <b>sound-only mode</b>: alerts still fire locally (Alerts tab + the sound alarm below, which keeps working), but nothing is posted to Slack. Useful if you only want the alarm on this machine.</div>
+      <div class="row" style="margin-top:8px">
         <label><input type="checkbox" id="alert-ack-required" checked onchange="saveAlertAckRequired()"> Require acknowledgment &mdash; alerts stay until acknowledged (Alerts tab)</label>
       </div>
 
@@ -851,6 +855,7 @@ async function loadSettings() {
   $('prompt-text').value = s.system_prompt || '';
   $('thread-prompt-text').value = s.thread_prompt || '';
   $('alert-channel').value = s.alert_channel || '';
+  $('alert-post-enabled').checked = s.alert_post_enabled !== false;
   $('sound-status').textContent = !s.sound_set ? 'no sound available'
     : (s.sound_default ? 'using the built-in default sound — upload your own to replace it'
                        : 'current: ' + s.sound_name);
@@ -1092,6 +1097,13 @@ async function saveAlertChannel() {
   await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({alert_channel: ch})});
   alert(ch ? 'Alert channel saved' : 'Alert channel cleared');
+}
+async function saveAlertPostEnabled() {
+  const on = $('alert-post-enabled').checked;
+  await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({alert_post_enabled: on})});
+  alert(on ? 'Alerts will be posted to Slack'
+           : 'Sound-only mode: alerts fire with the sound alarm but nothing is posted to Slack');
 }
 async function saveAlertAckRequired() {
   await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
@@ -1518,6 +1530,7 @@ alert: { title: 'Alert channel & sound', html: `
 <h2>Alert channel</h2>
 <p>Find the channel ID the same way as monitored channels: right-click the channel in Slack &rarr; <b>Copy link</b> &rarr; the <code>C0...</code> part. Paste it and press <b>Save</b>.</p>
 <p><b>Send test alert</b> only works when Dry-run is OFF &mdash; it is the proof that posting works after go-live approval. While Dry-run is ON it refuses with an explanation.</p>
+<p><b>Post alerts to Slack</b> controls whether fired alerts also send a message to the alert channel. Untick it for <b>sound-only mode</b>: alerts still fire locally &mdash; they show in the Alerts tab and the <b>sound alarm keeps playing</b> (and keeps looping until acknowledged) &mdash; but nothing is posted to Slack. This toggle never affects the sound.</p>
 <h2>Alert sound</h2>
 <p>A built-in two-tone chime plays out of the box whenever an alert fires &mdash; immediate or after the 10-minute window expires. Upload an mp3/wav/ogg/webm/m4a (max 8 MB) to replace it. <b>Play</b> tests the current sound, <b>Remove</b> reverts to the built-in default. Autoplay is enabled for the app window, so the sound plays without extra clicks.</p>
 <h2>Acknowledgment</h2>
