@@ -27,16 +27,20 @@ install, no admin rights needed), then the app's Python dependencies — and
 then the app window opens **immediately**. Nothing optional ever holds back
 startup:
 
-- **It keeps itself up to date.** When the app folder is a git clone of the
-  repository, the launcher checks for a newer release on every launch. If one
-  exists it updates first (a few seconds), then opens the updated app, and the
-  activity feed reports the result. If git itself is missing it is installed
-  first (winget, else the official per-user installer — no admin needed, capped
-  at 3 minutes, never fatal). Anything else unexpected — a plain folder copy,
-  no network, or diverged history — simply starts the app as-is, so updates can
-  never hold back startup. Updating through the app (Settings → Updates →
-  **Update now**) also updates the launcher itself, so every copy gets this
-  behavior after its first update.
+- **It keeps itself up to date.** The repository is public, so every copy can
+  update itself with no login and no credentials. A folder downloaded as a ZIP
+  has no git history — on first launch the launcher silently converts it into
+  a live clone (anonymous fetch, best effort, nothing to configure), and from
+  then on it behaves like any clone: on every launch it checks for a newer
+  release, and if one exists it updates first (a few seconds), opens the
+  updated app, and the activity feed reports the result. If git itself is
+  missing it is installed first (winget, else the official per-user installer —
+  no admin needed, capped at 3 minutes, never fatal). Anything else unexpected
+  — no network, or diverged history — simply starts the app as-is, so updates
+  can never hold back startup (a failed conversion is retried on the next
+  launch). Updating through the app (Settings → Updates → **Update now**) also
+  updates the launcher itself, so every copy gets this behavior after its
+  first update.
 - **Strata is optional.** Nothing Strata-related ever holds back startup —
   the app runs fully with DeepSeek or any API provider configured in Settings.
   The **app itself** handles Strata: if Strata is the active provider and its
@@ -80,16 +84,20 @@ the UI, and can be pasted/changed at any time from Settings. Settings →
 
 ## Updating the app
 
-The app folder is a clone of its (private) GitHub repository, so updates are
-plain **git fast-forwards** — no zips, no installers.
+The app folder is a clone of its **public** GitHub repository
+(https://github.com/marwanomran/driver-assistant), so updates are plain
+**git fast-forwards** — no zips, no installers, no logins.
 
-- **The launcher self-updates on every launch.** If the app folder is a git
-  working copy, `Start Driver Assistant.bat` checks for a newer release before
-  opening the app; if one exists it fast-forwards first and then opens the
-  updated app (the feed reports the result). Git is a required dependency for
-  this: when it is missing the launcher installs it first (best effort, capped
-  at 3 minutes). Beyond that, nothing ever holds back startup — a plain folder,
-  no network, or diverged history all just start the app as-is.
+- **The launcher self-updates on every launch.** `Start Driver Assistant.bat`
+  first makes sure the folder is a git working copy: if git is missing it
+  installs it (best effort, capped at 3 minutes), and if the folder is not a
+  repo yet — e.g. a ZIP download — it converts it into a clone with an
+  anonymous fetch (the repo is public, so no credentials are ever needed and
+  nothing pops up to configure). Then it checks for a newer release; if one
+  exists it fast-forwards first and opens the updated app (the feed reports
+  the result). Beyond that, nothing ever holds back startup — offline, a
+  half-finished conversion, or diverged history all just start the app as-is,
+  and a failed conversion is retried on the next launch.
 - **Checking:** while the app runs it checks the remote in the background (at
   most once per 30 minutes). If a newer version exists, a feed event appears and
   the Settings → Updates banner offers **Update now** — a running app never
@@ -109,8 +117,10 @@ plain **git fast-forwards** — no zips, no installers.
 Your settings, tokens, channels, prompts and alert history live in
 `Documents\DriverAssistant` and are never touched by updates. Pending delayed
 alerts survive because the queue is in the database. A copy that is not a git
-repository (e.g. a plain folder) simply reports "updates unavailable" — every
-update endpoint degrades gracefully.
+repository simply reports "updates unavailable" — every update endpoint
+degrades gracefully. (Launching via the .bat converts a plain folder into a
+clone first, so this only applies when the app was started directly with
+`python desktop.py` from a folder that is not a repo.)
 
 ## First-time setup in the UI
 
@@ -215,6 +225,8 @@ app/
                    # gates, detached updater script (notify-only, no auto-restart)
   static/index.html
 scripts/
+  launcher_repo_bootstrap.ps1 # one-time: turn a ZIP/plain folder into a clone
+                              # (public repo, anonymous fetch, best effort)
   launcher_update_check.ps1  # pre-start check: is this git copy behind origin?
   launcher_update_apply.ps1  # detached apply: fast-forward, refresh deps,
                              # write outcome, relaunch via the .bat
@@ -224,6 +236,7 @@ tests/
   test_pipeline.py     # mocked Slack/AI unit tests + read-only guard
   test_updater.py      # git update flow vs a local bare remote (no network)
   test_launcher_update.py  # launcher self-update scripts vs fake repos (no network)
+  test_repo_bootstrap.py   # ZIP -> clone conversion vs a local bare remote
   test_git_ensure.py       # git provisioning decision tree (hermetic, no install)
   test_strata_launch.py    # Strata auto-launch hook (fake CLI, hermetic)
   test_live_strata.py  # live classification smoke test (Strata)

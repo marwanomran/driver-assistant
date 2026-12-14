@@ -10,14 +10,19 @@ REM  2. Git (needed for self-updates): if git is missing, install it now
 REM     (winget, else the official per-user installer; capped at 3 min,
 REM     never fatal). Startup may briefly wait on this so a machine
 REM     missing git can still self-update on this very launch.
-REM  3. Self-update (git copies only): if this folder is a git working copy
-REM     and a newer release exists, it updates FIRST and reopens itself, so
-REM     an old install always ends up on the latest version. Never blocks
-REM     startup - not a repo / offline / diverged history all just
-REM     start the app as-is.
-REM  4. Installs app dependencies (incl. pywebview) on first run only,
+REM  3. Self-update setup: a folder downloaded as a ZIP has no git history,
+REM     so it could never update itself. The repository is PUBLIC, so the
+REM     launcher converts any such folder into a live clone with an anonymous
+REM     fetch - no login, no Credential Manager, nothing to configure. Best
+REM     effort: offline or any failure just starts the app as-is, and a
+REM     half-finished conversion is retried on the next launch.
+REM  4. Self-update (git copies): if a newer release exists, it updates FIRST
+REM     and reopens itself, so an old install always ends up on the latest
+REM     version. Never blocks startup - not a repo / offline / diverged
+REM     history all just start the app as-is.
+REM  5. Installs app dependencies (incl. pywebview) on first run only,
 REM     then verifies pywebview really imported
-REM  5. Starts Driver Assistant in its own native app window
+REM  6. Starts Driver Assistant in its own native app window
 REM
 REM  Strata (OPTIONAL local AI) is handled entirely by the app itself: when
 REM  it is the active provider and not serving, the app starts it in the
@@ -79,8 +84,17 @@ REM install dirs so the update check below (and the app itself) find git.
 if exist "%ProgramFiles%\Git\cmd\git.exe" set "PATH=%ProgramFiles%\Git\cmd;%PATH%"
 if exist "%LOCALAPPDATA%\Programs\Git\cmd\git.exe" set "PATH=%LOCALAPPDATA%\Programs\Git\cmd;%PATH%"
 
+:repo_bootstrap
+REM ---------- 3. Repo bootstrap (ZIP copies -> live clones) ----------
+REM A folder downloaded as a ZIP has no .git, so it could never self-update.
+REM The repo is public, so the bootstrap script turns it into a clone with an
+REM anonymous fetch - no login, no Credential Manager, nothing to configure.
+REM Best effort: offline or any failure just starts the app as-is (the update
+REM check below skips folders that are still not a repo).
+if exist "%~dp0scripts\launcher_repo_bootstrap.ps1" powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\launcher_repo_bootstrap.ps1" -Root "%~dp0."
+
 :check_update
-REM ---------- 2. Self-update (git copies only; best effort, never blocks) ----------
+REM ---------- 4. Self-update (git copies only; best effort, never blocks) ----------
 REM If a newer release exists, the copy updates FIRST and then reopens itself,
 REM so people who downloaded an old version always end up on the latest one.
 REM cmd.exe keeps this .bat locked while it runs, so the pull happens in a
@@ -99,13 +113,13 @@ start "" /min powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden 
 exit /b 0
 
 :deps
-REM ---------- 3. App dependencies ----------
+REM ---------- 5. App dependencies ----------
 call "%PYCMD%" -c "import fastapi, uvicorn, httpx, websockets, webview" >nul 2>nul
 if not errorlevel 1 goto app
 echo [setup] First run: installing Driver Assistant dependencies...
 call "%PYCMD%" -m pip install -r requirements.txt
 
-REM ---------- 3b. Make sure pywebview (native window) is really present ----------
+REM ---------- 5b. Make sure pywebview (native window) is really present ----------
 call "%PYCMD%" -c "import webview" >nul 2>nul
 if not errorlevel 1 goto app
 echo [setup] pywebview was not found - installing it now...
@@ -118,7 +132,7 @@ pause
 exit /b 1
 
 :app
-REM ---------- 4. Driver Assistant (native app window, no browser) ----------
+REM ---------- 6. Driver Assistant (native app window, no browser) ----------
 REM The app window opens IMMEDIATELY once dependencies are present. Strata
 REM (optional local AI) is handled by the app itself once it is running: if
 REM it is the active provider and not serving, the app starts it in the
