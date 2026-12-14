@@ -1,0 +1,23 @@
+# Local data (SQLite with tokens) — never distribute
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.log
+da_*
+
+# Python
+__pycache__/
+*.pyc
+
+# PyInstaller build artifacts
+build/
+dist/
+*.spec
+
+# Internal dev artifacts (business data / session notes / dev scripts)
+extracted/
+tools/
+MORNING_SUMMARY.md

@@ -1,0 +1,145 @@
+@echo off
+setlocal EnableExtensions
+REM ============================================================
+REM  Driver Assistant launcher - double-click to start.
+REM
+REM  1. Python (app needs 3.10+): if it is not installed, this
+REM     downloads and installs Python 3.12 for the current user
+REM     (no admin rights needed)
+REM  2. Installs app dependencies (incl. pywebview) on first run only,
+REM     then verifies pywebview really imported
+REM  3. Installs Strata if it is not on this machine
+REM  4. Starts Strata in its own window if it is not serving
+REM     (first run may download the engine + model - large)
+REM  5. Starts Driver Assistant in its own native app window
+REM ============================================================
+cd /d "%~dp0"
+
+REM ---------- 1. Python ----------
+REM Preferred: the "py" launcher with Python 3.10 or newer.
+py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul
+if not errorlevel 1 goto py_from_launcher
+REM Fallback: python on PATH that really runs and is 3.10 or newer.
+REM (A bare "where python" also matches the Microsoft Store stub, which is
+REM  not a real interpreter - running it exits nonzero, so this check skips
+REM  it and correctly falls through to the download/install below.)
+python -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul
+if not errorlevel 1 goto py_from_path
+
+REM Nothing usable found: download and install Python 3.12 (per-user install).
+set "PYINSTALLER=%TEMP%\python-3.12.7-amd64.exe"
+echo [setup] Python was not found - downloading the Python 3.12 installer (~26 MB)...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -UseBasicParsing -TimeoutSec 300 -Uri 'https://www.python.org/ftp/python/3.12.7/python-3.12.7-amd64.exe' -OutFile '%PYINSTALLER%' } catch { exit 1 }"
+if exist "%PYINSTALLER%" goto py_install
+echo [error] Could not download the Python installer.
+echo         Check the internet connection and try again.
+pause
+exit /b 1
+
+:py_install
+echo [setup] Installing Python for this user (no admin needed)...
+"%PYINSTALLER%" /quiet InstallAllUsers=0 PrependPath=1 Include_test=0
+del "%PYINSTALLER%" >nul 2>nul
+REM The installer puts Python here; PrependPath updates PATH for future sessions.
+set "PYCMD=%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
+if exist "%PYCMD%" goto deps
+echo [error] Python installation did not complete.
+echo         Install Python 3.10+ manually from https://www.python.org/downloads/ and try again.
+pause
+exit /b 1
+
+:py_from_launcher
+for /f "delims=" %%p in ('py -3 -c "import sys;print(sys.executable)"') do set "PYCMD=%%p"
+if defined PYCMD goto deps
+set "PYCMD=py"
+goto deps
+
+:py_from_path
+set "PYCMD=python"
+
+:deps
+REM ---------- 2. App dependencies ----------
+call "%PYCMD%" -c "import fastapi, uvicorn, httpx, websockets, webview" >nul 2>nul
+if not errorlevel 1 goto strata_install
+echo [setup] First run: installing Driver Assistant dependencies...
+call "%PYCMD%" -m pip install -r requirements.txt
+
+REM ---------- 2b. Make sure pywebview (native window) is really present ----------
+call "%PYCMD%" -c "import webview" >nul 2>nul
+if not errorlevel 1 goto strata_install
+echo [setup] pywebview was not found - installing it now...
+call "%PYCMD%" -m pip install pywebview
+call "%PYCMD%" -c "import webview" >nul 2>nul
+if not errorlevel 1 goto strata_install
+echo [error] pywebview could not be installed, but the native window needs it.
+echo         Try manually:  python -m pip install pywebview
+pause
+exit /b 1
+
+:strata_install
+REM ---------- 3. Strata: install if missing ----------
+set "STRATA_CLI=%LOCALAPPDATA%\Strata\terminal\current\bin\strata.cmd"
+if exist "%STRATA_CLI%" goto strata_server
+echo [setup] Strata was not found - installing it now (no admin rights needed)...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm -TimeoutSec 120 https://github.com/Niko1221/Strata/releases/latest/download/install.ps1 | iex"
+if exist "%STRATA_CLI%" goto strata_server
+echo [error] Strata installation failed.
+echo         Open PowerShell and run the official installer, then start this file again:
+echo         irm https://github.com/Niko1221/Strata/releases/latest/download/install.ps1 ^| iex
+pause
+exit /b 1
+
+:strata_server
+REM ---------- 4. Strata server: start in its own window if not up ----------
+call :strata_up
+if not errorlevel 1 goto app
+echo [strata] Strata is not serving yet.
+
+:launch_strata
+set "PRESET_FILE=%APPDATA%\Strata\launch-presets\qwen4-gsq-iq3_xxs.json"
+echo [strata] Starting Strata in its own window...
+echo [strata] First run may download the engine and model - this can take a while.
+if exist "%PRESET_FILE%" goto launch_preset
+REM No saved preset on this machine: launch from the catalog instead.
+start "Strata" cmd /k call "%STRATA_CLI%" launch --family qwen4-35b-a3b --model gsq-rco-iq3_xxs --yes --no-tui
+goto wait_loop
+
+:launch_preset
+start "Strata" cmd /k call "%STRATA_CLI%" launch --preset Qwen4-GSQ-IQ3_XXS --yes --no-tui
+
+:wait_loop
+echo [strata] Waiting for the model to load (up to 5 minutes)...
+set /a waits=0
+:wait_inner
+call :strata_up
+if not errorlevel 1 goto strata_ready
+set /a waits+=1
+if %waits% lss 60 goto wait_tick
+goto strata_timeout
+:wait_tick
+ping -n 6 127.0.0.1 >nul
+goto wait_inner
+
+:strata_ready
+echo [ok] Strata is ready at http://127.0.0.1:8080
+goto app
+
+:strata_timeout
+echo [warn] Strata is still loading after 5 minutes - starting the app anyway.
+echo [warn] It will begin classifying once Strata is ready.
+
+:app
+REM ---------- 5. Driver Assistant (native app window, no browser) ----------
+start "Driver Assistant" cmd /k call "%PYCMD%" desktop.py
+exit /b 0
+
+REM ---------- subroutine: is the Strata server responding? ----------
+:strata_up
+where curl >nul 2>nul
+if not errorlevel 1 goto up_curl
+call "%PYCMD%" -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/v1/models', timeout=3).status==200 else 1)" >nul 2>nul
+exit /b %errorlevel%
+
+:up_curl
+curl -s -m 3 -o nul http://127.0.0.1:8080/v1/models
+exit /b %errorlevel%

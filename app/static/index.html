@@ -1,0 +1,1601 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Driver Assistant</title>
+<style>
+  :root {
+    --bg: #0f1420; --panel: #171e2e; --panel2: #1e2740; --text: #e6ebf5;
+    --muted: #8b98b3; --accent: #4f8cff; --ok: #38d39f; --warn: #f5b942;
+    --err: #f26d6d; --border: #2a3550;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.5 "Segoe UI", system-ui, sans-serif;
+         display: flex; flex-direction: column; min-height: 100vh; }
+  header { display: flex; align-items: center; gap: 12px; padding: 12px 20px;
+           background: var(--panel); border-bottom: 1px solid var(--border); }
+  header h1 { font-size: 17px; margin: 0; }
+  .badge { padding: 3px 10px; border-radius: 20px; font-size: 12px; font-weight: 600; }
+  .badge.dry { background: #3a2f14; color: var(--warn); }
+  .badge.live { background: #12351f; color: var(--ok); }
+  .badge.off { background: #2a2a35; color: var(--muted); }
+  .badge.alert-n { background: #4a1520; color: #ff6b6b; }
+  .alert-item { display: flex; gap: 8px; align-items: center;
+    border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
+  .alert-item.acked { opacity: 0.55; }
+  main { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding: 16px 20px;
+         flex: 1; align-items: stretch; }
+  @media (max-width: 1100px) { main { grid-template-columns: 1fr; } }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+           padding: 14px 16px; display: flex; flex-direction: column; }
+  .panel h2 { font-size: 14px; margin: 0 0 10px; color: var(--muted);
+              text-transform: uppercase; letter-spacing: .06em; }
+  input, textarea, select, button {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 8px 10px; font: inherit; }
+  input:focus, textarea:focus, select:focus { outline: 1px solid var(--accent); }
+  button { cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.ghost { background: transparent; }
+  button.small { padding: 4px 10px; font-size: 12px; }
+  .row { display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; align-items: center; }
+  .grow { flex: 1; }
+  /* greyed-out token display */
+  .token-display { font-family: Consolas, monospace; color: var(--muted);
+    background: #12182a; border: 1px dashed var(--border); border-radius: 6px;
+    padding: 8px 10px; user-select: all; }
+  /* activity feed — grows with the window (unlike the old fixed 420px box) */
+  #feed { flex: 1; min-height: 320px; overflow-y: auto; display: flex; flex-direction: column;
+          gap: 6px; font-size: 13px; }
+  /* flat system lines (polls, settings, channel changes, alert acks…) */
+  .ev { padding: 6px 10px; border-radius: 6px; background: var(--panel2);
+        border-left: 3px solid var(--border); word-break: break-word; }
+  .ev .t { color: var(--muted); font-size: 11px; margin-right: 8px; }
+  .ev.error { border-left-color: var(--err); }
+  .ev.warn { border-left-color: var(--warn); }
+  .ev.alert { border-left-color: var(--err); }
+  .ev.startup, .ev.poll, .ev.settings { border-left-color: var(--ok); }
+  /* message bubbles — ONE card per driver message, updated in place */
+  .bubble { padding: 10px 12px; border-radius: 8px; background: var(--panel2);
+            border: 1px solid var(--border); border-left: 3px solid var(--accent);
+            word-break: break-word; }
+  .bubble .b-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+                    margin-bottom: 4px; }
+  .bubble .b-head .t { color: var(--muted); font-size: 11px; }
+  .bubble .b-chan { font-weight: 600; font-size: 12px; }
+  .bubble .b-link { font-size: 11px; color: var(--accent); text-decoration: none;
+                    margin-left: auto; }
+  .bubble .b-sub { color: var(--muted); font-size: 11px; margin-top: 2px; }
+  .bubble .b-sec { margin-top: 6px; }
+  .bubble .b-msg { white-space: pre-wrap; }
+  .b-think summary { cursor: pointer; color: #2f9e8f; font-size: 12px; }
+  .b-think pre { white-space: pre-wrap; color: var(--muted); font-size: 12px;
+                 margin: 6px 0 0; max-height: 260px; overflow-y: auto; }
+  .bubble .b-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip { font-size: 11px; padding: 2px 8px; border-radius: 10px;
+          background: #12182a; border: 1px solid var(--border); }
+  .chip-on { border-color: var(--warn); color: var(--warn); }
+  .chip-alert { border-color: var(--err); color: var(--err); }
+  .bubble .b-reason { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .bubble .b-recheck { font-size: 12px; color: #2f9e8f; }
+  .bubble .b-queued { font-size: 12px; color: #9b6dff; }
+  .bubble .b-count { color: var(--warn); font-weight: 600; }
+  .bubble .b-outcome { font-size: 12px; padding: 6px 8px; border-radius: 6px;
+                       background: #12182a; }
+  .bubble .b-err { font-size: 12px; color: var(--err); }
+  /* status badge + left edge color per lifecycle stage */
+  .badge { font-size: 11px; padding: 2px 8px; border-radius: 10px;
+           border: 1px solid var(--border); }
+  .badge.st-classifying { color: var(--accent); border-color: var(--accent);
+                          animation: pulse 1.4s ease-in-out infinite; }
+  .badge.st-queued { color: #9b6dff; border-color: #9b6dff; }
+  .badge.st-rechecking, .badge.st-rechecked { color: #2f9e8f; border-color: #2f9e8f; }
+  .badge.st-retrying { color: var(--warn); border-color: var(--warn); }
+  .badge.st-alerted, .badge.st-failed { color: var(--err); border-color: var(--err); }
+  .badge.st-dryrun { color: var(--warn); border-color: var(--warn); }
+  .badge.st-done { color: var(--ok); border-color: var(--ok); }
+  .bubble.st-queued { border-left-color: #9b6dff; }
+  .bubble.st-rechecking, .bubble.st-rechecked { border-left-color: #2f9e8f; }
+  .bubble.st-retrying { border-left-color: var(--warn); }
+  .bubble.st-alerted, .bubble.st-failed { border-left-color: var(--err); }
+  .bubble.st-dryrun { border-left-color: var(--warn); }
+  .bubble.st-done { border-left-color: var(--ok); }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
+  /* channel list */
+  .chan { display: flex; justify-content: space-between; align-items: center;
+          padding: 6px 10px; background: var(--panel2); border-radius: 6px; margin-bottom: 6px; }
+  .chan .meta { color: var(--muted); font-size: 12px; }
+  /* decisions */
+  #decisions { max-height: 320px; overflow-y: auto; }
+  .dec { padding: 8px 10px; border-bottom: 1px solid var(--border); font-size: 13px; }
+  .dec .q { font-weight: 600; }
+  .dec .act { font-size: 11px; padding: 2px 8px; border-radius: 10px; }
+  .act-log { background: #22304a; color: var(--muted); }
+  .act-dry-runlog, .act-dry-run-delayed { background: #3a2f14; color: var(--warn); }
+  .act-dry-run-alert { background: #3d1a1a; color: var(--err); }
+  .hint { color: var(--muted); font-size: 12px; margin: 4px 0 10px; }
+  .tabbar { display: flex; gap: 6px; margin-bottom: 12px; }
+  .tabbar button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .tabpane { display: none; }
+  .tabpane.active { display: block; }
+  #status-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--err); display: inline-block; }
+  #status-dot.on { background: var(--ok); }
+  /* help / tutorials */
+  .hlp { display: inline-flex; align-items: center; justify-content: center;
+         width: 17px; height: 17px; border-radius: 50%; margin-left: 7px; padding: 0;
+         background: var(--panel2); border: 1px solid var(--border); color: var(--accent);
+         font-size: 11px; font-weight: 700; cursor: pointer; vertical-align: middle;
+         user-select: none; line-height: 1; }
+  .hlp:hover { background: var(--accent); color: #fff; }
+  #help-modal { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: none; z-index: 50; }
+  #help-modal.open { display: flex; align-items: center; justify-content: center; }
+  #help-box { background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+              width: min(880px, 94vw); height: min(720px, 88vh); display: flex; overflow: hidden;
+              box-shadow: 0 18px 60px rgba(0,0,0,.5); }
+  #help-side { width: 215px; flex: none; border-right: 1px solid var(--border);
+               overflow-y: auto; padding: 10px; }
+  #help-side button { display: block; width: 100%; text-align: left; background: none;
+                      border: none; color: var(--muted); padding: 7px 9px; border-radius: 6px;
+                      font-size: 13px; cursor: pointer; margin-bottom: 2px; }
+  #help-side button:hover { background: var(--panel2); color: var(--text); }
+  #help-side button.active { background: var(--panel2); color: var(--accent); font-weight: 600; }
+  #help-content { flex: 1; overflow-y: auto; padding: 16px 22px; }
+  #help-content h1 { font-size: 18px; margin: 4px 0 12px; }
+  #help-content h2 { font-size: 14px; color: var(--accent); margin: 18px 0 6px;
+                     text-transform: none; letter-spacing: 0; }
+  #help-content p { margin: 8px 0; }
+  #help-content ul { margin: 8px 0; padding-left: 20px; }
+  #help-content li { margin: 4px 0; }
+  #help-content code { background: #12182a; border: 1px solid var(--border); padding: 1px 5px;
+                       border-radius: 4px; font-family: Consolas, monospace; font-size: 12.5px; }
+  #help-content .step { background: var(--panel2); border: 1px solid var(--border);
+                        border-radius: 8px; padding: 9px 12px; margin: 7px 0; }
+  #help-content .step b.n { color: var(--accent); margin-right: 8px; }
+  #help-content .warn { border-left: 3px solid var(--warn); padding: 6px 10px; margin: 10px 0;
+                        background: #2a2416; border-radius: 0 6px 6px 0; font-size: 13px; }
+  /* chat test window */
+  #chat-modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
+                align-items: center; justify-content: center; z-index: 60; }
+  #chat-modal.open { display: flex; }
+  #chat-box { width: min(660px, 94vw); height: min(600px, 88vh); background: var(--panel);
+              border: 1px solid var(--border); border-radius: 12px; display: flex;
+              flex-direction: column; overflow: hidden; }
+  #chat-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px;
+               border-bottom: 1px solid var(--border); background: var(--panel2); }
+  #chat-msgs { flex: 1; overflow-y: auto; padding: 12px 14px; display: flex;
+               flex-direction: column; gap: 8px; }
+  .msg { max-width: 85%; padding: 8px 12px; border-radius: 10px; white-space: pre-wrap;
+         overflow-wrap: anywhere; font-size: 13.5px; }
+  .msg.user { align-self: flex-end; background: var(--accent); color: #fff; }
+  .msg.ai { align-self: flex-start; background: var(--panel2); border: 1px solid var(--border); }
+  .msg.pending { color: var(--muted); font-style: italic; }
+  .msg.err { align-self: center; background: #2a1620; color: var(--err);
+             border: 1px solid var(--err); font-size: 12.5px; }
+  #chat-input-row { display: flex; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border); }
+  #chat-input { flex: 1; resize: none; height: 56px; }
+</style>
+</head>
+<body>
+<header>
+  <span id="status-dot" title="disconnected"></span>
+  <h1>🚚 Driver Assistant</h1>
+  <span id="mode-badge" class="badge dry">DRY RUN</span>
+  <span class="grow"></span>
+  <button class="small ghost" onclick="openChat()">&#128172; Chat test</button>
+  <button class="small ghost" onclick="openGuide()">? Setup guide</button>
+  <span id="conn-label" style="color:var(--muted);font-size:12px">connecting…</span>
+</header>
+
+<main>
+  <!-- LEFT: live activity -->
+  <section class="panel">
+    <h2>Live activity<button class="hlp" onclick="openHelp('activity')" title="How to read the feed">?</button></h2>
+    <div class="row">
+      <button class="small" onclick="pollNow()">Poll now</button>
+      <span class="hint grow">Pipeline runs automatically on the intervals set in Settings &rarr; Timing. One bubble per driver message; newest at the top.</span>
+    </div>
+    <div id="feed"></div>
+  </section>
+
+  <!-- RIGHT: tabs -->
+  <section class="panel">
+    <div class="tabbar">
+      <button class="active" data-tab="channels" onclick="tab('channels')">Channels</button>
+      <button data-tab="settings" onclick="tab('settings')">Settings</button>
+      <button data-tab="prompt" onclick="tab('prompt')">Prompt</button>
+      <button data-tab="alerts" onclick="tab('alerts')">Alerts <span id="alert-badge" class="badge alert-n" style="display:none;margin-left:4px;font-size:10px">0</span></button>
+      <button data-tab="history" onclick="tab('history')">History</button>
+    </div>
+
+    <div class="tabpane active" id="pane-channels">
+      <div class="row">
+        <input id="ch-id" class="grow" placeholder="Channel ID (C0…)">
+        <input id="ch-name" placeholder="Name (optional)">
+        <input id="ch-driver" placeholder="Driver name (optional)">
+        <button class="primary small" onclick="addChannel()">Add</button>
+        <button class="hlp" onclick="openHelp('channels')" title="How to find channel IDs">?</button>
+      </div>
+      <div class="row">
+        <button class="small" onclick="listAllChannels()">List all channels</button>
+        <button class="small" onclick="scanChannels(true)">Scan 5-digit channels</button>
+        <label class="hint" style="display:flex;align-items:center;gap:6px;margin-left:8px">
+          <input type="checkbox" id="only-numbered" checked onchange="renderChannelList()">
+          only channels starting with a number (driver channels)
+        </label>
+      </div>
+      <div class="row">
+        <button class="small" onclick="openSlackLogin()">Open Slack login</button>
+        <button class="small" onclick="sessionStatus()">Session status</button>
+        <span id="session-status" class="hint">Browser session: not captured</span>
+        <button class="hlp" onclick="openHelp('slack_session')" title="Browser-session workaround for channel access">?</button>
+      </div>
+      <div id="scan-results"></div>
+      <div id="channel-list"></div>
+    </div>
+
+    <div class="tabpane" id="pane-alerts">
+      <div class="row">
+        <span class="hint grow">Alerts persist until acknowledged &mdash; press Acknowledge (or Acknowledge all) to clear them. They survive restarts.</span>
+        <button class="small" onclick="ackAllAlerts()">Acknowledge all</button>
+        <button class="small ghost" onclick="clearAlerts()">Clear</button>
+      </div>
+      <div id="alert-list" style="margin-top:8px"></div>
+    </div>
+
+    <div class="tabpane" id="pane-settings">
+      <h2 style="font-size:13px">Slack token (read-only)<button class="hlp" onclick="openHelp('slack_token')" title="How to create a Slack user token">?</button></h2>
+      <div class="hint">Paste to test; masked display below. Never hardcoded, never posted with — read-only until go-live.</div>
+      <div class="row">
+        <input id="slack-token" class="grow" type="password" placeholder="xoxb-… or xoxp-… (paste to set)">
+        <button class="small" onclick="saveSlackToken()">Save</button>
+        <button class="small ghost" onclick="testSlack()">Test</button>
+      </div>
+      <div class="token-display" id="slack-token-display">not set</div>
+
+      <h2 style="font-size:13px;margin-top:16px">Bot token (fallback, optional)<button class="hlp" onclick="openHelp('slack_token')" title="Token setup & posting fallback">?</button></h2>
+      <div class="hint">Optional. Posts use <b>your user token by default</b> (messages appear as you). Only when the toggle below is ON does the bot token (from the original n8n workflow) get used — as a fallback when the user token is refused. Masked, never hardcoded.</div>
+      <div class="row">
+        <input id="slack-bot-token" class="grow" type="password" placeholder="xoxb-… (optional fallback)">
+        <button class="small" onclick="saveBotToken()">Save</button>
+      </div>
+      <div class="token-display" id="slack-bot-token-display">not set</div>
+      <div class="row" style="margin-top:8px">
+        <label><input type="checkbox" id="posting-bot-fallback" onchange="saveBotFallback()"> Use bot token as posting fallback (OFF = posts use your user token only)</label>
+      </div>
+
+      <h2 style="font-size:13px;margin-top:16px">AI providers<button class="hlp" onclick="openHelp('lmstudio')" title="LM Studio / provider setup tutorial">?</button></h2>
+      <div class="row">
+        <select id="active-provider" onchange="saveActiveProvider()"></select>
+        <button class="small" onclick="testAI()">Test selected</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label><input type="checkbox" id="provider-fallback" onchange="saveProviderFallback()"> Auto-fallback: when a provider fails in an automatic flow, try the next enabled provider (OFF = only the selected provider is ever used)</label>
+      </div>
+      <div class="hint">Only the <b>selected</b> provider is used — the app never silently tries the others; a failure shows up as a failed bubble. Untick a provider's <b>Enabled</b> box to exclude it from the dropdown; disabling the selected one auto-switches to the next enabled provider. <b>Test</b> / <b>Chat</b> always use the provider you pick. Providers with <b>kind: decision</b> (like OpenJev) answer typed questions with probabilities via the System One API — load a <i>decision</i> model in LM Studio for those. Chat providers need a chat model. Each provider has a <b>concurrency</b> loading setting (default 1 = one request at a time).</div>
+      <div id="provider-forms"></div>
+
+      <h2 style="font-size:13px;margin-top:16px">Alert channel<button class="hlp" onclick="openHelp('alert')" title="Alert channel & sound tutorial">?</button></h2>
+      <div class="hint">Where alerts are posted once you go live. Nothing posts while Dry-run is ON.</div>
+      <div class="row">
+        <input id="alert-channel" class="grow" placeholder="Slack channel ID (C0…)">
+        <button class="small" onclick="saveAlertChannel()">Save</button>
+        <button class="small ghost" onclick="testAlert()">Send test alert</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label><input type="checkbox" id="alert-ack-required" checked onchange="saveAlertAckRequired()"> Require acknowledgment &mdash; alerts stay until acknowledged (Alerts tab)</label>
+      </div>
+
+      <h2 style="font-size:13px;margin-top:16px">Alert sound<button class="hlp" onclick="openHelp('alert')" title="Alert channel & sound tutorial">?</button></h2>
+      <div class="hint">A built-in alert sound plays when an alert fires (immediate or 10-min expiry). Upload your own to replace it; Remove reverts to the built-in one.</div>
+      <div class="row">
+        <input type="file" id="sound-file" accept=".mp3,.wav,.ogg,.webm,.m4a" class="grow">
+        <button class="small" onclick="uploadSound()">Upload</button>
+        <button class="small ghost" onclick="testSound()">Play</button>
+        <button class="small ghost" onclick="removeSound()">Remove</button>
+      </div>
+      <div class="hint" id="sound-status">no custom sound</div>
+      <div class="row" style="margin-top:8px">
+        <label><input type="checkbox" id="alert-sound-loop" checked onchange="saveSoundLoop()"> Loop the alert sound over and over until every alert is acknowledged</label>
+      </div>
+      <div class="hint">ON: the sound keeps looping (including alerts waiting on the Alerts tab) until you press Acknowledge / Acknowledge all. OFF: it plays once per alert.</div>
+
+      <h2 style="font-size:13px;margin-top:16px">Timing &amp; limits<button class="hlp" onclick="openHelp('timing')" title="What each timing setting does">?</button></h2>
+      <div class="hint">How often Slack is scanned, how long the app waits before re-checking a thread, and how many messages it reads per channel per scan. Changes apply on the next cycle — no restart needed.</div>
+      <div class="row" style="flex-wrap:wrap;gap:10px">
+        <label>Scan every
+          <input id="poll-interval" type="number" min="5" max="3600" step="5" style="width:72px"> sec
+        </label>
+        <label>Wait window
+          <input id="delay-minutes" type="number" min="1" max="240" step="1" style="width:72px"> min
+        </label>
+        <label>Max messages per scan
+          <input id="max-msgs" type="number" min="1" max="200" step="1" style="width:72px">
+        </label>
+        <label>Thread replies every
+          <input id="thread-scan-interval" type="number" min="15" max="3600" step="15" style="width:72px"> sec
+        </label>
+        <button class="small" onclick="saveTiming()">Save timing</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label><input type="checkbox" id="thread-scan" checked onchange="saveThreadScan()"> Scan thread replies — also catch driver messages posted inside threads</label>
+      </div>
+      <div class="hint">Drivers sometimes reply inside a thread instead of posting a new message, and Slack's history API only returns top-level messages. With this ON, the app also scans each channel's recent active threads (last 24 h) for [Driver Name] messages — deduplicated by message ID, dispatcher chatter ignored.</div>
+
+      <h2 style="font-size:13px;margin-top:16px">Mode<button class="hlp" onclick="openHelp('mode')" title="Dry-run and go-live">?</button></h2>
+      <div class="row">
+        <label><input type="checkbox" id="dry-run" checked onchange="saveDryRun()"> Dry run (no alerts, log everything)</label>
+      </div>
+      <div class="hint">Go-live requires morning approval. Slack posting is not implemented in this build at all.</div>
+
+      <h2 style="font-size:13px;margin-top:16px">Reset to defaults</h2>
+      <div class="hint">Settings live in your <b>Documents\DriverAssistant</b> folder, so copying or updating the app folder never overwrites them. Resetting deletes that database and starts fresh — tokens, channels, prompts, history and alerts are gone, and the app keeps running with factory defaults (dry-run ON).</div>
+      <div class="row" style="margin-top:8px">
+        <button class="small ghost" onclick="resetDefaults()">Reset everything to defaults</button>
+      </div>
+    </div>
+
+    <div class="tabpane" id="pane-prompt">
+      <h2 style="font-size:13px">Classification prompt<button class="hlp" onclick="openHelp('prompts')" title="Prompt tutorial">?</button></h2>
+      <div class="hint">Used to classify each new message. The prompt tells the model the four departments (Dispatch, Maintenance, ELD, Driver rep), when to wait 10 minutes vs alert immediately, and that recent channel messages are context only.</div>
+      <div class="row" style="margin-bottom:8px">
+        <label><input type="checkbox" id="thinking" onchange="saveThinking()"> Thinking — deeper step-by-step reasoning (smart over fast)</label>
+        <select id="thinking-effort" onchange="saveThinking()" style="margin-left:8px" title="How deep the reasoning goes at every AI call">
+          <option value="low">Effort: Low</option>
+          <option value="medium">Effort: Medium</option>
+          <option value="high">Effort: High</option>
+        </select>
+      </div>
+      <div class="hint">When ON, the model is instructed to think step by step before answering, and its reasoning is shown in the Live activity feed. Effort controls how deep, at every AI call (classification, thread re-check, provider test, chat, suggest reply): <b>Low</b> = quick check (fastest), <b>Medium</b> = balanced step-by-step, <b>High</b> = exhaustive (slowest, most careful). Recent channel messages are sent as context to help understand unclear messages — only the latest message is classified.</div>
+      <textarea id="prompt-text" rows="12" style="width:100%"></textarea>
+      <div class="row" style="margin-top:8px">
+        <button class="primary small" onclick="savePrompt()">Save classification prompt</button>
+        <button class="small ghost" onclick="loadPrompt()">Reload both</button>
+      </div>
+
+      <h2 style="font-size:13px;margin-top:16px">Thread re-check prompt (wait-window expiry)<button class="hlp" onclick="openHelp('prompts')" title="Prompt tutorial">?</button></h2>
+      <div class="hint">When the wait window expires (Settings → Timing, default 10 min), the app pulls the message's <b>full Slack thread</b> and asks the AI below whether someone answered/fixed the issue. If yes → alert cancelled; if no → alert fires (and the sound plays).</div>
+      <textarea id="thread-prompt-text" rows="12" style="width:100%"></textarea>
+      <div class="row" style="margin-top:8px">
+        <button class="primary small" onclick="saveThreadPrompt()">Save thread prompt</button>
+        <button class="small ghost" onclick="loadPrompt()">Reload both</button>
+      </div>
+
+      <h2 style="font-size:13px;margin-top:16px">Reply-suggestion prompt (Alerts tab → “Suggest reply”)<button class="hlp" onclick="openHelp('reply')" title="Suggest-reply tutorial">?</button></h2>
+      <div class="hint">Used by the <b>Suggest reply</b> button on the Alerts tab: the AI drafts short acknowledgement replies <b>in your voice</b> — edit the <b>MY VOICE</b> section in the prompt below (tone, greetings, your typical phrases) so suggestions sound like you. A knowledge base can be added here later. Sending always requires your confirmation — nothing posts automatically.</div>
+      <textarea id="response-prompt-text" rows="10" style="width:100%"></textarea>
+      <div class="row" style="margin-top:8px">
+        <button class="primary small" onclick="saveResponsePrompt()">Save reply-suggestion prompt</button>
+        <button class="small ghost" onclick="loadPrompt()">Reload</button>
+      </div>
+
+      <h2 style="font-size:13px;margin-top:16px">Decision model questions (Jev / OpenJev)<button class="hlp" onclick="openHelp('decision')" title="Decision-model tutorial">?</button></h2>
+      <div class="hint">Used when the active provider is a <b>decision</b> model (e.g. the OpenJev provider): typed questions answered with <b>probabilities</b> via <code>/v1/systemone</code> — no free text, no token cost. Question types: <code>noul</code> (true/false probability), <code>choice</code> (pick from criteria), <code>score</code> (level 0..N). Probabilities are compared against the thresholds below to produce the same yes/no routing (alert / wait-10-min / log) as the chat prompts. JSON is validated on save.</div>
+      <div class="hint" style="margin-top:8px"><b>Classification questions</b> (each new message):</div>
+      <textarea id="decision-questions-text" rows="14" style="width:100%"></textarea>
+      <div class="hint" style="margin-top:8px"><b>Thread re-check questions</b> (wait-window expiry — state is the original message + its replies):</div>
+      <textarea id="thread-decisions-text" rows="8" style="width:100%"></textarea>
+      <div class="hint" style="margin-top:8px"><b>Probability thresholds</b> — a noul answer counts as “yes” when p ≥ threshold. <code>urgency_alert_level</code>: if the score question's weighted level ≥ this AND attention is needed, alert immediately (4.0 = disabled with 4 levels; try 3.0 = “right now”).</div>
+      <textarea id="thresholds-text" rows="6" style="width:100%"></textarea>
+      <div class="row" style="margin-top:8px">
+        <button class="primary small" onclick="saveDecisionSettings()">Save decision settings</button>
+        <button class="small ghost" onclick="loadPrompt()">Reload</button>
+      </div>
+    </div>
+
+    <div class="tabpane" id="pane-history">
+      <div id="decisions"></div>
+    </div>
+  </section>
+</main>
+
+<div id="help-modal" onclick="if (event.target === this) closeHelp()">
+  <div id="help-box">
+    <div id="help-side"></div>
+    <div id="help-content"></div>
+  </div>
+</div>
+
+<div id="chat-modal" onclick="if (event.target === this) closeChat()">
+  <div id="chat-box">
+    <div id="chat-head">
+      <b>&#128172; Chat test</b>
+      <span class="hint grow" id="chat-provider-label">provider: ?</span>
+      <label class="hint" title="Send the configured classification prompt as the system prompt"><input type="checkbox" id="chat-use-prompt" checked> classification prompt</label>
+      <button class="small ghost" onclick="clearChat()">Clear</button>
+      <button class="small ghost" onclick="closeChat()">X close</button>
+    </div>
+    <div id="chat-msgs"><div class="msg ai">Type a message below and press Send (or Enter) to talk to the active AI provider. This is a manual test &mdash; it does not touch Slack.</div></div>
+    <div id="chat-input-row">
+      <textarea id="chat-input" placeholder="Type a message… (Shift+Enter for a new line)"></textarea>
+      <button class="primary" onclick="sendChat()">Send</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let ws = null;
+
+function tab(name) {
+  document.querySelectorAll('.tabbar button').forEach(b =>
+    b.classList.toggle('active', b.dataset.tab === name));
+  document.querySelectorAll('.tabpane').forEach(p =>
+    p.classList.toggle('active', p.id === 'pane-' + name));
+  if (name === 'history') loadDecisions();
+  if (name === 'channels') { loadChannels(); refreshSessionStatus(); }
+  if (name === 'settings') loadSettings();
+  if (name === 'prompt') loadPrompt();
+  if (name === 'alerts') refreshAlerts();
+}
+
+// ---------- activity feed (newest first: the top of the list is the latest) ----------
+// Two item types share one list, ordered by time:
+//   * system lines  — flat .ev rows (polls, settings, channel changes, acks…)
+//   * message bubbles — ONE .bubble card per driver message, created when the
+//     message is detected and updated IN PLACE as its stages land.
+const BUBBLE_STATUS = {
+  classifying: 'Classifying…', queued: 'Queued', rechecking: 'Re-checking',
+  rechecked: 'Re-checked', retrying: 'Retrying', alerted: 'Alert posted',
+  failed: 'Failed', dryrun: 'Dry run', done: 'Done',
+};
+const bubbleCards = new Map();  // bubble key -> DOM node (for in-place updates)
+
+// Live countdown on queued bubbles: "⏳ fires in 9:42". One 1s ticker updates
+// every .b-count element; the fire time comes from the bubble's queued.fire_at.
+function fmtCountdown(secs) {
+  secs = Math.max(0, Math.round(secs));
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  const mm = String(m).padStart(2, '0'), ss = String(s).padStart(2, '0');
+  return h > 0 ? `${h}:${mm}:${ss}` : `${m}:${ss}`;
+}
+function countdownText(fireAt) {
+  const left = fireAt - Date.now() / 1000;
+  return left <= 0 ? '⏳ firing…' : `⏳ fires in ${fmtCountdown(left)}`;
+}
+function tickCountdowns() {
+  document.querySelectorAll('.b-count[data-fire]').forEach(el => {
+    el.textContent = countdownText(parseFloat(el.dataset.fire));
+  });
+}
+setInterval(tickCountdowns, 1000);
+
+function bubbleHtml(b) {
+  const status = b.status || 'classifying';
+  const label = BUBBLE_STATUS[status] || status;
+  const t = new Date((b.created || 0) * 1000).toLocaleTimeString();
+  let h = `<div class="b-head">`
+    + `<span class="t">${t}</span>`
+    + `<span class="b-chan">#${escapeHtml(b.channel_name || '?')}</span>`
+    + `<span class="badge st-${escapeHtml(status)}">${escapeHtml(label)}</span>`
+    + (b.link ? `<a class="b-link" href="${escapeHtml(b.link)}" target="_blank" rel="noopener">open in Slack</a>` : '')
+    + `</div>`;
+  if (b.text) h += `<div class="b-sec b-msg">${escapeHtml(b.text)}</div>`;
+  if (b.sender) h += `<div class="b-sub">from ${escapeHtml(b.sender)}</div>`;
+  if (b.thinking) {
+    h += `<details class="b-sec b-think"><summary>AI thinking</summary>`
+       + `<pre>${escapeHtml(b.thinking)}</pre></details>`;
+  }
+  if (b.result) {
+    const r = b.result;
+    const chips = [];
+    if (r.query_type) chips.push(`<span class="chip">${escapeHtml(r.query_type)}</span>`);
+    if (r.requires_attention) chips.push(`<span class="chip${r.requires_attention === 'yes' ? ' chip-on' : ''}">attention: ${escapeHtml(r.requires_attention)}</span>`);
+    if (r.wait_10_minutes) chips.push(`<span class="chip">wait 10 min: ${escapeHtml(r.wait_10_minutes)}</span>`);
+    if (r.alert_now) chips.push(`<span class="chip${r.alert_now === 'yes' ? ' chip-alert' : ''}">alert now: ${escapeHtml(r.alert_now)}</span>`);
+    h += `<div class="b-sec b-result"><div class="b-chips">${chips.join('')}</div>`
+       + (r.reasoning ? `<div class="b-reason">${escapeHtml(r.reasoning)}</div>` : '')
+       + `</div>`;
+  }
+  if (b.recheck) {
+    const rc = b.recheck;
+    h += `<div class="b-sec b-recheck">Thread re-check: resolved=${escapeHtml(String(rc.resolved))}`
+       + ` (${escapeHtml(rc.responded_by || 'nobody')})`
+       + (rc.reasoning ? ` — ${escapeHtml(rc.reasoning)}` : '') + `</div>`;
+  }
+  if (b.queued && b.queued.fire_at) {
+    const fire = new Date(b.queued.fire_at * 1000).toLocaleTimeString();
+    const mins = escapeHtml(String(b.queued.delay_minutes ?? '?'));
+    if (status === 'queued') {
+      // ticking countdown while the wait window is still running
+      h += `<div class="b-sec b-queued"><span class="b-count" data-fire="${b.queued.fire_at}">${escapeHtml(countdownText(b.queued.fire_at))}</span>`
+         + ` · ${fire} · ${mins}-min wait</div>`;
+    } else {
+      h += `<div class="b-sec b-queued">Fires ${fire} after a ${mins}-min wait</div>`;
+    }
+  }
+  if (b.outcome) h += `<div class="b-sec b-outcome">${escapeHtml(b.outcome)}</div>`;
+  if (b.error) h += `<div class="b-sec b-err">⚠ ${escapeHtml(b.error)}</div>`;
+  return h;
+}
+
+function feedTrim() {
+  const feed = $('feed');
+  while (feed.children.length > 400) {
+    const last = feed.removeChild(feed.lastChild);
+    if (last.dataset.key) bubbleCards.delete(last.dataset.key);
+  }
+}
+
+function feedInsert(node, sortKey) {
+  const feed = $('feed');
+  // Keep reading position stable: if you're scrolled down, new items must not
+  // yank you to the top; if you're at the top, stay at the top.
+  const nearTop = feed.scrollTop <= 40;
+  const before = feed.scrollHeight;
+  let ref = null;
+  for (const child of feed.children) {
+    if (Number(child.dataset.sort) < sortKey) { ref = child; break; }
+  }
+  feed.insertBefore(node, ref);  // ref === null -> append at the end
+  feedTrim();
+  feed.scrollTop = nearTop ? 0 : feed.scrollTop + (feed.scrollHeight - before);
+}
+
+function upsertBubble(b, ev, replay) {
+  const feed = $('feed');
+  const sortKey = b.created || 0;
+  let card = bubbleCards.get(b.key);
+  if (card) {
+    // existing bubble -> update its content IN PLACE (position stays put)
+    card.innerHTML = bubbleHtml(b);
+    card.className = 'bubble st-' + (b.status || 'classifying');
+  } else {
+    card = document.createElement('div');
+    card.className = 'bubble st-' + (b.status || 'classifying');
+    card.dataset.key = b.key;
+    card.dataset.sort = sortKey;
+    card.innerHTML = bubbleHtml(b);
+    bubbleCards.set(b.key, card);
+    feedInsert(card, sortKey);
+  }
+  // sound is a transient broadcast flag — never during history replay,
+  // otherwise every reconnect would re-beep all past alerts at once.
+  if (ev && ev.sound && !replay) playAlertSound();
+  if (!replay && (b.status === 'alerted' || b.status === 'failed')) refreshAlerts();
+}
+
+function addEvent(ev, replay) {
+  if (ev.kind === 'bubble') { upsertBubble(ev.bubble || {}, ev, replay); return; }
+  const div = document.createElement('div');
+  div.className = 'ev ' + (ev.kind || '');
+  const t = new Date((ev.ts || Date.now() / 1000) * 1000).toLocaleTimeString();
+  div.innerHTML = `<span class="t">${t}</span>${escapeHtml(ev.message || '')}`;
+  div.dataset.sort = ev.ts || Date.now() / 1000;
+  feedInsert(div, div.dataset.sort);
+  if (ev.data && ev.data.sound && !replay) playAlertSound();
+  if (ev.kind === 'alert') refreshAlerts();
+}
+
+// ---------- alert sound: one-shot or looping-until-acknowledged ----------
+let _audioUnlocked = false;
+let _loopAudio = null;      // shared looping <audio> element; null when not looping
+let _loopPending = false;   // loop requested but autoplay blocked — retry on first click
+let _soundLoop = false;     // 'Loop alert sound' setting (from /api/settings)
+
+document.addEventListener('click', () => {
+  _audioUnlocked = true;
+  // Browsers block autoplay until the user interacts — retry a blocked loop.
+  if (_loopPending) startAlertLoop();
+});
+
+function playAlertSoundOnce() {
+  try {
+    const a = new Audio('/api/sound?t=' + Date.now());
+    a.play().catch(e => console.warn('alert sound blocked:', e));  // logged, not silently swallowed
+  } catch (e) { /* no sound configured */ }
+}
+
+function startAlertLoop() {
+  _loopPending = false;
+  if (_loopAudio && !_loopAudio.paused) return;   // already looping
+  try {
+    if (!_loopAudio) {
+      _loopAudio = new Audio('/api/sound?t=' + Date.now());
+      _loopAudio.loop = true;
+    }
+    _loopAudio.play().catch(e => {
+      _loopPending = true;
+      console.warn('alert loop blocked — will retry on first click:', e);
+    });
+  } catch (e) { _loopAudio = null; /* no sound configured */ }
+}
+
+function stopAlertLoop() {
+  _loopPending = false;
+  if (_loopAudio) {
+    try { _loopAudio.pause(); } catch (e) {}
+    _loopAudio = null;
+  }
+}
+
+// Keep the loop in sync with the alert list: loop while at least one alert is
+// unacknowledged; stop as soon as all are acknowledged (or the setting is OFF).
+function syncLoopWithAlerts(alerts) {
+  if (!_soundLoop) { stopAlertLoop(); return; }
+  const unacked = (alerts || []).filter(a => !a.ack).length;
+  if (unacked > 0) {
+    if (_loopAudio && !_loopAudio.paused) return;  // already looping
+    startAlertLoop();
+  } else {
+    stopAlertLoop();
+  }
+}
+
+function playAlertSound() {
+  if (_soundLoop) startAlertLoop();
+  else playAlertSoundOnce();
+}
+function escapeHtml(s) {
+  return (s || '').replace(/[&<>"']/g, c =>
+    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function connectWS() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+  ws.onopen = () => {
+    $('status-dot').classList.add('on');
+    $('conn-label').textContent = 'connected';
+  };
+  ws.onclose = () => {
+    $('status-dot').classList.remove('on');
+    $('conn-label').textContent = 'reconnecting…';
+    setTimeout(connectWS, 2000);
+  };
+  ws.onmessage = (m) => {
+    const ev = JSON.parse(m.data);
+    if (ev.kind === 'history') {
+      const d = ev.data || {};
+      // replay complete bubble snapshots first, then system lines — both
+      // silent, and bubbles are never split across events.
+      (d.bubbles || []).forEach(b => upsertBubble(b, { sound: false }, true));
+      (d.events || []).forEach(e => addEvent(e, true));
+    } else {
+      addEvent(ev);
+    }
+  };
+}
+
+// ---------- channels ----------
+async function loadChannels() {
+  const r = await fetch('/api/channels');
+  const chans = await r.json();
+  $('channel-list').innerHTML = chans.length ? chans.map(c => `
+    <div class="chan">
+      <div>#${escapeHtml(c.name || c.id)} <span class="meta">${escapeHtml(c.id)}${c.auto_scan ? ' · scanned' : ''}</span></div>
+      <div class="row" style="margin-top:4px">
+        <input class="grow" id="drv-${c.id}" value="${escapeHtml(c.driver || '')}" placeholder="Driver name (exact match)">
+        <button class="small" onclick="saveDriver('${c.id}')">Save driver</button>
+        <button class="small ghost" onclick="delChannel('${c.id}')">remove</button>
+      </div>
+    </div>`).join('') : '<div class="hint">No channels yet.</div>';
+}
+async function addChannel() {
+  const id = $('ch-id').value.trim(), name = $('ch-name').value.trim();
+  const driver = $('ch-driver').value.trim();
+  if (!id) return alert('Channel ID required');
+  const r = await fetch('/api/channels', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({id, name, driver})});
+  const j = await r.json();
+  if (!j.ok) return alert(j.error || 'failed');
+  $('ch-id').value = ''; $('ch-name').value = ''; $('ch-driver').value = '';
+  loadChannels();
+}
+async function delChannel(id) {
+  await fetch('/api/channels/' + encodeURIComponent(id), {method:'DELETE'});
+  loadChannels();
+}
+async function saveDriver(id) {
+  const driver = ($('drv-' + id).value || '').trim();
+  const r = await fetch('/api/channels/' + encodeURIComponent(id), {method:'PUT',
+    headers:{'Content-Type':'application/json'}, body: JSON.stringify({driver})});
+  const j = await r.json();
+  if (!j.ok) return alert(j.error || 'failed');
+  loadChannels();
+}
+async function scanChannels(apply = false) {
+  const url = apply ? '/api/channels/scan/apply' : '/api/channels/scan';
+  const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+  const j = await r.json();
+  if (!j.ok) return alert(j.error || 'scan failed');
+  if (apply) { loadChannels(); $('scan-results').innerHTML = ''; return; }
+  $('scan-results').innerHTML = `
+    <div class="hint">${j.channels.length} match(es):</div>` +
+    j.channels.map(c => `<div class="chan"><div>#${escapeHtml(c.name)} <span class="meta">${c.id}</span></div>
+      <button class="small primary" onclick="addScanned('${c.id}','${escapeHtml(c.name)}')">add</button></div>`).join('') +
+    (j.channels.length ? `<button class="small primary" style="margin-top:8px" onclick="applyScan()">Add all</button>` : '');
+}
+async function addScanned(id, name, driver = '') {
+  await fetch('/api/channels', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({id, name, auto_scan: 1, driver})});
+  loadChannels();
+}
+let _lastList = null;
+let _shownChans = [];
+async function listAllChannels() {
+  const r = await fetch('/api/channels/list-all', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+  const j = await r.json();
+  if (!j.ok) { $('scan-results').innerHTML = ''; return alert(j.error || 'list failed'); }
+  _lastList = j;
+  renderChannelList();
+}
+function renderChannelList() {
+  const j = _lastList;
+  if (!j) return;
+  const box = $('only-numbered');
+  const onlyNum = box ? box.checked : true;
+  const all = j.channels || [];
+  const chans = onlyNum ? all.filter(c => /^\d/.test((c.name || '').trim())) : all;
+  _shownChans = chans;
+  let src;
+  if (j.via === 'browser-page') {
+    const when = j.imported_at ? new Date(j.imported_at * 1000).toLocaleString() : '';
+    src = `${all.length} channel(s) discovered from your signed-in Slack page${when ? ' (' + when + ')' : ''} — no channels:read scope needed`;
+  } else if (j.via === 'browser-session') {
+    src = `${all.length} channel(s) visible via your browser session`;
+  } else {
+    src = `${all.length} channel(s) visible to your token`;
+  }
+  $('scan-results').innerHTML =
+    `<div class="hint">${escapeHtml(src)}${onlyNum ? ` — showing ${chans.length} of ${all.length}: only channels whose names start with a number (driver channels)` : ''}:</div>` +
+    (j.note ? `<div class="hint">${escapeHtml(j.note)}</div>` : '') +
+    (chans.some(c => c.driver)
+      ? `<button class="small primary" style="margin:6px 0" onclick="autoAddAll()">Add all driver channels automatically</button>` : '') +
+    chans.map((c, i) => `<div class="chan"><div>#${escapeHtml(c.name)}
+      ${c.driver ? `<span class="meta">→ driver: ${escapeHtml(c.driver)}</span>` : ''}
+      ${c.is_private ? '<span class="meta">private</span>' : ''}
+      <span class="meta">${escapeHtml(c.id)}</span></div>
+      <button class="small primary" onclick="addListed(${i})">add</button></div>`).join('');
+}
+function addListed(i) {
+  const c = _shownChans[i];
+  if (!c) return;
+  addScanned(c.id, c.name, c.driver || '');
+}
+async function autoAddAll() {
+  const r = await fetch('/api/channels/auto-add', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+  const j = await r.json();
+  if (!j.ok) return alert(j.error || 'auto-add failed');
+  loadChannels();
+  $('scan-results').insertAdjacentHTML('afterbegin',
+    `<div class="hint" style="color:#2e7d32">✓ ${j.count} driver channel(s) added with scanning on. Driver names were parsed from the channel names — edit any that need it below.</div>`);
+}
+async function refreshSessionStatus() {
+  try {
+    const j = await (await fetch('/api/slack-session')).json();
+    const el = $('session-status');
+    if (!el) return;
+    el.textContent = j.configured
+      ? 'Browser session: captured' + (j.domain ? ' (' + j.domain + ')' : '')
+      : 'Browser session: not captured';
+  } catch (e) { /* server unreachable */ }
+}
+function desktopApi() {
+  return (window.pywebview && window.pywebview.api) ? window.pywebview.api : null;
+}
+let _importWatch = null;
+async function openSlackLogin() {
+  const api = desktopApi();
+  if (!api) return alert('Only available in the desktop app window.');
+  // Remember the current import timestamp so we can detect a NEW import
+  // landing while the login window is open — then list + auto-add
+  // everything automatically, no manual clicks needed.
+  let prevTs = null;
+  try { prevTs = (await (await fetch('/api/channels/imported')).json()).ts; }
+  catch (e) { /* first run — nothing imported yet */ }
+  const r = await api.open_login();
+  if (r && r.message) alert(r.message);
+  if (_importWatch) clearInterval(_importWatch);
+  const started = Date.now();
+  _importWatch = setInterval(async () => {
+    if (Date.now() - started > 20 * 60 * 1000) {
+      clearInterval(_importWatch); _importWatch = null; return;
+    }
+    try {
+      const j = await (await fetch('/api/channels/imported')).json();
+      if (j.ts && j.ts !== prevTs) {
+        clearInterval(_importWatch); _importWatch = null;
+        await listAllChannels();   // renders the filtered channel list
+        await loadChannels();      // shows the auto-added driver channels
+        const box = $('scan-results');
+        if (box) box.insertAdjacentHTML('afterbegin',
+          '<div class="hint" style="color:#2e7d32">✓ Channel list imported automatically from your Slack page — driver channels were added with their parsed driver names. See the Channels list below.</div>');
+      }
+    } catch (e) { /* server momentarily unreachable — keep watching */ }
+  }, 4000);
+}
+async function sessionStatus() {
+  try {
+    const r = await fetch('/api/slack-session');
+    const j = await r.json();
+    if (j.configured) {
+      alert('Browser session is configured' + (j.domain ? ' for ' + j.domain : '') + '. Channel listing and reads work.');
+    } else {
+      alert('No browser session yet. Press Open Slack login and sign in in the window that opens — the channel list is read from the page automatically.');
+    }
+  } catch (e) { alert('Server unreachable.'); }
+  refreshSessionStatus();
+}
+
+async function applyScan() {
+  await fetch('/api/channels/scan/apply', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+  $('scan-results').innerHTML = '';
+  loadChannels();
+}
+
+// ---------- settings ----------
+async function loadSettings() {
+  const r = await fetch('/api/settings');
+  const s = await r.json();
+  $('slack-token-display').textContent = s.slack_token_set ? s.slack_token_masked : 'not set';
+  $('slack-bot-token-display').textContent = s.slack_bot_token_set ? s.slack_bot_token_masked : 'not set';
+  $('posting-bot-fallback').checked = !!s.posting_bot_fallback;
+  $('dry-run').checked = !!s.dry_run;
+  updateModeBadge(s.dry_run);
+  $('thinking').checked = s.thinking !== false;
+  $('thinking-effort').value = s.thinking_effort || 'medium';
+  thinkingEffortEnabled();
+  $('prompt-text').value = s.system_prompt || '';
+  $('thread-prompt-text').value = s.thread_prompt || '';
+  $('alert-channel').value = s.alert_channel || '';
+  $('sound-status').textContent = !s.sound_set ? 'no sound available'
+    : (s.sound_default ? 'using the built-in default sound — upload your own to replace it'
+                       : 'current: ' + s.sound_name);
+  $('alert-ack-required').checked = s.alert_ack_required !== false;
+  _soundLoop = s.alert_sound_loop !== false;
+  $('alert-sound-loop').checked = _soundLoop;
+  syncLoopWithAlerts(_alertCache);
+  $('poll-interval').value = s.poll_interval_seconds ?? 30;
+  $('delay-minutes').value = s.delay_minutes ?? 10;
+  $('max-msgs').value = s.max_messages_per_poll ?? 50;
+  $('thread-scan').checked = s.thread_scan_enabled !== false;
+  $('thread-scan-interval').value = s.thread_scan_interval_seconds ?? 60;
+  $('provider-fallback').checked = s.provider_fallback === true;
+
+  const sel = $('active-provider');
+  // Only ENABLED providers can be selected; disabled ones stay on their cards.
+  sel.innerHTML = Object.entries(s.providers).filter(([, v]) => v.enabled !== false).map(([k, v]) =>
+    `<option value="${k}" ${k === s.active_provider ? 'selected' : ''}>${escapeHtml(v.label || k)}</option>`).join('');
+
+  $('provider-forms').innerHTML = Object.entries(s.providers).map(([k, v]) => {
+    const load = (s.loading || {})[k] || {};
+    const conc = load.concurrency ?? 1;
+    const isLocal = v.kind === 'decision' || (v.base_url || '').includes(':1234');
+    const enabled = v.enabled !== false;
+    return `
+    <div style="border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:10px${enabled ? '' : ';opacity:0.55'}">
+      <div class="row"><b class="grow">${escapeHtml(v.label || k)}</b>
+        ${v.kind === 'decision' ? '<span class="badge off" style="font-size:10px">decision</span>' : ''}
+        ${enabled ? '' : '<span class="badge off" style="font-size:10px">disabled</span>'}
+        <label style="font-size:12px;white-space:nowrap"><input type="checkbox" ${enabled ? 'checked' : ''} onchange="saveProviderEnabled('${k}', this.checked)"> Enabled</label>
+        <button class="small ghost" onclick="testProvider('${k}')">Test</button></div>
+      <div class="row"><input class="grow" placeholder="Base URL" value="${escapeHtml(v.base_url || '')}"
+        onchange="saveProvider('${k}','base_url',this.value)"></div>
+      <div class="row">
+        <select id="model-sel-${k}" class="grow" onchange="pickModel('${k}', this.value)">
+          <option value="${escapeHtml(v.model || '')}">${escapeHtml(v.model || '(current)')}</option>
+        </select>
+        <button class="small" onclick="loadModels('${k}')">Load models</button>
+      </div>
+      <div class="row"><input class="grow" placeholder="Or type a model name manually"
+        onchange="saveProvider('${k}','model',this.value)" value="${escapeHtml(v.model || '')}"></div>
+      <div class="row">
+        <input id="key-${k}" class="grow" type="password" placeholder="API key (paste to change — currently: ${escapeHtml(v.api_key_masked || 'none')})"
+          onchange="saveProvider('${k}','api_key',this.value)">
+      </div>
+      ${v.hint ? `<div class="hint" style="margin-top:6px">${escapeHtml(v.hint)}</div>` : ''}
+      <div class="row" style="margin-top:8px">
+        <label>Concurrency
+          <input type="number" min="1" max="16" step="1" style="width:64px" value="${conc}"
+            onchange="saveLoading('${k}','concurrency',parseInt(this.value,10))">
+        </label>
+        <span class="hint grow">AI requests to this model at once (default 1 = serialized)</span>
+      </div>
+      ${isLocal ? `
+      <div style="border-top:1px dashed var(--border);margin-top:8px;padding-top:8px">
+        <div class="hint" style="margin-bottom:6px">LM Studio load settings (used by <b>Load model</b>):</div>
+        <div class="row" style="flex-wrap:wrap;gap:10px">
+          <label>Context <input type="number" min="512" max="262144" step="512" style="width:90px"
+            value="${load.context_length ?? 4096}" onchange="saveLoading('${k}','context_length',parseInt(this.value,10))"></label>
+          <label>Batch <input type="number" min="1" max="8192" step="1" style="width:80px"
+            value="${load.eval_batch_size ?? 512}" onchange="saveLoading('${k}','eval_batch_size',parseInt(this.value,10))"></label>
+          <label>Experts <input type="number" min="-1" max="512" step="1" style="width:70px"
+            value="${load.num_experts ?? -1}" onchange="saveLoading('${k}','num_experts',parseInt(this.value,10))"></label>
+          <label><input type="checkbox" ${load.flash_attention !== false ? 'checked' : ''}
+            onchange="saveLoading('${k}','flash_attention',this.checked)"> Flash attention</label>
+          <label><input type="checkbox" ${load.offload_kv_cache_to_gpu ? 'checked' : ''}
+            onchange="saveLoading('${k}','offload_kv_cache_to_gpu',this.checked)"> Offload KV cache to GPU</label>
+          <label><input type="checkbox" ${load.echo_load_config !== false ? 'checked' : ''}
+            onchange="saveLoading('${k}','echo_load_config',this.checked)"> Echo load config</label>
+        </div>
+        <div class="row" style="margin-top:6px">
+          <button class="small primary" onclick="loadModelNow('${k}')">Load model</button>
+          <span class="hint grow" id="load-result-${k}"></span>
+        </div>
+      </div>` : ''}
+    </div>`;
+  }).join('');
+}
+function updateModeBadge(dry) {
+  const b = $('mode-badge');
+  b.textContent = dry ? 'DRY RUN' : 'LIVE (posting disabled)';
+  b.className = 'badge ' + (dry ? 'dry' : 'off');
+}
+async function saveSlackToken() {
+  const t = $('slack-token').value.trim();
+  if (!t) return alert('Paste a token first');
+  await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({slack_token: t})});
+  $('slack-token').value = '';
+  loadSettings();
+}
+async function saveBotToken() {
+  const t = $('slack-bot-token').value.trim();
+  if (!t) return alert('Paste a bot token first');
+  await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({slack_bot_token: t})});
+  $('slack-bot-token').value = '';
+  loadSettings();
+  alert('Bot token saved (masked). It is only used when the bot-fallback toggle is ON — otherwise posts use your user token.');
+}
+async function saveBotFallback() {
+  await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({posting_bot_fallback: $('posting-bot-fallback').checked})});
+  alert($('posting-bot-fallback').checked
+    ? 'Bot fallback ON: posts try your user token first, then the bot token if refused.'
+    : 'Bot fallback OFF: posts use your user token only (no bot involvement).');
+}
+async function testSlack() {
+  const r = await fetch('/api/test-slack', {method:'POST'});
+  const j = await r.json();
+  alert(j.ok ? `OK — ${j.user} @ ${j.team}\nScopes: ${(j.scopes||[]).join(', ')}${j.write_scopes_present ? '\n⚠ write scopes present!' : ''}`
+             : 'Failed: ' + (j.error || '?'));
+}
+async function saveActiveProvider() {
+  await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({active_provider: $('active-provider').value})});
+}
+async function saveProvider(name, field, value) {
+  await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({providers: {[name]: {[field]: value}}})});
+}
+async function saveProviderEnabled(name, checked) {
+  const r = await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({providers: {[name]: {enabled: checked}}})});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.ok === false) {
+    alert(j.error || 'Could not change the provider state');
+    loadSettings();
+    return;
+  }
+  loadSettings();
+}
+async function saveProviderFallback() {
+  const on = $('provider-fallback').checked;
+  await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({provider_fallback: on})});
+  alert(on
+    ? 'Auto-fallback ON: if a provider fails while classifying or re-checking a thread, the next enabled provider takes over (logged in the feed). Manual Test/Chat always use only the provider you pick.'
+    : 'Auto-fallback OFF: only the selected provider is used — a failure shows up as a failed bubble.');
+}
+async function saveTiming() {
+  const body = {
+    poll_interval_seconds: parseInt($('poll-interval').value, 10) || 30,
+    delay_minutes: parseInt($('delay-minutes').value, 10) || 10,
+    max_messages_per_poll: parseInt($('max-msgs').value, 10) || 50,
+    thread_scan_interval_seconds: parseInt($('thread-scan-interval').value, 10) || 60,
+  };
+  await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify(body)});
+  alert(`Timing saved — scanning every ${body.poll_interval_seconds}s, ` +
+        `thread replies every ${body.thread_scan_interval_seconds}s, ` +
+        `wait window ${body.delay_minutes} min, max ${body.max_messages_per_poll} msgs/scan`);
+  loadSettings();
+}
+async function saveThreadScan() {
+  await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({thread_scan_enabled: $('thread-scan').checked})});
+}
+async function saveDryRun() {
+  const dry = $('dry-run').checked;
+  await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({dry_run: dry})});
+  updateModeBadge(dry);
+}
+async function resetDefaults() {
+  if (!confirm('Reset ALL settings to defaults?\n\n' +
+      'This deletes the settings database in Documents\\DriverAssistant — ' +
+      'tokens, channels, prompts, history and alerts are gone.\n' +
+      'The app stays running with factory defaults (dry-run ON).')) return;
+  try {
+    const r = await fetch('/api/reset', {method:'POST'});
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'reset failed');
+    location.reload();
+  } catch (e) {
+    alert('Reset failed: ' + e.message);
+  }
+}
+
+// ---------- alert channel ----------
+async function saveAlertChannel() {
+  const ch = $('alert-channel').value.trim();
+  await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({alert_channel: ch})});
+  alert(ch ? 'Alert channel saved' : 'Alert channel cleared');
+}
+async function saveAlertAckRequired() {
+  await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({alert_ack_required: $('alert-ack-required').checked})});
+}
+async function saveSoundLoop() {
+  const on = $('alert-sound-loop').checked;
+  await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({alert_sound_loop: on})});
+  _soundLoop = on;
+  if (on) syncLoopWithAlerts(_alertCache); else stopAlertLoop();
+}
+
+// ---------- alerts (persistent, require acknowledgment) ----------
+let _alertCache = [];
+// Reply suggestions per alert id survive list re-renders (the feed refreshes
+// the list on every event, which would otherwise wipe them).
+const _suggestCache = {};   // id -> {state:'loading'|'ready'|'error', list:[], error:''}
+async function refreshAlerts() {
+  const r = await fetch('/api/alerts');
+  _alertCache = await r.json();
+  updateAlertBadge(_alertCache);
+  syncLoopWithAlerts(_alertCache);   // loop while anything is unacknowledged
+  if ($('pane-alerts').classList.contains('active')) renderAlerts(_alertCache);
+}
+function updateAlertBadge(alerts) {
+  const n = alerts.filter(a => !a.ack).length;
+  const b = $('alert-badge');
+  b.textContent = n;
+  b.style.display = n ? '' : 'none';
+}
+function renderAlerts(alerts) {
+  $('alert-list').innerHTML = alerts.length ? alerts.map(a => `
+    <div class="alert-item${a.ack ? ' acked' : ''}">
+      <div class="grow">
+        <div><b>${escapeHtml(a.title)}</b> <span class="badge ${a.ack ? 'off' : 'alert-n'}" style="font-size:10px">${a.ack ? 'acknowledged' : 'UNACKNOWLEDGED'}</span></div>
+        <div class="hint">${escapeHtml((a.body || '').slice(0, 400))}</div>
+        <div class="hint">${new Date((a.created_at || 0) * 1000).toLocaleString()}${a.channel_name ? ' &middot; #' + escapeHtml(a.channel_name) : ''}${a.kind ? ' &middot; ' + escapeHtml(a.kind) : ''}</div>
+        <div id="sugg-${a.id}">${suggestionPanelHTML(a.id)}</div>
+      </div>
+      <button class="small" onclick="suggestResponses(${a.id})" title="AI drafts short reply options — you confirm before anything is sent">Suggest reply</button>
+      ${a.link ? `<a href="${escapeHtml(a.link)}" target="_blank" rel="noopener" class="small ghost">open</a>` : ''}
+      ${a.ack ? '' : `<button class="small primary" onclick="ackAlert(${a.id})">Acknowledge</button>`}
+    </div>`).join('') : '<div class="hint">No alerts.</div>';
+}
+function suggestionPanelHTML(id) {
+  const s = _suggestCache[id];
+  if (!s) return '';
+  if (s.state === 'loading') return '<div class="hint" style="margin-top:6px">Drafting reply options…</div>';
+  if (s.state === 'error')
+    return `<div class="hint" style="margin-top:6px;color:var(--danger)">Failed: ${escapeHtml(s.error || '?')}</div>`;
+  const think = s.thinking
+    ? `<details class="b-think" style="margin-top:8px"><summary>AI thinking</summary><pre>${escapeHtml(s.thinking)}</pre></details>`
+    : '';
+  return '<div class="hint" style="margin-top:8px">Pick a reply, edit if needed, then Send. Each send asks for confirmation — nothing is posted until you confirm.</div>' +
+    think +
+    s.list.map((t, i) => `
+    <div class="row" style="margin-top:6px">
+      <input class="grow" id="sugg-text-${id}-${i}" value="${escapeHtml(t)}">
+      <button class="small primary" onclick="sendReply(${id}, ${i})">Send</button>
+    </div>`).join('') +
+    `<button class="small ghost" style="margin-top:6px" onclick="dismissSuggestions(${id})">Close</button>`;
+}
+function dismissSuggestions(id) {
+  delete _suggestCache[id];
+  renderAlerts(_alertCache);
+}
+async function suggestResponses(id) {
+  _suggestCache[id] = {state: 'loading'};
+  renderAlerts(_alertCache);
+  try {
+    const r = await fetch('/api/suggest-responses', {method:'POST',
+      headers:{'Content-Type':'application/json'}, body: JSON.stringify({alert_id: id})});
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'unknown error');
+    _suggestCache[id] = {state: 'ready', list: j.suggestions || [],
+                         thinking: j.thinking || ''};
+  } catch (e) {
+    _suggestCache[id] = {state: 'error', error: e.message};
+  }
+  renderAlerts(_alertCache);
+}
+async function sendReply(id, i) {
+  const el = $('sugg-text-' + id + '-' + i);
+  const text = (el && el.value || '').trim();
+  if (!text) { alert('Reply text is empty'); return; }
+  if (!confirm('Send this reply to Slack as a thread reply?\n\n' + text)) return;
+  const r = await fetch('/api/send-reply', {method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({alert_id: id, text, confirmed: true})});
+  const j = await r.json();
+  if (j.ok) {
+    alert('Reply sent' + (j.where ? ' (' + j.where + ')' : '') + '.');
+    addEvent({kind:'settings', message:'Manual reply sent from Alerts tab', ts: Date.now()/1000});
+  } else {
+    alert('Send failed: ' + (j.error || '?'));
+  }
+}
+async function ackAlert(id) {
+  await fetch('/api/alerts/ack', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({id})});
+  refreshAlerts();
+}
+async function ackAllAlerts() {
+  await fetch('/api/alerts/ack', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({id: null})});
+  refreshAlerts();
+}
+async function clearAlerts() {
+  await fetch('/api/alerts', {method:'DELETE'});
+  refreshAlerts();
+}
+async function testAlert() {
+  const r = await fetch('/api/test-alert', {method:'POST'});
+  const j = await r.json();
+  alert(j.ok ? 'Test alert sent — check your Slack channel.' : 'Failed: ' + (j.error || '?'));
+}
+
+// ---------- alert sound ----------
+async function uploadSound() {
+  const input = $('sound-file');
+  const file = input.files && input.files[0];
+  if (!file) return alert('Choose a sound file first (mp3/wav/ogg/webm/m4a, max 8 MB)');
+  const buf = await file.arrayBuffer();
+  let bin = '';
+  const bytes = new Uint8Array(buf);
+  for (let i = 0; i < bytes.length; i += 8192) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+  }
+  const r = await fetch('/api/sound', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({filename: file.name, data_base64: btoa(bin)})});
+  const j = await r.json();
+  if (!j.ok) return alert('Upload failed: ' + (j.error || '?'));
+  $('sound-status').textContent = 'current: ' + j.name;
+  playAlertSound();
+}
+function testSound() { playAlertSoundOnce(); }   // preview is always a single play
+async function removeSound() {
+  await fetch('/api/sound', {method:'DELETE'});
+  $('sound-status').textContent = 'using the built-in default sound — upload your own to replace it';
+}
+
+// ---------- model picker ----------
+async function loadModels(name) {
+  const sel = $('model-sel-' + name);
+  sel.innerHTML = '<option value="">loading…</option>';
+  const r = await fetch('/api/models?provider=' + encodeURIComponent(name));
+  const j = await r.json();
+  if (!j.ok) { sel.innerHTML = '<option value="">unavailable</option>'; return alert('Model list failed: ' + j.error); }
+  const opts = j.models.map(m => `<option value="${escapeHtml(m)}" ${m === j.current ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('');
+  sel.innerHTML = opts || '<option value="">(provider returned no models)</option>';
+  addEvent({kind:'settings', message:`Loaded ${j.models.length} model(s) from ${j.provider}`, ts: Date.now()/1000});
+}
+async function pickModel(name, value) {
+  if (!value) return;
+  await saveProvider(name, 'model', value);
+  addEvent({kind:'settings', message:`Model set to ${value} (${name})`, ts: Date.now()/1000});
+}
+async function testAI() { await testProvider(null); }
+async function testProvider(name) {
+  const r = await fetch('/api/test-ai', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({provider: name || $('active-provider').value})});
+  const j = await r.json();
+  if (!j.ok) { alert('Failed: ' + (j.error || '?')); return; }
+  let msg = 'AI test OK:\n\n';
+  if (j.thinking) msg += 'AI thinking:\n' + j.thinking.slice(0, 800) + '\n\n';
+  msg += (j.raw || '').slice(0, 500);
+  alert(msg);
+}
+
+// ---------- loading settings ----------
+async function saveLoading(name, field, value) {
+  await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({loading: {[name]: {[field]: value}}})});
+  addEvent({kind:'settings', message:`${name}: ${field} = ${value}`, ts: Date.now()/1000});
+}
+async function loadModelNow(name) {
+  const span = $('load-result-' + name);
+  if (span) span.textContent = 'loading model…';
+  const r = await fetch('/api/models/load-model', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({provider: name})});
+  const j = await r.json();
+  if (!j.ok) { if (span) span.textContent = ''; return alert('Load model failed: ' + j.error); }
+  if (span) span.textContent = `${j.model} (${j.type}) loaded in ${j.load_time_seconds ?? '?'}s`;
+  alert(`Model loaded: ${j.model} — type: ${j.type}${j.note ? '\n\n' + j.note : ''}`);
+  addEvent({kind:'settings', message:`Loaded ${j.model} (${j.type}) via LM Studio`, ts: Date.now()/1000});
+}
+async function savePrompt() {
+  await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({system_prompt: $('prompt-text').value})});
+  alert('Classification prompt saved');
+}
+function thinkingEffortEnabled() {
+  $('thinking-effort').disabled = !$('thinking').checked;
+}
+async function saveThinking() {
+  thinkingEffortEnabled();
+  const effort = $('thinking-effort').value || 'medium';
+  await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({thinking: $('thinking').checked, thinking_effort: effort})});
+  const mode = $('thinking').checked ? `ON (${effort} effort)` : 'OFF';
+  addEvent({kind:'settings', message:`Thinking ${mode}`, ts: Date.now()/1000});
+}
+async function saveThreadPrompt() {
+  await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({thread_prompt: $('thread-prompt-text').value})});
+  alert('Thread re-check prompt saved');
+}
+async function saveResponsePrompt() {
+  const r = await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({response_prompt: $('response-prompt-text').value})});
+  const j = await r.json();
+  alert(j.ok !== false ? 'Reply-suggestion prompt saved' : 'Failed: ' + (j.error || '?'));
+}
+async function loadPrompt() {
+  const r = await fetch('/api/settings');
+  const s = await r.json();
+  $('prompt-text').value = s.system_prompt || '';
+  $('thread-prompt-text').value = s.thread_prompt || '';
+  $('response-prompt-text').value = s.response_prompt || '';
+  $('decision-questions-text').value = JSON.stringify(s.decision_questions || {}, null, 2);
+  $('thread-decisions-text').value = JSON.stringify(s.thread_decisions || {}, null, 2);
+  $('thresholds-text').value = JSON.stringify(s.decision_thresholds || {}, null, 2);
+}
+
+async function saveDecisionSettings() {
+  const parseJson = (id, name) => {
+    try { return JSON.parse($(id).value); }
+    catch (e) { throw new Error(`${name} is not valid JSON (${e.message})`); }
+  };
+  let body;
+  try {
+    body = {
+      decision_questions: parseJson('decision-questions-text', 'decision_questions'),
+      thread_decisions: parseJson('thread-decisions-text', 'thread_decisions'),
+      decision_thresholds: parseJson('thresholds-text', 'decision_thresholds'),
+    };
+  } catch (e) {
+    return alert('Save failed — ' + e.message);
+  }
+  const r = await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify(body)});
+  const j = await r.json();
+  if (!j.ok) return alert('Save failed: ' + (j.error || '?'));
+  alert('Decision settings saved');
+}
+
+// ---------- history ----------
+async function loadDecisions() {
+  const r = await fetch('/api/decisions?limit=100');
+  const items = await r.json();
+  $('decisions').innerHTML = items.length ? items.map(d => {
+    const c = d.classification || {};
+    return `<div class="dec">
+      <div><span class="q">${escapeHtml(c.query_type || '?')}</span>
+        <span class="act act-${d.action}">${escapeHtml(d.action)}</span>
+        <span class="meta" style="color:var(--muted);font-size:11px">${new Date(d.created_at*1000).toLocaleString()} · #${escapeHtml(d.channel_name || d.channel_id || '?')}</span></div>
+      <div>${escapeHtml((d.text || '').slice(0, 200))}</div>
+      <div style="color:var(--muted);font-size:12px">${escapeHtml(c.reasoning || '')}</div>
+      ${d.link ? `<a href="${escapeHtml(d.link)}" target="_blank" style="font-size:12px">open in Slack</a>` : ''}
+    </div>`;
+  }).join('') : '<div class="hint">No decisions yet.</div>';
+}
+
+async function pollNow() {
+  const r = await fetch('/api/poll-now', {method:'POST'});
+  const j = await r.json();
+  if (j.ok) addEvent({kind:'poll', message:`Manual poll done — ${j.processed} processed`, ts: Date.now()/1000});
+}
+
+// ---------- help & tutorials ----------
+const HELP_TOPICS = [
+  ['intro', 'Setup guide'],
+  ['slack_token', 'Slack user token'],
+  ['channels', 'Channel IDs & scanning'],
+  ['slack_session', 'Browser-session workaround'],
+  ['lmstudio', 'LM Studio setup'],
+  ['decision', 'Decision models (Jev/OpenJev)'],
+  ['cloud', 'Cloud providers'],
+  ['alert', 'Alert channel & sound'],
+  ['timing', 'Timing & limits'],
+  ['mode', 'Dry-run & go-live'],
+  ['prompts', 'Prompts & questions'],
+  ['reply', 'Suggest reply'],
+  ['activity', 'Live activity feed'],
+];
+
+const HELP = {
+intro: { title: 'Setup guide', html: `
+<p>This guide explains how to configure every input in the app. Pick a topic on the left, or click the <b>?</b> buttons next to any setting.</p>
+<h2>How the app works</h2>
+<p>Every N seconds the app reads new messages from your monitored Slack channels (read-only), asks the AI whether each message needs attention, then either logs it, queues it for a thread re-check after the wait window, or alerts immediately. Nothing is ever posted while Dry-run is ON.</p>
+<h2>Setup order</h2>
+<div class="step"><b class="n">1</b> Create and paste a Slack user token (topic: Slack user token).</div>
+<div class="step"><b class="n">2</b> Add monitored channels by ID, or use "Scan 5-digit channels" (topic: Channel IDs).</div>
+<div class="step"><b class="n">3</b> Pick an AI provider: Strata (already running locally), LM Studio (topic: LM Studio setup), or a cloud provider (topic: Cloud providers).</div>
+<div class="step"><b class="n">4</b> Set the alert channel and optionally an alert sound (topic: Alert channel &amp; sound).</div>
+<div class="step"><b class="n">5</b> Tune timing, prompts / decision questions (topics: Timing, Prompts).</div>
+<div class="step"><b class="n">6</b> Watch the Live activity feed, then decide on go-live (topic: Dry-run &amp; go-live).</div>
+<div class="warn">Go-live is a deliberate morning decision. Until then everything stays in dry-run: alerts are logged, never posted.</div>` },
+
+slack_token: { title: 'Slack user token (staying hidden)', html: `
+<p>The app reads Slack with a <b>user token</b> (starts <code>xoxp-</code>) instead of a bot token. That keeps it invisible: no bot is ever added to any channel.</p>
+<h2>Create the token</h2>
+<div class="step"><b class="n">1</b> Open <code>api.slack.com/apps</code> &rarr; <b>Create New App</b> &rarr; <b>From scratch</b> &rarr; choose your workspace.</div>
+<div class="step"><b class="n">2</b> Left menu &rarr; <b>OAuth &amp; Permissions</b> &rarr; under <b>Scopes &rarr; User Token Scopes</b> add:
+  <code>channels:read</code>, <code>channels:history</code>, <code>groups:read</code>, <code>groups:history</code>, <code>users:read</code>.
+  The <code>groups:*</code> scopes cover private channels.</div>
+<div class="step"><b class="n">3</b> <b>Install App</b> &rarr; <b>Install to Workspace</b> &rarr; authorize &rarr; copy the <b>User Token</b> shown (starts with <code>xoxp-</code>).</div>
+<div class="step"><b class="n">4</b> Paste it in Settings &rarr; Slack token &rarr; <b>Save</b> &rarr; <b>Test</b>. The test shows your username, workspace, and the granted scopes.</div>
+<h2>Notes</h2>
+<ul>
+  <li>The token is stored masked and is never hardcoded.</li>
+  <li>A user token cannot list all channels (<code>missing_scope</code>) &mdash; add channels by ID, or use <b>Scan 5-digit channels</b>.</li>
+  <li>Read-only until go-live: while Dry-run is ON the app never posts anything.</li>
+  <li><b>Posting:</b> posts (alerts and manual replies) use <b>your user token by default</b> — they appear as you. The bot token stays as an optional fallback: enable Settings &rarr; Bot token &rarr; <i>Use bot token as posting fallback</i> and any post refused by the user token (<code>missing_scope</code>) is retried with the <code>xoxb-</code> token from the original n8n workflow (then it appears as the bot).</li>
+</ul>` },
+
+channels: { title: 'Channel IDs, scanning & drivers', html: `
+<h2>Find a channel ID</h2>
+<div class="step"><b class="n">1</b> In Slack (desktop app), right-click the channel name &rarr; <b>Copy link</b>.</div>
+<div class="step"><b class="n">2</b> The link ends with something like <code>.../archives/C0A242UE4BZ...</code> &mdash; the <code>C0...</code> part is the channel ID. Paste it in the Channel ID box and press <b>Add</b>.</div>
+<h2>Scanning</h2>
+<p><b>Scan 5-digit channels</b> lists channels whose names start with five digits (the convention the old n8n workflow used) so you can add them with one click. Nothing is hardcoded &mdash; the scan only proposes; you confirm what gets added.</p>
+<p>Removing a channel here only stops monitoring it; nothing is deleted from Slack.</p>
+<h2>Automatic import &amp; adding</h2>
+<p>After <b>Open Slack login</b> imports the channel list from your signed-in page, everything happens automatically:</p>
+<ul>
+  <li>The app lists the channels by itself (no need to press <b>List all channels</b>) and only shows channels whose names start with a number &mdash; the driver-channel convention (e.g. <code>22933_tymir-dewitt-au</code>). Untick the checkbox to see everything.</li>
+  <li>Every such channel is added automatically with <b>scanning on</b> &mdash; no manual clicking.</li>
+  <li>The <b>driver name is parsed from the channel name</b>: <code>22933_tymir-dewitt-au</code> &rarr; driver <b>Tymir Dewitt</b> (the trailing market code like <code>au</code>, <code>au2</code>, <code>chaura</code> is dropped). It is pre-filled on the channel row &mdash; edit and <b>Save driver</b> any name that needs fixing. Matching is case-insensitive, so <code>[Tymir DeWitt]</code> still matches.</li>
+  <li>A driver name you configured manually is never overwritten by a later re-import.</li>
+</ul>
+<h2>Driver messages only</h2>
+<p>The original n8n workflow only acted on <b>driver messages</b> &mdash; messages posted by the driver bot that always start with <code>[Driver Name]</code>. This app does the same:</p>
+<ul>
+  <li><b>Driver name set</b> on a channel: only messages starting with that exact name &mdash; <code>[John]</code> &mdash; are classified (case-insensitive). Everything else (dispatch replies, small talk, other drivers) is skipped.</li>
+  <li><b>Driver name empty</b>: any message in the driver format <code>[Name] ...</code> is processed.</li>
+  <li>Plain messages are never sent to the AI &mdash; no tokens wasted, and no duplicate alerts can fire for them.</li>
+</ul>
+<p>Set the driver name per channel with the <b>Driver name</b> box on each channel row, then press <b>Save driver</b>.</p>` },
+
+slack_session: { title: 'Browser-session workaround (no admin scopes)', html: `
+<p>Your Slack app's user token may have zero scopes because you are not a workspace admin &mdash; then the app cannot ENUMERATE channels (reading known channels by ID still works). The fix (desktop app only): the login window reads the channel list straight from the HTML of <b>your own signed-in Slack page</b> &mdash; no scopes, no Slack API calls. The app stays hidden: it uses your identity, reads only, and never adds a bot to any channel.</p>
+<h2>How to capture</h2>
+<div class="step"><b class="n">1</b> On the Channels tab press <b>Open Slack login</b> &mdash; a separate login window opens at your workspace&rsquo;s Slack. It runs in its own process, so it can never crash the main app.</div>
+<div class="step"><b class="n">2</b> Sign in to your workspace there (same account as usual).</div>
+<div class="step"><b class="n">3</b> The helper detects the login and <b>reads the channel list straight from the page</b> &mdash; it scrolls the sidebar to collect every channel, then stores the list in the app. Zero Slack API calls. A green <b>Capture Slack session</b> button still appears inside the window as an optional manual fallback.</div>
+<div class="step"><b class="n">4</b> The app picks up the new list automatically: it lists the channels (numbers-first filter on by default) and adds every channel whose name starts with a number with scanning on and the driver name parsed from the name &mdash; no manual clicks needed. You can still press <b>List all channels</b> or <b>Auto-add</b> manually any time.</div>
+<h2>Notes</h2>
+<ul>
+  <li>Captured credentials stay on this machine only and are used for READ operations only.</li>
+  <li>The login window keeps you signed in between uses (its own local profile); reopen it whenever you want to refresh the channel list.</li>
+  <li>Automated access can trigger a Slack security notice to workspace admins &mdash; use at your own discretion.</li>
+  <li>If the scrape finds nothing: make sure the sidebar is fully loaded in the login window, then reopen the login window.</li>
+</ul>` },
+
+lmstudio: { title: 'LM Studio setup', html: `
+<p>LM Studio serves models over an OpenAI-compatible HTTP API. The app talks to it at a base URL ending in <code>/v1</code> &mdash; e.g. <code>http://192.168.56.1:1234/v1</code> for the VM build (any host/port works).</p>
+<h2>1. Install and start the server</h2>
+<div class="step"><b class="n">1</b> Install LM Studio (lmstudio.ai) on the machine that will host the model.</div>
+<div class="step"><b class="n">2</b> Download a model: <b>My Models</b> tab &rarr; search &rarr; Download. For chat, e.g. <code>google/gemma-4-26b-a4b</code>. For decision models (Jev family), look for <code>openjev</code>, <code>kev</code> or <code>clef</code>.</div>
+<div class="step"><b class="n">3</b> Open the <b>Developer</b> tab &rarr; <b>Local server</b> &rarr; set the port (1234 recommended) &rarr; <b>Start Server</b>. The server URL shown should end in <code>/v1</code>.</div>
+<h2>2. Connect the app</h2>
+<div class="step"><b class="n">4</b> Settings &rarr; AI providers &rarr; the LM Studio card: keep <b>Base URL</b> pointing at the server (host + port) and ending in <code>/v1</code>.</div>
+<div class="step"><b class="n">5</b> <b>API key</b>: LM Studio ignores keys &mdash; any non-empty value works. The default <code>lmstudio</code> is fine.</div>
+<div class="step"><b class="n">6</b> Press <b>Load models</b> &mdash; it calls the provider's <code>/v1/models</code> and lists what is available. Pick one from the dropdown, or type a name manually.</div>
+<div class="step"><b class="n">7</b> Press <b>Test</b> on the provider card to confirm the AI answers correctly before relying on it.</div>
+<h2>3. The "Load model" button (LM Studio providers)</h2>
+<p>It calls LM Studio's <code>POST /api/v1/models/load</code> so the model is actually loaded into memory with your chosen parameters. The result reports the model's <code>type</code>: <code>decision</code> means it can serve the System One API (probabilities); anything else means it is a chat model.</p>
+<ul>
+  <li><b>Context</b> &mdash; tokens the model sees at once (default 4096). Larger fits more thread history, uses more RAM.</li>
+  <li><b>Batch</b> &mdash; eval batch size for prompt processing (default 512).</li>
+  <li><b>Experts</b> &mdash; number of experts for MoE models; <code>-1</code> = model default.</li>
+  <li><b>Flash attention</b> &mdash; reduces memory use; keep on if supported.</li>
+  <li><b>Offload KV cache to GPU</b> &mdash; moves the cache to VRAM (faster, uses GPU memory).</li>
+  <li><b>Echo load config</b> &mdash; LM Studio echoes the load settings back in the response.</li>
+</ul>
+<h2>Concurrency</h2>
+<p>Each provider card has a <b>Concurrency</b> loading setting: how many AI requests may hit the loaded model at once. Default <b>1</b> (serialized) &mdash; decision/llama.cpp models serve best one prompt at a time. Raise it only if you know the machine can handle parallel requests.</p>
+<h2>Enabled toggles &amp; auto-fallback</h2>
+<p>Every provider card has an <b>Enabled</b> checkbox. Disabled providers are dimmed, carry a <b>disabled</b> badge, and cannot be selected as active &mdash; at least one provider must stay enabled, and disabling the active one auto-switches to the next enabled provider. The <b>Auto-fallback</b> toggle (Settings &rarr; AI providers) is OFF by default: only the selected provider is used and a failure shows up as a failed bubble. Turn it ON and automatic flows (classification, thread re-check, reply suggestions) try the next enabled provider when one fails &mdash; each hand-over is logged in the feed. Manual <b>Test</b>/<b>Chat</b> always use only the provider you pick.</p>
+<h2>Troubleshooting</h2>
+<ul>
+  <li><b>"Load models" fails</b> &mdash; server not started, wrong port, or a firewall blocks the host. Check the Local server tab in LM Studio.</li>
+  <li><b>404 errors</b> &mdash; Base URL is missing the <code>/v1</code> suffix (or has it twice).</li>
+  <li><b>Connection refused</b> &mdash; the LM Studio machine is off or the VM is not running. Start it first.</li>
+  <li><b>HTTP 501 on a decision test</b> &mdash; a chat model is loaded on the decision route. Load a decision model (openjev/kev/clef) instead.</li>
+</ul>` },
+
+decision: { title: 'Decision models (Jev / OpenJev)', html: `
+<p>Decision models (TypeSafe's Jev family &mdash; open reproductions like <b>openjev</b>, <b>kev</b>, <b>clef</b>) do not generate text. They answer <b>typed questions</b> about a message with <b>probabilities</b> via the System One API (<code>POST /v1/systemone</code>).</p>
+<h2>Question types</h2>
+<ul>
+  <li><code>noul</code> &mdash; "is this statement true?" &rarr; a probability. Counts as <b>yes</b> when p &ge; threshold.</li>
+  <li><code>choice</code> &mdash; pick the best option from a criteria list &rarr; best choice + probabilities.</li>
+  <li><code>score</code> &mdash; rate the message on an ordered scale &rarr; a weighted level index.</li>
+</ul>
+<h2>Default questions</h2>
+<p>Five classification questions (editable in Settings &rarr; Prompt): <code>requires_attention</code>, <code>wait_10_minutes</code>, <code>alert_now</code> (noul), <code>query_type</code> (choice, 10 categories), <code>urgency</code> (score, 4 levels). The thread re-check asks one <code>resolved</code> noul question.</p>
+<h2>Thresholds &amp; routing</h2>
+<p>Probabilities are compared against the thresholds (default 0.5) and routed exactly like chat answers: alert now / wait 10 minutes / log only. Optional escalation: if <code>urgency_alert_level</code> is reached (default 4.0 = disabled with 4 levels; try 3.0 = "right now") AND attention is needed, an immediate alert fires even if <code>alert_now</code> said no.</p>
+<h2>Using it</h2>
+<div class="step"><b class="n">1</b> In LM Studio, load a <b>decision</b> model (see the LM Studio tutorial &mdash; the Load model response must say <code>type: decision</code>).</div>
+<div class="step"><b class="n">2</b> Settings &rarr; pick the <b>OpenJev</b> provider as active (its base URL should point at the same LM Studio server).</div>
+<div class="step"><b class="n">3</b> Press <b>Test</b> &mdash; a chat model on this route returns HTTP 501 with a clear error.</div>
+<div class="warn">Decision models are cheap and fast (no text generation), but they cannot explain themselves &mdash; routing is purely probability-based.</div>` },
+
+cloud: { title: 'Cloud providers (DeepSeek / Kimi / Qwen)', html: `
+<p>Cloud providers need only an API key &mdash; everything else is preconfigured. Paste the key into the provider card (it saves when you leave the field) and press <b>Test</b>. Keep the card <b>Enabled</b> (the default) so it can be picked as the active provider.</p>
+<h2>DeepSeek</h2>
+<div class="step"><b class="n">1</b> Sign up at <code>platform.deepseek.com</code> &rarr; <b>API Keys</b> &rarr; create a key &rarr; copy it (shown only once).</div>
+<div class="step"><b class="n">2</b> Paste it into the DeepSeek card. Model e.g. <code>deepseek-chat</code>. Very cheap per message.</div>
+<h2>Kimi / Moonshot</h2>
+<div class="step"><b class="n">1</b> Sign up at <code>platform.kimi.ai</code> (or <code>platform.moonshot.cn</code>) &rarr; API keys &rarr; create.</div>
+<div class="step"><b class="n">2</b> Paste into the Kimi card; pick a model from <b>Load models</b>.</div>
+<h2>Qwen / DashScope</h2>
+<div class="step"><b class="n">1</b> Alibaba Cloud Model Studio (DashScope) &rarr; <b>API-KEY</b> &rarr; create.</div>
+<div class="step"><b class="n">2</b> Paste into the Qwen card. The international endpoint is preconfigured; the China endpoint is in the card's hint text.</div>
+<div class="warn">Keys are masked after saving and are only sent as Bearer auth to the provider you configured. Never hardcoded.</div>` },
+
+alert: { title: 'Alert channel & sound', html: `
+<h2>Alert channel</h2>
+<p>Find the channel ID the same way as monitored channels: right-click the channel in Slack &rarr; <b>Copy link</b> &rarr; the <code>C0...</code> part. Paste it and press <b>Save</b>.</p>
+<p><b>Send test alert</b> only works when Dry-run is OFF &mdash; it is the proof that posting works after go-live approval. While Dry-run is ON it refuses with an explanation.</p>
+<h2>Alert sound</h2>
+<p>A built-in two-tone chime plays out of the box whenever an alert fires &mdash; immediate or after the 10-minute window expires. Upload an mp3/wav/ogg/webm/m4a (max 8 MB) to replace it. <b>Play</b> tests the current sound, <b>Remove</b> reverts to the built-in default. Autoplay is enabled for the app window, so the sound plays without extra clicks.</p>
+<h2>Acknowledgment</h2>
+<p>By default alerts are <b>persistent</b>: they appear in the <b>Alerts</b> tab (with a red count badge) and stay until you press <b>Acknowledge</b> per alert, or <b>Acknowledge all</b>. Turn <i>Require acknowledgment</i> OFF (Settings &rarr; Alert channel) and alerts instead auto-expire after about 60 seconds. <b>Clear</b> deletes everything immediately. Alerts survive app restarts &mdash; they are stored in SQLite.</p>` },
+
+timing: { title: 'Timing & limits', html: `
+<ul>
+  <li><b>Scan every</b> &mdash; how often Slack is polled (default 30 s, minimum 5).</li>
+  <li><b>Wait window</b> &mdash; how long the team gets to answer before the app re-checks the thread (default 10 min).</li>
+  <li><b>Max messages per scan</b> &mdash; cap on messages read per channel per scan (default 50).</li>
+  <li><b>Thread replies every</b> &mdash; how often the app also scans thread replies (default 60 s, minimum 15). Slack's history API only returns top-level messages, so driver messages posted inside threads need this separate pass. It reads each channel's recent active threads (last 24 h) and processes any new [Driver Name] replies through the same pipeline.</li>
+  <li><b>Scan thread replies</b> &mdash; toggle for the thread-reply scan above. Default ON.</li>
+</ul>
+<p>Changes apply on the next cycle &mdash; no restart needed.</p>` },
+
+mode: { title: 'Dry-run & go-live', html: `
+<p><b>Dry run</b> is the go-live switch and is ON by default. While it is ON:</p>
+<ul>
+  <li>Nothing is ever posted to Slack &mdash; alerts are logged as [DRY-RUN] events.</li>
+  <li>Test alerts are refused.</li>
+  <li>The write client refuses to even construct without explicit approval (enforced by a unit test).</li>
+</ul>
+<p>Turn it OFF only after morning approval. The live n8n workflow was not touched and keeps running alongside this app.</p>` },
+
+prompts: { title: 'Prompts & decision questions', html: `
+<h2>Chat prompts</h2>
+<p><b>Classification prompt</b> &mdash; sent with every new message to chat providers (Strata, LM Studio chat, cloud). The default was reconstructed from the n8n workflow's observed behaviour.</p>
+<p><b>Thread re-check prompt</b> &mdash; used when the wait window expires: the app pulls the message's full Slack thread and asks whether someone answered/fixed the issue. Yes &rarr; alert cancelled; No &rarr; alert fires (and the sound plays).</p>
+<h2>Decision questions &amp; thresholds</h2>
+<p>Used only when the active provider is a <b>decision</b> model. JSON is validated on save: <code>noul</code> needs instructions; <code>choice</code> needs at least 2 criteria; <code>score</code> needs at least 2 levels. See the "Decision models" tutorial for the full picture.</p>
+<p><b>Reload</b> re-fetches all five settings from the server &mdash; it discards unsaved edits.</p>` },
+
+reply: { title: 'Suggest reply (Alerts tab)', html: `
+<h2>How it works</h2>
+<p>Each alert has a <b>Suggest reply</b> button. It asks the AI to draft several short acknowledgement replies (&ldquo;I'm checking into this&rdquo; etc.) for the driver's message. If the alert has a thread, existing replies are included so the suggestions don't repeat what's already been said.</p>
+<p>Pick an option, edit the text if you want, then press <b>Send</b>. A confirmation dialog appears &mdash; <b>nothing is posted until you confirm</b>. The reply is sent as a thread reply on the driver's message using your Slack user token.</p>
+<h2>Safety</h2>
+<ul>
+  <li>This is the only write path that works while Dry-run is ON &mdash; and it only fires on your explicit confirmation.</li>
+  <li>Automated flows stay read-only; no reply is ever sent automatically.</li>
+  <li>The suggestion wording is editable in Settings &rarr; Prompts &rarr; <b>Reply-suggestion prompt</b> (a knowledge base can be added there later).</li>
+</ul>` },
+
+activity: { title: 'Live activity feed', html: `
+<p>Every driver message gets <b>one bubble</b> that is created the moment it is detected and then <b>updated in place</b> as its story unfolds — you never see the same message twice. Inside a bubble:</p>
+<ul>
+  <li><b>Driver Message</b> — the original text, channel, time and an "open in Slack" link.</li>
+  <li><b>AI thinking</b> — the model's reasoning, collapsed by default (click to expand; shown only when the Thinking toggle is on, at the configured effort level &mdash; Low/Medium/High, set in the Prompt tab).</li>
+  <li><b>Result</b> — the classification flags (query type, attention, wait 10 min, alert now) plus the model's reasoning.</li>
+  <li><b>Outcome</b> — what happened: logged, queued for the re-check, alert posted, dry-run, or cancelled because the thread showed it was addressed.</li>
+  <li><b>Errors</b> — shown in red inside the same bubble (failed AI call, failed alert post, thread-read problems).</li>
+</ul>
+<p>The <b>badge</b> on the bubble shows its stage: Classifying… &rarr; Queued &rarr; Re-checked &rarr; Alert posted / Done, colored by status (blue = working, purple = queued, teal = re-check, yellow = dry-run/retry, red = alert/failed, green = done). Plain grey lines below/above are <b>system events</b> (poll summaries, settings changes, channel adds/removes, alert acknowledgments) — they are not driver messages.</p>
+<p>Newest items appear at the <b>top</b>. New activity won't pull you away while you're reading older items, but if you're at the top you'll always see the latest. The feed keeps the last ~400 items and ~100 message bubbles; reconnects replay the full state silently (no re-beeping). <b>Poll now</b> triggers an immediate scan instead of waiting for the next interval.</p>` },
+};
+
+let helpTopic = null;
+function openHelp(topic) {
+  helpTopic = topic;
+  renderHelp();
+  $('help-modal').classList.add('open');
+}
+function openGuide() { openHelp('intro'); }
+function closeHelp() { $('help-modal').classList.remove('open'); }
+function renderHelp() {
+  $('help-side').innerHTML = HELP_TOPICS.map(([k, t]) =>
+    '<button class="' + (k === helpTopic ? 'active' : '') + '" onclick="openHelp(\'' + k + '\')">' + t + '</button>'
+  ).join('');
+  const h = HELP[helpTopic] || HELP.intro;
+  $('help-content').innerHTML =
+    '<div class="row" style="justify-content:flex-end;margin-bottom:4px">' +
+    '<button class="small ghost" onclick="closeHelp()">X close</button></div>' +
+    '<h1>' + h.title + '</h1>' + h.html;
+  $('help-content').scrollTop = 0;
+}
+// ---------- manual chat test ----------
+let chatHistory = [];
+function openChat() {
+  $('chat-provider-label').textContent = 'provider: ' + $('active-provider').value;
+  $('chat-modal').classList.add('open');
+  $('chat-input').focus();
+}
+function closeChat() { $('chat-modal').classList.remove('open'); }
+function clearChat() {
+  chatHistory = [];
+  $('chat-msgs').innerHTML = '<div class="msg ai">Chat cleared — type a message to continue the test.</div>';
+}
+function appendChat(cls, text) {
+  const div = document.createElement('div');
+  div.className = 'msg ' + cls;
+  div.textContent = text;
+  $('chat-msgs').appendChild(div);
+  $('chat-msgs').scrollTop = $('chat-msgs').scrollHeight;
+  return div;
+}
+async function sendChat() {
+  const input = $('chat-input');
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = '';
+  appendChat('user', text);
+  chatHistory.push({ role: 'user', content: text });
+  const pending = appendChat('ai pending', '\u2026 asking ' + $('active-provider').value + '\u2026');
+  try {
+    const r = await fetch('/api/chat', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: chatHistory,
+        use_classification_prompt: $('chat-use-prompt').checked }) });
+    const j = await r.json();
+    pending.remove();
+    if (!j.ok) {
+      chatHistory.pop();
+      appendChat('err', j.error || 'request failed');
+    } else {
+      if (j.thinking) {
+        const div = document.createElement('div');
+        div.className = 'msg ai b-think';
+        div.innerHTML = '<details><summary>AI thinking</summary><pre></pre></details>';
+        div.querySelector('pre').textContent = j.thinking;
+        $('chat-msgs').appendChild(div);
+        $('chat-msgs').scrollTop = $('chat-msgs').scrollHeight;
+      }
+      appendChat('ai', j.reply);
+      chatHistory.push({ role: 'assistant', content: j.reply });
+    }
+  } catch (e) {
+    pending.remove();
+    chatHistory.pop();
+    appendChat('err', 'Network error: ' + e);
+  }
+}
+$('chat-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { closeHelp(); closeChat(); }
+});
+
+connectWS();
+loadChannels();
+loadSettings();
+refreshSessionStatus();
+refreshAlerts();
+</script>
+</body>
+</html>

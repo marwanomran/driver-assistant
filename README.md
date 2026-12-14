@@ -1,0 +1,248 @@
+# Driver Assistant — Slack message triage for trucking dispatch
+
+A native Windows desktop app that replaces the n8n "My workflow" automation:
+polls Slack channels (READ-ONLY), classifies driver messages with an AI —
+local (Strata or LM Studio), a **decision model** (Jev/OpenJev via the System
+One API: typed questions + probabilities, no text generation), or cloud
+(DeepSeek, Kimi, Qwen) — and routes alerts immediately or after a grace
+period. Ships with a live activity feed, editable channel list (including a
+scan for channels whose names begin with 5 digits), editable prompts and
+decision questions, per-provider model-loading settings, and
+runtime-configurable tokens and timings — nothing is hardcoded, safe to
+distribute.
+
+## Status: DRY-RUN BUILD (pre-go-live)
+
+- **Dry-run is ON by default** and is the go-live switch. While it is on, the
+  app cannot post to Slack: alerts are logged as `[DRY-RUN]` events, and the
+  write client refuses to construct without explicit approval (enforced by a
+  unit test). Turn Dry-run OFF in Settings only after you approve go-live.
+- The live n8n workflow was NOT touched and keeps running alongside this app.
+
+## Run
+
+**Easiest:** double-click `Start Driver Assistant.bat`. On first run it
+installs Python 3.12 itself if the machine has no Python 3.10+ (per-user
+install, no admin rights needed), then the app's Python dependencies, and — if
+Strata isn't on the machine — installs Strata itself (official installer, no
+admin rights needed) and starts it in its own window, waiting for the model to
+load (first time this downloads the engine + model, which is large). If Strata
+is already serving, it just starts the app in its own **native window**
+(pywebview + Windows WebView2 — no browser tab).
+
+Or manually:
+
+```powershell
+pip install -r requirements.txt
+python desktop.py     # native app window (recommended)
+python run.py         # headless server; open http://127.0.0.1:8321 in a browser
+```
+
+Closing the native window stops the app (the server runs inside it).
+
+First-run defaults are seeded into a SQLite database that lives **outside the
+app folder**, in `Documents\DriverAssistant\app.db` (honours OneDrive-redirected
+Documents). Copying or overwriting the app files therefore never touches your
+settings. Existing installs from older versions are migrated automatically on
+first start (the old `app\data` / `%LOCALAPPDATA%\DriverAssistant` databases are
+copied once; the new location always wins if it already exists).
+
+Tokens are stored only in that local SQLite file, displayed masked/greyed in
+the UI, and can be pasted/changed at any time from Settings. Settings →
+**Reset everything to defaults** deletes the database and starts fresh
+(dry-run ON).
+
+## First-time setup in the UI
+
+1. **Settings** tab → paste your Slack token. Use a **user token (`xoxp-`)** to
+   keep the app hidden on Slack: it reads channels *you* belong to, so **no bot
+   ever has to be invited** and nothing new appears in your channel member lists.
+   Click **Test** to verify auth. (A bot token `xoxb-` also works, but then the
+   bot must be added to each channel it reads.)
+2. **Channels** tab → add channels by ID. The **Scan 5-digit channels** button
+   lists every channel whose name starts with 5 digits, but listing needs the
+   `channels:read` scope — a user token without it can't enumerate, so add the
+   known channel IDs by ID instead (scanning then tells you to do exactly that).
+3. **Settings** → pick the AI provider. Click **Load models** to list the
+   models available on the provider and pick one from the dropdown (or type a
+   name manually). Strata is live on this machine; LM Studio was offline during
+   the build. Cloud alternatives are built in — paste an API key to activate:
+   - **DeepSeek** — key from platform.deepseek.com (very cheap per message)
+   - **Kimi / Moonshot** — key from platform.kimi.ai (or platform.moonshot.cn)
+   - **Qwen / DashScope** — key from Alibaba Cloud Model Studio; international
+     endpoint is preconfigured, China endpoint is in the hint text
+   Keys are masked after saving and never leave the server except as Bearer
+   auth to the provider you configured. The active provider switch takes
+   effect immediately — no restart.
+   Only the selected provider is used — the app never silently tries the
+   others (a failure shows up as a failed bubble). Each card has an
+   **Enabled** toggle: disabling the active provider auto-switches to the
+   next enabled one, and at least one must stay enabled. The **Auto-fallback**
+   toggle (default OFF) makes automatic flows — classification, thread
+   re-check, reply suggestions — try the next enabled provider when one
+   fails; manual Test/Chat always use only the provider you pick.
+4. **Settings → AI providers → Model loading** (per provider): set **Concurrency**
+   — how many AI requests may hit a loaded model at once (default **1**, i.e.
+   serialized; decision/llama.cpp models serve best one prompt at a time).
+   For LM Studio providers you also get the load parameters used by the
+   **Load model** button: context length, eval batch size, number of experts,
+   flash attention, KV-cache offload. **Load model** calls LM Studio's
+   `POST /api/v1/models/load` and reports the loaded model `type` — `decision`
+   means it can serve the System One API.
+5. **Settings** → set the **Alert channel** (the Slack channel alerts post to
+   once you go live). A built-in alert sound plays out of the box; optionally
+   **upload your own** (mp3/wav/ogg/…) to replace it — Remove reverts to the
+   built-in default. **Loop the alert sound** (default **ON**) keeps the sound
+   playing over and over until every alert is acknowledged on the Alerts tab;
+   turn it OFF for a single beep per alert.
+6. **Settings → Timing & limits** — scan interval (default 30 s), wait window
+   before the thread re-check (default 10 min), and max messages read per
+   channel per scan (default 50). Applied on the next cycle, no restart.
+7. **Prompt** tab → edit the **classification prompt** and the **thread
+   re-check prompt** (used after the wait window to decide whether the issue
+   was answered). If the active provider is a **decision** model, edit the
+   **decision questions** + **probability thresholds** on the same tab instead
+   (see "Decision models" below).
+8. Watch the **Live activity** feed while it polls and classifies.
+
+### Go-live switch
+
+The **Dry-run** checkbox in Settings is the go-live switch:
+- ON (default): alerts are logged to the feed + decision history, nothing posts.
+- OFF: alerts post to the configured alert channel via `chat.postMessage`.
+  The write client additionally refuses to work unless explicitly approved,
+  so it can never fire while dry-run is on. Use **Send test alert** to verify.
+
+### Suggest reply (manual, user-confirmed)
+
+Each alert in the **Alerts** tab has a **Suggest reply** button. The AI drafts
+several short acknowledgement replies (existing thread replies are included as
+context so suggestions don't repeat them). Pick one, edit if needed, press
+**Send** — a confirmation dialog appears, and only then is the text posted as a
+thread reply on the driver's message using your Slack user token (`xoxp`).
+
+This is the **only** write path that works while dry-run is ON, and it fires
+solely on your explicit confirmation — nothing is ever posted automatically.
+The suggestion wording lives in Settings → Prompts → **Reply-suggestion
+prompt**, so a knowledge base can be added there later.
+
+## Architecture
+
+```
+desktop.py         # native Windows app window (pywebview) entry point
+run.py             # headless server entry point (browser mode)
+app/
+  config.py        # paths, defaults (no secrets)
+  db.py            # SQLite: settings, channels, dedup, decisions, delayed queue
+  slack_client.py  # READ-ONLY Slack client (history/list/replies, auth.test)
+  ai_client.py     # chat clients (OpenAI protocol) + decisions client
+                    # (TypeSafe System One) + parsers + routing
+  prompt.py        # default prompts + decision questions/thresholds (editable)
+  pipeline.py      # poll → dedup → classify → route; 10-min queue with
+                   # full-thread AI re-check on expiry
+  activity.py      # WebSocket broadcast + history replay
+  server.py        # FastAPI routes + single-page UI
+  static/index.html
+tests/
+  test_pipeline.py     # mocked Slack/AI unit tests + read-only guard
+  test_live_strata.py  # live classification smoke test (Strata)
+extracted/
+  RECONSTRUCTED_PROMPT.md  # why the prompt was reconstructed + evidence
+tools/                     # n8n forensics scripts used during the build
+```
+
+Pipeline semantics (match the original n8n flow):
+- `Alert now: yes` → immediate alert
+- `Requires attention: yes` + `Wait 10 minutes: yes` → persistent delayed
+  queue; after the configured wait window (default 10 min, editable in
+  Settings → Timing), re-check the thread, then alert or drop
+- otherwise → log only
+- Dry-run (default ON) turns every alert path into a logged decision + feed event.
+
+The delayed queue is persistent (SQLite) — restarting the app does not lose
+pending alerts.
+
+## Decision models (Jev / OpenJev)
+
+Decision models (TypeSafe's Jev family — open reproductions like **openjev**,
+**kev**, **clef**) don't generate text. They answer **typed questions** about a
+`state` with **probabilities** via the System One API
+(`POST {base_url}/systemone`, served by LM Studio for decision models):
+
+- `noul`   -> `{"noul": <probability the statement is true>}`
+- `choice` -> `{"choice": <best option>, "probabilities": {...}, "confidence": ..}`
+- `score`  -> `{"score": <probability-weighted level index>, "legend": {...}, ..}`
+
+The **OpenJev** provider (`kind: decision`) uses this route; chat providers
+(strata, lmstudio, cloud) keep the line-based prompt contract. Both paths
+produce the same classification dict, so alert / delayed / log routing is
+identical.
+
+Default typed questions (editable in Settings -> Prompt -> "Decision model
+questions"):
+
+| question | type | role |
+|---|---|---|
+| `requires_attention` | noul | does the message need action at all |
+| `wait_10_minutes`    | noul | give the team ~10 min before escalating |
+| `alert_now`          | noul | payroll / safety / home-time / "Marwan" |
+| `query_type`         | choice | Dispatch, Maintenance, ELD, Payroll, Safety, Compensation, Coordination, Delay, Complaint, Other |
+| `urgency`            | score | can wait -> within hours -> today -> right now |
+
+**Thresholds** (editable): a noul answer counts as "yes" when its probability
+is >= the threshold (default 0.5). Optional escalation: when the `urgency`
+score's weighted level >= `urgency_alert_level` AND attention is needed, an
+immediate alert fires even if `alert_now` said no (default 4.0 = disabled with
+4 levels; 3.0 = escalate on "right now").
+
+The thread re-check also becomes a decision (`resolved` noul, threshold
+0.5): the state is the original message + its replies. Decision models don't
+generate text, so there is no "responded by" name extraction on that path —
+the verdict is purely probability-based.
+
+To use it: load a **decision** model in LM Studio (Settings -> provider ->
+**Load model**; the response `type` should be `decision`), then switch the
+active provider to **OpenJev**. A chat model on that route returns HTTP 501
+with a clear error. Every provider has a **concurrency** loading setting
+(default 1 = one request at a time) so a loaded model is never overrun.
+
+## Docker (for later homelab deployment)
+
+```bash
+docker build -t driver-assistant .
+docker run -d -p 8321:8321 -v driver-assistant-data:/app/data driver-assistant
+```
+
+Compose snippet:
+
+```yaml
+  driver-assistant:
+    build: ./driver-assistant
+    ports: ["8321:8321"]
+    volumes: ["da-data:/app/data"]
+    restart: unless-stopped
+volumes:
+  da-data:
+```
+
+## Morning checklist (open questions)
+
+1. **Prompt confirmation** — the original n8n system prompt was not stored
+   anywhere (workflow JSON, history, execution data, DB all searched). The
+   default was reconstructed from 118 real agent outputs + your stated rules.
+   Confirm or paste the original in the Prompt tab.
+2. **Alert destination** — currently no posting path exists. Same incoming
+   webhook as n8n, or post via bot token to a channel?
+3. **"openjev"** — now a first-class **decision provider** (kind: decision,
+   prefilled model `openjev`, System One route). LM Studio was unreachable
+   during the build, so the decision path is verified with mocked responses
+   only — once the LM Studio VM is back, load a decision model there
+   (openjev/kev/clef) and press **Test** on the OpenJev provider to confirm
+   live. The chat provider (LM Studio) keeps `google/gemma-4-26b-a4b`.
+4. ~~Cancel-if-replied logic~~ — implemented: on 10-min expiry the app pulls
+   the full thread (`conversations.replies`) and asks the AI (editable thread
+   prompt) whether the issue was answered/fixed; falls back to a cheap
+   "any newer message" heuristic if the check fails. Tune the prompt if needed.
+5. **5-digit channels** — scan currently offers Add / Add all; confirm policy.
+6. **UI password / auth** — none currently (bind to 127.0.0.1 by default).
+7. **Timezone** — feed timestamps are local machine time.

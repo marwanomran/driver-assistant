@@ -1,0 +1,189 @@
+"""Driver Assistant — native Windows app window.
+
+Runs the same FastAPI server + UI as the browser version, but inside its own
+native app window (pywebview + system WebView2/Chromium runtime) instead of a
+browser tab. The server runs in a daemon thread inside this process, so closing
+the window shuts everything down.
+
+Run:  python desktop.py   (or double-click "Start Driver Assistant.bat")
+
+If a server is already running on the port (e.g. started via run.py), this just
+opens the window pointed at it instead of starting a second server.
+"""
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+
+# Under pythonw (console-less launch) sys.stdout/stderr are None and print()
+# would raise — point them at devnull so startup logging is simply dropped.
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w")
+
+# Let alert sounds play without requiring a prior click (Chromium autoplay
+# policy). Harmless if WebView2 is not the backend.
+os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+                      "--autoplay-policy=no-user-gesture-required")
+
+HOST = os.environ.get("DA_HOST", "127.0.0.1")
+PORT = int(os.environ.get("DA_PORT", "8321"))
+URL = f"http://{HOST}:{PORT}"
+TITLE = "Driver Assistant"
+
+
+HELPER_SCRIPT = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "slack_login_helper.py")
+
+
+def _helper_command(url: str) -> list:
+    """Command line that launches the Slack-login helper process.
+
+    Source runs: the current interpreter + the helper script. Frozen builds:
+    PyInstaller bundles the helper as its own exe next to the main one."""
+    if getattr(sys, "frozen", False):
+        exe = os.path.join(
+            os.path.dirname(os.path.abspath(sys.executable)),
+            "slack_login_helper.exe")
+        return [exe, url, URL]
+    return [sys.executable, HELPER_SCRIPT, url, URL]
+
+# The login-helper process lives in a module global, NOT on the js_api
+# object: pywebview introspects every non-callable attribute of the js_api
+# on every page navigation, and walking a subprocess.Popen object there is
+# exactly the kind of cross-object walk that floods the log and can crash
+# the process. A lock guards against double-launch from rapid clicks.
+_LOGIN_PROC = None
+_LOGIN_LOCK = threading.Lock()
+
+
+class _SlackWindowAPI:
+    """Exposed to the main window's JS as window.pywebview.api.
+
+    Methods only — see the note on _LOGIN_PROC above.
+
+    Opens the Slack-login helper in a SEPARATE process: pywebview's WebView2
+    backend gives every window in a process the same user-data folder, so a
+    second in-process window hits a locked folder, renders blank screens and
+    can crash the whole app. The helper owns its own folder, detects the
+    sign-in automatically and reads the channel list straight from the
+    signed-in page's HTML (posts it to the local server).
+    READ-only use — never posts anything."""
+
+    def open_login(self):
+        """Launch the Slack-login helper process (once)."""
+        global _LOGIN_PROC
+        url = "https://app.slack.com/client/"
+        try:
+            with urllib.request.urlopen(f"{URL}/api/slack/workspace",
+                                        timeout=8) as r:
+                j = json.loads(r.read())
+            if j.get("ok") and j.get("domain"):
+                url = j["domain"].rstrip("/") + "/"
+        except Exception:
+            pass
+        with _LOGIN_LOCK:
+            if _LOGIN_PROC is not None and _LOGIN_PROC.poll() is None:
+                return {"ok": True,
+                        "message": "The Slack login window is already open — "
+                                   "finish signing in there."}
+            flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+            try:
+                _LOGIN_PROC = subprocess.Popen(
+                    _helper_command(url),
+                    cwd=os.path.dirname(os.path.abspath(sys.executable))
+                    if getattr(sys, "frozen", False)
+                    else os.path.dirname(HELPER_SCRIPT),
+                    creationflags=flags)
+            except Exception as e:
+                return {"ok": False,
+                        "error": f"Could not open the login window: {e}"}
+        return {"ok": True,
+                "message": "A separate Slack login window has opened. Sign in "
+                           "there — once signed in, the channel list is read "
+                           "straight from the page (no scopes, no API calls); "
+                           "close the window when it says the channels were "
+                           "imported. Then press List all channels here."}
+
+
+SLACK_API_OBJ = _SlackWindowAPI()
+
+
+def _server_up(timeout: float = 1.0) -> bool:
+    try:
+        with urllib.request.urlopen(f"{URL}/api/settings", timeout=timeout) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def start_server_thread() -> None:
+    """Run uvicorn in a daemon thread; it dies with this process."""
+    import uvicorn
+    from app.server import app
+
+    def run():
+        uvicorn.run(app, host=HOST, port=PORT, log_level="warning")
+
+    threading.Thread(target=run, name="server", daemon=True).start()
+
+
+def main() -> int:
+    owned_server = False
+    if not _server_up():
+        print("[startup] starting local server…", flush=True)
+        start_server_thread()
+        owned_server = True
+        deadline = time.time() + 30
+        while not _server_up() and time.time() < deadline:
+            time.sleep(0.25)
+        if not _server_up():
+            print("[error] local server did not start — is port 8321 blocked?",
+                  file=sys.stderr)
+            return 1
+    else:
+        print(f"[startup] server already running at {URL} — opening window only",
+              flush=True)
+
+    try:
+        import webview
+    except ImportError:
+        webview = None
+
+    if webview is not None:
+        try:
+            window = webview.create_window(
+                TITLE,
+                URL,
+                width=1300,
+                height=840,
+                min_size=(940, 620),
+                text_select=True,
+                background_color="#0f1420",
+                js_api=SLACK_API_OBJ,
+            )
+            webview.start(debug=False)
+            # Window closed -> process exits; daemon server thread is killed with it.
+            return 0
+        except Exception as e:
+            print(f"[warn] native window could not open ({e}) — falling back "
+                  f"to the default browser", file=sys.stderr)
+
+    # Fallback: no native window available (missing WebView2 runtime, etc.).
+    # The app works fully in the browser; this process keeps serving until
+    # stopped (Task Manager -> Driver Assistant.exe).
+    import webbrowser
+    webbrowser.open(URL)
+    print(f"[startup] app opened in your default browser at {URL}. Keep this "
+          f"process running while you use it — stop it from Task Manager "
+          f"(Driver Assistant.exe) when done.", flush=True)
+    threading.Event().wait()  # serve until the process is stopped
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
