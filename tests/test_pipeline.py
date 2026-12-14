@@ -1681,6 +1681,150 @@ def test_verify_thread_uses_thread_root():
         ai_client.chat = orig_chat
 
 
+def test_reactions_in_ai_context():
+    """Slack emoji reactions ride along free with conversations.history /
+    conversations.replies and are fed into the AI context: the latest
+    message's own reactions, every thread reply, recent channel messages,
+    and the delayed re-check prompt (the highest-value spot — dispatchers
+    ✅ a message once it is handled). Reactions are CONTEXT ONLY — there is
+    no auto-cancel shortcut, the AI still decides. Messages without
+    reactions render EXACTLY as before: no hint noise in any prompt."""
+    import app.pipeline as pipeline_mod
+    from app.pipeline import format_reactions, REACTIONS_HINT
+
+    # --- 1. format_reactions formatting ---------------------------------
+    assert format_reactions({"reactions": [{"name": "white_check_mark",
+                                            "count": 2}]}) == "✅ ×2"
+    assert format_reactions({"reactions": [{"name": "white_check_mark"}]}) == "✅"
+    assert format_reactions({"reactions": [{"name": "eyes", "count": 1}]}) == "👀"
+    # unknown names fall back to the Slack-style :name: form
+    assert format_reactions({"reactions": [{"name": "weird_name",
+                                            "count": 1}]}) == ":weird_name:"
+    assert format_reactions({"reactions": []}) == ""
+    assert format_reactions({}) == ""
+    assert format_reactions({"reactions": None}) == ""
+    # malformed entries are skipped without raising
+    assert format_reactions({"reactions": [{}, "junk",
+                                           {"name": "x", "count": "bad"}]}) == ""
+    print("format_reactions OK")
+
+    # --- 2/3. classification path (process_message) ----------------------
+    db.init_db()
+    db.set_setting("dry_run", True)
+    db.set_setting("thinking", True)
+    db.set_setting("thinking_effort", "medium")
+    db.set_setting("slack_token", "xoxb-fake")
+    db.set_setting("active_provider", "strata")
+    db.set_setting("providers", {"strata": {"label": "S",
+                                            "base_url": "http://127.0.0.1:1/v1",
+                                            "api_key": "", "model": "m"}})
+
+    captured: dict = {}
+    with_rx = {"flag": True}
+
+    async def fake_chat(provider_cfg, system_prompt, user_text, **kw):
+        captured["ut"] = user_text
+        if "Other messages in its thread" in user_text:   # verdict re-check
+            return ("Resolved: yes\nResponded by: dispatch\n"
+                    "Reasoning: dispatcher marked it handled.")
+        return ("Query type: Dispatch\nRequires attention: no\n"
+                "Wait 10 minutes: no\nAlert now: no\n"
+                "Reasoning: mock.\nLink: link")
+
+    class FakeClient:
+        @staticmethod
+        def permalink(cid, ts, domain=""):
+            return "https://x/p"
+
+        async def auth_test(self):
+            return {"url": "https://x"}
+
+        async def history(self, cid, limit=12):
+            older = [{"ts": "899.100", "text": "old chatter", "user": "u9"}]
+            if with_rx["flag"]:
+                older.append({"ts": "899.200", "text": "watching this",
+                              "user": "u8",
+                              "reactions": [{"name": "warning", "count": 1}]})
+            return older
+
+        async def replies(self, cid, ts, limit=100):
+            root = {"ts": "900.100", "text": "[Tom] load 5534 is stuck",
+                    "user": "bot"}
+            reply = {"ts": "900.222", "text": "[Tom] broker needs bol",
+                     "user": "bot"}
+            if with_rx["flag"]:
+                root["reactions"] = [{"name": "white_check_mark", "count": 1}]
+                reply["reactions"] = [{"name": "eyes", "count": 2}]
+            return [root, reply]
+
+    orig_chat = ai_client.chat
+    orig_cls = pipeline_mod.SlackReadOnlyClient
+    ai_client.chat = fake_chat
+
+    try:
+        async def run():
+            channel = {"id": "C9", "name": "ch"}
+            p = Pipeline()
+
+            # with reactions: latest msg + thread + recent context surfaced
+            with_rx["flag"] = True
+            msg = {"ts": "900.222", "text": "[Tom] broker needs bol",
+                   "user": "bot", "thread_ts": "900.100",
+                   "reactions": [{"name": "white_check_mark", "count": 2}]}
+            await p.process_message(channel, msg, FakeClient())
+            ut = captured["ut"]
+            assert "Reactions on this message: ✅ ×2" in ut
+            assert REACTIONS_HINT in ut
+            assert "[reactions: 👀 ×2]" in ut      # thread reply reaction
+            assert "[reactions: ⚠️]" in ut         # recent-context reaction
+
+            # without reactions: EXACTLY the old shape — no noise anywhere
+            with_rx["flag"] = False
+            msg2 = {"ts": "900.300", "text": "[Tom] still stuck",
+                    "user": "bot", "thread_ts": "900.100"}
+            await p.process_message(channel, msg2, FakeClient())
+            ut2 = captured["ut"]
+            assert "[reactions:" not in ut2
+            assert "Emoji reactions" not in ut2
+            assert "Reactions on" not in ut2
+            assert "MESSAGE THREAD" in ut2         # context still intact
+        asyncio.run(run())
+        print("reactions in classification context OK")
+
+        # --- 4. delayed re-check (_verify_thread) ------------------------
+        pipeline_mod.SlackReadOnlyClient = lambda token: FakeClient()
+        p = Pipeline()
+        payload = {"channel": {"id": "C9", "name": "ch"},
+                   "msg": {"ts": "900.100", "text": "[Tom] load 5534 is stuck",
+                           "user": "bot"}}
+
+        # dispatcher ✅ on the parent + 👀 on a reply: both visible to the AI
+        with_rx["flag"] = True
+        captured.clear()
+        verdict = asyncio.run(p._verify_thread(payload, "900.100"))
+        assert verdict and verdict["resolved"] == "yes"
+        ut = captured["ut"]
+        assert "Reactions on the original message: ✅" in ut
+        assert "[reactions: 👀 ×2]" in ut
+        assert REACTIONS_HINT in ut
+
+        # no reactions: prompt shape unchanged (hint not prepended, no lines)
+        with_rx["flag"] = False
+        captured.clear()
+        verdict2 = asyncio.run(p._verify_thread(payload, "900.100"))
+        assert verdict2 and verdict2["resolved"] == "yes"
+        ut2 = captured["ut"]
+        assert ut2.startswith("Original message (posted")
+        assert "[reactions:" not in ut2
+        assert "Emoji reactions" not in ut2
+        assert "Reactions on the original message" not in ut2
+        assert "Other messages in its thread (1)" in ut2
+        print("reactions in delayed re-check context OK")
+    finally:
+        ai_client.chat = orig_chat
+        pipeline_mod.SlackReadOnlyClient = orig_cls
+
+
 def test_feed_persistence_survives_restart():
     """Feed events + bubbles are persisted to SQLite and reloaded, so an app
     restart replays the same history instead of a blank feed."""
@@ -1866,6 +2010,7 @@ if __name__ == "__main__":
     test_thread_scan_catches_in_thread_driver_messages()
     test_thread_context_for_classification()
     test_verify_thread_uses_thread_root()
+    test_reactions_in_ai_context()
     test_feed_persistence_survives_restart()
     test_queued_bubbles_seeded_on_startup()
     test_no_secrets_in_tracked_files()

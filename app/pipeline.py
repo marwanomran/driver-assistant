@@ -49,6 +49,60 @@ def _bubble_created(ts: str) -> float:
         return time.time()
 
 
+# Slack reaction names -> emoji for the signals dispatchers commonly use.
+# Unknown names fall back to their Slack-style :name: form (models read those
+# fine), so no reaction is ever lost.
+_REACTION_EMOJI = {
+    "white_check_mark": "✅",
+    "heavy_check_mark": "✔️",
+    "eyes": "👀",
+    "x": "❌",
+    "negative_squared_cross_mark": "❎",
+    "fire": "🔥",
+    "thumbsup": "👍",
+    "thumbsdown": "👎",
+    "warning": "⚠️",
+    "rotating_light": "🚨",
+    "sos": "🆘",
+    "clipboard": "📋",
+    "bell": "🔔",
+    "calendar": "📅",
+    "clock": "🕐",
+    "hourglass_flowing_sand": "⌛",
+    "oncoming_automobile": "🚗",
+    "truck": "🚚",
+    "house": "🏠",
+    "moneybag": "💰",
+    "star": "⭐",
+    "ok": "🆗",
+    "clap": "👏",
+    "question": "❓",
+}
+
+REACTIONS_HINT = ("Emoji reactions may be attached to messages — treat them as "
+                  "signals: ✅ usually means someone has acknowledged or handled "
+                  "the issue, 👀 means someone is looking at it.")
+
+
+def format_reactions(msg: dict) -> str:
+    """Render a Slack message's reactions compactly for AI context:
+    '✅ ×2, 👀'. Returns '' when the message has none. Reactions ride along
+    free with conversations.history / conversations.replies responses —
+    nothing extra is fetched."""
+    out = []
+    for r in (msg.get("reactions") or []):
+        try:
+            name = str(r.get("name", "")).strip()
+            count = int(r.get("count", 1) or 1)
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if not name:
+            continue
+        emoji = _REACTION_EMOJI.get(name, f":{name}:")
+        out.append(f"{emoji} ×{count}" if count > 1 else emoji)
+    return ", ".join(out)
+
+
 def _bubble_base(payload: dict, ts: str) -> dict:
     """Display fields for a bubble reconstructed from a delayed-queue payload
     (used after restarts, when the original bubble is gone from memory)."""
@@ -355,7 +409,9 @@ class Pipeline:
                 when = time.strftime('%m-%d %H:%M', time.localtime(float(m["ts"])))
             except (TypeError, ValueError):
                 when = "?"
-            lines.append(f"[{when}] {(m.get('text') or '').strip()[:200]}")
+            rx = format_reactions(m)
+            lines.append(f"[{when}] {(m.get('text') or '').strip()[:200]}"
+                         + (f" [reactions: {rx}]" if rx else ""))
         return ("\n=== RECENT CHANNEL MESSAGES (context only, oldest first) ===\n"
                 + "\n".join(lines) + "\n")
 
@@ -398,7 +454,9 @@ class Pipeline:
                 when = "?"
             who = m.get("user", m.get("username", "?"))
             mark = "  <<< THE MESSAGE BEING CLASSIFIED" if m.get("ts") == ts else ""
-            lines.append(f"[{when}] {who}: {text[:250]}{mark}")
+            rx = format_reactions(m)
+            lines.append(f"[{when}] {who}: {text[:250]}{mark}"
+                         + (f" [reactions: {rx}]" if rx else ""))
         if not lines:
             return ""
         return ("\n=== MESSAGE THREAD (its full Slack thread, oldest first — "
@@ -741,14 +799,23 @@ class Pipeline:
         thread_block = await self._thread_context(client, channel["id"], msg,
                                                   thread_msgs)
         context_block = await self._recent_context(client, channel["id"], ts)
+        reactions = format_reactions(msg)
+        # Only explain the reaction semantics when reactions are actually
+        # present — otherwise the extra line is pure noise in every prompt.
+        rx_any = (bool(reactions)
+                  or "[reactions:" in thread_block
+                  or "[reactions:" in context_block)
         user_text = (
             "Classify the driver's LATEST message below. Its thread and the "
             "older channel messages are context only — use them ONLY to help "
             "understand the latest message and to see whether its issue has "
             "already been answered or handled; never classify or answer about "
-            "them.\n\n"
+            "them.\n"
+            + (REACTIONS_HINT + "\n" if rx_any else "") + "\n"
             f"=== LATEST MESSAGE (classify THIS) ===\n{text}\n"
-            f"Posted: {posted}\nLink: {link}\n" + thread_block + context_block)
+            f"Posted: {posted}\nLink: {link}\n"
+            + (f"Reactions on this message: {reactions}\n" if reactions else "")
+            + thread_block + context_block)
         try:
             cls = await self._classify_with_fallback(user_text)
         except ai_client.AIError as e:
@@ -1027,16 +1094,24 @@ class Pipeline:
                 when = time.strftime('%H:%M', time.localtime(float(m.get("ts", 0))))
             except (TypeError, ValueError):
                 when = "?"
-            lines.append(f"{i}. [{when}] {who}: {m.get('text', '')}")
+            rx = format_reactions(m)
+            lines.append(f"{i}. [{when}] {who}: {m.get('text', '')}"
+                         + (f" [reactions: {rx}]" if rx else ""))
 
         try:
             posted = time.strftime('%Y-%m-%d %H:%M', time.localtime(float(ts)))
         except (TypeError, ValueError):
             posted = "?"
+        parent_rx = format_reactions(parent)
+        # Reactions are strong handling signals (dispatchers ✅ a message once
+        # it is sorted) — surface them and explain them when any are present.
+        rx_any = bool(parent_rx) or any("[reactions:" in ln for ln in lines)
         user_text = (
-            f"Original message (posted {posted}):\n"
-            f"{parent.get('text', '')}\n\n"
-            f"Other messages in its thread ({len(replies)}), oldest first:\n"
+            (REACTIONS_HINT + "\n" if rx_any else "")
+            + f"Original message (posted {posted}):\n"
+            f"{parent.get('text', '')}\n"
+            + (f"Reactions on the original message: {parent_rx}\n" if parent_rx else "")
+            + f"\nOther messages in its thread ({len(replies)}), oldest first:\n"
             + ("\n".join(lines) if lines else "(no other messages yet)")
         )
         try:

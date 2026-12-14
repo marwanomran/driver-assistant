@@ -205,6 +205,15 @@ Pipeline semantics (match the original n8n flow):
 The delayed queue is persistent (SQLite) — restarting the app does not lose
 pending alerts.
 
+The AI also sees Slack emoji **reactions** on the driver message, its thread
+replies, and recent channel messages (they ride along free with
+`conversations.history`/`conversations.replies` — no extra API calls). ✅ is
+read as "acknowledged/handled", 👀 as "someone is looking at it", and the AI
+weighs them when deciding — including on the 10-min re-check, where a
+dispatcher's ✅ can mean the issue is already sorted. Reactions are context
+only: an alert is never auto-cancelled by a reaction alone, the AI verdict
+still decides.
+
 ## Decision models (Jev / OpenJev)
 
 Decision models (TypeSafe's Jev family — open reproductions like **openjev**,
