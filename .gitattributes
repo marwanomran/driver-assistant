@@ -1,0 +1,4 @@
+# Batch files must keep CRLF line endings — cmd.exe can misparse
+# multi-line blocks and labels in LF-only files. Pin it regardless of
+# each clone's core.autocrlf setting.
+*.bat text eol=crlf
