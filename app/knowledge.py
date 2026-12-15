@@ -1,0 +1,749 @@
+"""Knowledge Vault — a case-by-case knowledge base built from reviewed messages.
+
+Design (locked in specs/knowledge-vault.md):
+  * JSON is the source of truth. The AI reads/writes pure JSON; HTML is a
+    derived view rendered deterministically by the functions below.
+  * The AI NEVER writes markup. It fills a card schema; render_paragraph /
+    render_list / render_table / render_links turn it into HTML.
+  * `lessons` (1-3 short imperatives) is the unit of injection into
+    classification and reply suggestions.
+  * Local-first: the vault lives in DATA_DIR/knowledge next to app.db.
+    Updates never touch it; every write is atomic (temp file + replace).
+  * Forward-compatible with a future centralized hub: deterministic card
+    ids (same message on two instances -> same id), plain JSON files, and
+    `origin` + `status` fields on every card. Retrieval is local and
+    fail-safe — the vault being missing/broken must never affect the
+    pipeline.
+"""
+import html
+import json
+import os
+import re
+import time
+import uuid
+
+from . import config
+
+# Vault location — DATA_DIR honours the DA_DATA_DIR override (tests, unusual
+# installs). VAULT_DIR is a module global so tests can repoint it.
+VAULT_DIR = os.path.join(config.DATA_DIR, "knowledge")
+CARDS_DIRNAME = "cards"
+
+# Controlled vocabulary. The prompt gives the AI exactly these lists, and
+# validation keeps cards inside them — consistent vocabulary is what makes
+# keyword retrieval work. Categories mirror the dispatch departments.
+CATEGORIES = ["Dispatch", "Maintenance", "ELD", "Driver Rep", "Safety",
+              "Payment", "Scheduling", "Other"]
+TAGS = ["load", "unload", "lumper", "payment", "detention", "tarp", "reefer",
+        "breakdown", "maintenance", "paperwork", "scheduling", "dispatch",
+        "driver", "customer", "safety", "hazmat", "route", "etdr", "hrs",
+        "fuel", "tires", "permit", "insurance", "tracking", "etc"]
+
+SECTION_TYPES = ("paragraph", "list", "table", "links")
+CARD_TYPES = ("case", "pattern", "driver")
+
+# Retrieval tuning (spec section 5).
+SMALL_VAULT_LIMIT = 20      # <= this many approved cards: inject ALL lessons
+TOP_K = 3                   # larger vaults: top-3 keyword retrieval
+MAX_INJECTION_CHARS = 600   # bounded so small local models stay happy
+
+# Field caps — generous but bounded, keeps prompt injection predictable.
+_MAX_TITLE = 120
+_MAX_LESSON = 200
+_MAX_NOTES = 2000
+_MAX_CONTENT = 2000
+_MAX_ITEMS = 8
+_MAX_ROWS = 8
+_MAX_CELLS = 8
+_MAX_CELL = 200
+_MAX_SECTIONS = 8
+_MAX_TAGS = 6
+
+_STOPWORDS = {
+    "the", "a", "an", "is", "are", "was", "were", "to", "of", "in", "for",
+    "on", "at", "it", "its", "and", "or", "we", "i", "you", "your", "my",
+    "this", "that", "his", "her", "they", "he", "she", "not", "no", "yes",
+    "do", "does", "did", "can", "could", "will", "just", "so", "but", "with",
+    "from", "by", "as", "be", "been", "has", "have", "had", "what", "when",
+    "where", "how", "who", "why", "any", "all", "out", "up", "if", "then",
+    "than", "now", "here", "there", "some", "one", "about", "into", "like",
+}
+
+
+# ---------------------------------------------------------------- paths
+
+def vault_dir() -> str:
+    return VAULT_DIR
+
+
+def cards_dir() -> str:
+    return os.path.join(vault_dir(), CARDS_DIRNAME)
+
+
+def _card_path(card_id: str) -> str:
+    return os.path.join(cards_dir(), f"{card_id}.json")
+
+
+def _html_path(card_id: str) -> str:
+    return os.path.join(cards_dir(), f"{card_id}.html")
+
+
+def _manifest_path() -> str:
+    return os.path.join(vault_dir(), "vault.json")
+
+
+# ---------------------------------------------------------------- ids
+
+def slugify(text: str, max_len: int = 60) -> str:
+    """Deterministic slug: lowercase, alphanumerics and dashes only.
+    "22933_Tymir DeWitt AU" -> "22933-tymir-dewitt-au". Empty -> "untitled"."""
+    s = re.sub(r"[^a-z0-9]+", "-", str(text or "").lower())
+    s = s.strip("-")
+    s = re.sub(r"-{2,}", "-", s)
+    if max_len and len(s) > max_len:
+        s = s[:max_len].rstrip("-")
+    return s or "untitled"
+
+
+def case_card_id(channel_name: str, channel_id: str, ts: str) -> str:
+    """Deterministic id for a reviewed message — the same message on two
+    instances yields the same id, so hub sync merges naturally."""
+    slug = slugify(channel_name or channel_id or "channel")
+    ts_clean = re.sub(r"[^0-9.]", "", str(ts or "")) or "0"
+    return f"case-{slug}--{ts_clean}"
+
+
+def pattern_card_id(title: str, existing_ids) -> str:
+    """Deterministic id for a pattern card, de-duplicated against existing
+    ids (pattern-<slug>, pattern-<slug>-2, ...)."""
+    base = f"pattern-{slugify(title)}"
+    cand = base
+    n = 2
+    while cand in existing_ids:
+        cand = f"{base}-{n}"
+        n += 1
+    return cand
+
+
+# ---------------------------------------------------------------- manifest
+
+def _empty_manifest() -> dict:
+    return {
+        "id": uuid.uuid4().hex,
+        "version": 1,
+        "schema": {
+            "categories": list(CATEGORIES),
+            "tags": list(TAGS),
+            "section_types": list(SECTION_TYPES),
+            "card_types": list(CARD_TYPES),
+        },
+        "cards": {},
+    }
+
+
+def load_manifest() -> dict:
+    """Read vault.json; auto-create an empty manifest when missing. A corrupt
+    manifest is never fatal — a fresh one is rebuilt from the card files."""
+    path = _manifest_path()
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                m = json.load(f)
+            if isinstance(m, dict) and isinstance(m.get("cards"), dict):
+                return m
+        except Exception:
+            pass
+    m = _empty_manifest()
+    _rebuild_manifest_from_files(m)
+    save_manifest(m)
+    return m
+
+
+def _rebuild_manifest_from_files(m: dict) -> None:
+    """Recover the manifest index from the card files on disk."""
+    d = cards_dir()
+    if not os.path.isdir(d):
+        return
+    for name in sorted(os.listdir(d)):
+        if not name.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(d, name), "r", encoding="utf-8") as f:
+                card = json.load(f)
+            if isinstance(card, dict) and card.get("id"):
+                m["cards"][card["id"]] = _manifest_entry(card)
+        except Exception:
+            continue
+
+
+def _manifest_entry(card: dict) -> dict:
+    """The light index kept in vault.json per card (spec section 1):
+    {id, title, category, tags, lessons, links, status, updated} + type."""
+    return {
+        "id": card.get("id", ""),
+        "type": card.get("type", "case"),
+        "title": card.get("title", ""),
+        "category": card.get("category", "Other"),
+        "tags": list(card.get("tags") or []),
+        "lessons": list(card.get("lessons") or []),
+        "links": list(card.get("links") or []),
+        "status": card.get("status", "approved"),
+        "updated": card.get("updated", ""),
+    }
+
+
+def save_manifest(m: dict) -> None:
+    """Atomic write (temp + replace) so a crash never leaves a half file."""
+    _write_json(_manifest_path(), m)
+
+
+def _write_json(path: str, obj) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, indent=2, ensure_ascii=False, sort_keys=True)
+    os.replace(tmp, path)
+
+
+def ensure_vault() -> dict:
+    """Create the vault folders if missing; return the manifest."""
+    os.makedirs(cards_dir(), exist_ok=True)
+    return load_manifest()
+
+
+# ---------------------------------------------------------------- cards
+
+def list_cards() -> list:
+    """All cards (manifest index, newest-updated first)."""
+    m = load_manifest()
+    cards = list(m.get("cards", {}).values())
+    cards.sort(key=lambda c: (c.get("updated") or "", c.get("title") or ""),
+                reverse=True)
+    return cards
+
+
+def read_card(card_id: str):
+    """Full card from its JSON file, or None."""
+    path = _card_path(card_id)
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            card = json.load(f)
+        return card if isinstance(card, dict) else None
+    except Exception:
+        return None
+
+
+def save_card(card: dict) -> dict:
+    """Write the canonical JSON, the derived HTML view, update the manifest
+    and regenerate the vault index. Returns the saved card."""
+    card_id = card.get("id") or ""
+    if not card_id:
+        raise ValueError("card id is required")
+    os.makedirs(cards_dir(), exist_ok=True)
+    _write_json(_card_path(card_id), card)
+    try:
+        with open(_html_path(card_id), "w", encoding="utf-8") as f:
+            f.write(render_card_document(card, _id_title_map()))
+    except Exception:
+        pass  # derived view is best-effort; JSON is the source of truth
+    m = load_manifest()
+    m.setdefault("cards", {})[card_id] = _manifest_entry(card)
+    save_manifest(m)
+    regenerate_index()
+    return card
+
+
+def delete_card(card_id: str) -> bool:
+    """Remove card JSON + derived HTML + manifest entry. True if removed."""
+    removed = False
+    for path in (_card_path(card_id), _html_path(card_id)):
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+                removed = True
+        except Exception:
+            pass
+    m = load_manifest()
+    if m.get("cards", {}).pop(card_id, None) is not None:
+        removed = True
+        save_manifest(m)
+        regenerate_index()
+    return removed
+
+
+def _id_title_map() -> dict:
+    """card id -> title (for rendering link sections)."""
+    return {c.get("id", ""): c.get("title", "")
+            for c in load_manifest().get("cards", {}).values()}
+
+
+def regenerate_index() -> None:
+    """Derived list view (vault index.html), regenerated on every change."""
+    try:
+        rows = []
+        for c in list_cards():
+            tags = " ".join(c.get("tags") or [])
+            lessons = " ".join(c.get("lessons") or [])[:200]
+            rows.append(
+                f"<li><a href=\"cards/{html.escape(c.get('id', ''))}.html\">"
+                f"{html.escape(c.get('title', ''))}</a> "
+                f"<span class='cat'>{html.escape(c.get('category', ''))}</span> "
+                f"<span class='tags'>{html.escape(tags)}</span> "
+                f"<span class='date'>{html.escape(c.get('updated', ''))}</span>"
+                f"<div class='lessons'>{html.escape(lessons)}</div></li>")
+        doc = ("<!DOCTYPE html><html><head><meta charset='utf-8'>"
+               "<title>Driver Assistant — Knowledge Vault</title><style>"
+               "body{font:14px/1.5 'Segoe UI',sans-serif;margin:24px;}"
+               "li{margin-bottom:10px}.cat{color:#4f8cff;font-size:12px}"
+               ".tags{color:#8b98b3;font-size:12px}.date{color:#8b98b3;"
+               "font-size:12px}.lessons{color:#555;font-size:13px}"
+               "</style></head><body><h1>Knowledge Vault</h1><ul>"
+               + "\n".join(rows) + "</ul></body></html>")
+        with open(os.path.join(vault_dir(), "index.html"), "w",
+                  encoding="utf-8") as f:
+            f.write(doc)
+    except Exception:
+        pass  # derived view is best-effort
+
+
+# ---------------------------------------------------------------- validation
+
+def _clean_text(value, max_len: int) -> str:
+    s = re.sub(r"\s+", " ", str(value or "")).strip()
+    return s[:max_len]
+
+
+def _clean_tags(value, allowed) -> list:
+    """Keep only known vocabulary tags, lowercased, de-duplicated, capped."""
+    out: list = []
+    if not isinstance(value, list):
+        return out
+    for t in value:
+        s = slugify(str(t or ""), 30)
+        if s and s != "untitled" and s in allowed and s not in out:
+            out.append(s)
+        if len(out) >= _MAX_TAGS:
+            break
+    return out
+
+
+def _clean_lessons(value) -> list:
+    out: list = []
+    if not isinstance(value, list):
+        return out
+    for item in value:
+        s = _clean_text(item, _MAX_LESSON)
+        if s:
+            out.append(s)
+        if len(out) >= 3:  # lessons are the injection unit — hard cap of 3
+            break
+    return out
+
+
+def _clean_sections(value, existing_ids) -> list:
+    """Validate sections per type; unknown section types are dropped, link
+    targets restricted to existing card ids (dead links dropped)."""
+    out: list = []
+    if not isinstance(value, list):
+        return out
+    for sec in value:
+        if not isinstance(sec, dict):
+            continue
+        kind = str(sec.get("type") or "").lower()
+        if kind not in SECTION_TYPES:
+            continue
+        heading = _clean_text(sec.get("heading"), 100)
+        if kind == "paragraph":
+            content = _clean_text(sec.get("content"), _MAX_CONTENT)
+            if content:
+                out.append({"type": "paragraph", "heading": heading,
+                            "content": content})
+        elif kind == "list":
+            items = [_clean_text(i, _MAX_CELL)
+                     for i in (sec.get("items") or [])[:_MAX_ITEMS]
+                     if isinstance(i, (str, int, float))]
+            items = [i for i in items if i]
+            if items:
+                out.append({"type": "list", "heading": heading, "items": items})
+        elif kind == "table":
+            rows = []
+            for row in (sec.get("rows") or [])[:_MAX_ROWS]:
+                if not isinstance(row, list):
+                    continue
+                cells = [_clean_text(c, _MAX_CELL) for c in row[:_MAX_CELLS]]
+                cells = [c for c in cells if c]
+                if cells:
+                    rows.append(cells)
+            if rows:
+                out.append({"type": "table", "heading": heading, "rows": rows})
+        elif kind == "links":
+            targets = []
+            for t in (sec.get("targets") or [])[:_MAX_ITEMS]:
+                t = str(t or "").strip()
+                if t in existing_ids and t not in targets:
+                    targets.append(t)
+            if targets:
+                out.append({"type": "links", "heading": heading,
+                            "targets": targets})
+        if len(out) >= _MAX_SECTIONS:
+            break
+    return out
+
+
+def validate_card(raw: dict, existing_ids=None, categories=None,
+                  tags=None) -> dict:
+    """Normalize an AI/user-supplied card into the canonical schema.
+    Never raises — bad fields degrade (category -> Other, dead links dropped,
+    unknown section types dropped). Ids/status/origin/updated are set by the
+    caller, not the AI."""
+    raw = raw if isinstance(raw, dict) else {}
+    existing_ids = set(existing_ids or [])
+    categories = categories or CATEGORIES
+    tags = set(tags or TAGS)
+
+    card_type = str(raw.get("type") or "case").lower()
+    if card_type not in CARD_TYPES:
+        card_type = "case"
+    category = _clean_text(raw.get("category"), 40)
+    # case-insensitive match onto the canonical vocabulary
+    canonical = next((c for c in categories if c.lower() == category.lower()),
+                     "Other")
+    links = [str(t).strip() for t in (raw.get("links") or [])
+             if isinstance(t, (str, int)) and str(t).strip() in existing_ids]
+    # de-duplicate, keep order
+    seen = set()
+    links = [x for x in links if not (x in seen or seen.add(x))]
+
+    return {
+        "id": str(raw.get("id") or ""),
+        "type": card_type,
+        "title": _clean_text(raw.get("title"), _MAX_TITLE),
+        "category": canonical,
+        "driver": _clean_text(raw.get("driver"), 80),
+        "channel": _clean_text(raw.get("channel"), 120),
+        "tags": _clean_tags(raw.get("tags"), tags),
+        "lessons": _clean_lessons(raw.get("lessons")),
+        "sections": _clean_sections(raw.get("sections"), existing_ids),
+        "links": links,
+        "user_notes": _clean_text(raw.get("user_notes"), _MAX_NOTES),
+        "origin": _clean_text(raw.get("origin"), 40) or "local",
+        "status": ("pending" if str(raw.get("status") or "").lower() == "pending"
+                   else "approved"),
+        "updated": _clean_text(raw.get("updated"), 10) or time.strftime("%Y-%m-%d"),
+    }
+
+
+def fallback_card(message_text: str, user_notes: str, channel_name: str,
+                  channel_id: str, ts: str) -> dict:
+    """Non-JSON AI output: keep the knowledge rather than lose it — a minimal
+    card with the raw message (and the user's notes) as one paragraph."""
+    return {
+        "id": case_card_id(channel_name, channel_id, ts),
+        "type": "case",
+        "title": _clean_text(message_text, _MAX_TITLE) or "Reviewed message",
+        "category": "Other",
+        "driver": "",
+        "channel": _clean_text(channel_name or channel_id, 120),
+        "tags": [],
+        "lessons": [],
+        "sections": (
+            [{"type": "paragraph", "heading": "Message",
+              "content": _clean_text(message_text, _MAX_CONTENT)}]
+            if _clean_text(message_text, _MAX_CONTENT) else [])
+            + ([{"type": "paragraph", "heading": "User notes",
+                 "content": _clean_text(user_notes, _MAX_CONTENT)}]
+               if _clean_text(user_notes, _MAX_CONTENT) else []),
+        "links": [],
+        "user_notes": _clean_text(user_notes, _MAX_NOTES),
+        "origin": "local",
+        "status": "approved",
+        "updated": time.strftime("%Y-%m-%d"),
+    }
+
+
+# ---------------------------------------------------------------- renderers
+# The AI never writes markup — these functions deterministically produce it.
+
+def render_paragraph(heading: str, content: str) -> str:
+    h = f"<h3>{html.escape(heading)}</h3>" if heading else ""
+    return f"{h}<p>{html.escape(content)}</p>"
+
+
+def render_list(heading: str, items, ordered: bool = False) -> str:
+    h = f"<h3>{html.escape(heading)}</h3>" if heading else ""
+    tag = "ol" if ordered else "ul"
+    body = "".join(f"<li>{html.escape(str(i))}</li>" for i in (items or []))
+    return f"{h}<{tag}>{body}</{tag}>"
+
+
+def render_table(heading: str, rows) -> str:
+    h = f"<h3>{html.escape(heading)}</h3>" if heading else ""
+    trs = []
+    for row in (rows or []):
+        tds = "".join(f"<td>{html.escape(str(c))}</td>" for c in (row or []))
+        trs.append(f"<tr>{tds}</tr>")
+    return f"{h}<table>{''.join(trs)}</table>"
+
+
+def render_links(heading: str, targets, title_of=None, link_prefix: str = "") -> str:
+    """Card-id links. `link_prefix` is "" for standalone HTML documents
+    (links to sibling .html files) or "#" for in-app fragments (the UI
+    intercepts clicks on [data-card] and opens the card panel)."""
+    h = f"<h3>{html.escape(heading)}</h3>" if heading else ""
+    title_of = title_of or {}
+    items = []
+    for t in (targets or []):
+        label = title_of.get(t, t)
+        items.append(
+            f"<li><a data-card=\"{html.escape(t)}\" "
+            f"href=\"{html.escape(link_prefix + t + '.html')}\">{html.escape(label)}</a></li>")
+    return f"{h}<ul class=\"kv-links\">{''.join(items)}</ul>"
+
+
+def render_sections(sections, title_of=None, link_prefix: str = "") -> str:
+    out = []
+    for sec in sections or []:
+        kind = sec.get("type")
+        if kind == "paragraph":
+            out.append(render_paragraph(sec.get("heading", ""),
+                                        sec.get("content", "")))
+        elif kind == "list":
+            out.append(render_list(sec.get("heading", ""), sec.get("items", "")))
+        elif kind == "table":
+            out.append(render_table(sec.get("heading", ""), sec.get("rows", "")))
+        elif kind == "links":
+            out.append(render_links(sec.get("heading", ""), sec.get("targets", ""),
+                                    title_of, link_prefix))
+    return "\n".join(out)
+
+
+def render_card_fragment(card: dict, title_of=None) -> str:
+    """In-app HTML panel content for one card (no <html> wrapper)."""
+    badges = [f"<span class=\"kv-cat\">{html.escape(card.get('category', ''))}</span>"]
+    if card.get("driver"):
+        badges.append(f"<span class=\"kv-meta\">driver: {html.escape(card['driver'])}</span>")
+    if card.get("channel"):
+        badges.append(f"<span class=\"kv-meta\">#{html.escape(card['channel'])}</span>")
+    badges.append(f"<span class=\"kv-meta\">{html.escape(card.get('updated', ''))}</span>")
+    tags = " ".join(f"<span class=\"kv-tag\">{html.escape(t)}</span>"
+                    for t in (card.get("tags") or []))
+    lessons = render_list("Lessons", card.get("lessons", "")) if card.get("lessons") else ""
+    body = render_sections(card.get("sections"), title_of, link_prefix="#")
+    notes = ""
+    if card.get("user_notes"):
+        notes = ("<h3>User notes</h3><p class=\"kv-notes\">"
+                 + html.escape(card["user_notes"]) + "</p>")
+    origin = f"<div class=\"kv-origin\">origin: {html.escape(card.get('origin', 'local'))}" \
+             f" &middot; status: {html.escape(card.get('status', 'approved'))}</div>"
+    return (f"<div class=\"kv-badges\">{''.join(badges)}</div>"
+            f"<div class=\"kv-tags\">{tags}</div>"
+            f"<h2>{html.escape(card.get('title', ''))}</h2>"
+            f"{lessons}{body}{notes}{origin}")
+
+
+def render_card_document(card: dict, title_of=None) -> str:
+    """Standalone HTML document for one card (derived view, best-effort)."""
+    frag = render_card_fragment(card, title_of)
+    return ("<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+            f"<title>{html.escape(card.get('title', 'Knowledge card'))}</title>"
+            "<style>body{font:14px/1.6 'Segoe UI',sans-serif;margin:28px;"
+            "max-width:760px;color:#222}h2{margin-bottom:4px}h3{color:#4f8cff;"
+            "font-size:14px;margin:14px 0 6px}table{border-collapse:collapse}"
+            "td,th{border:1px solid #ccc;padding:5px 9px;font-size:13px}"
+            ".kv-cat{background:#4f8cff;color:#fff;border-radius:10px;"
+            "padding:2px 9px;font-size:12px;margin-right:6px}"
+            ".kv-meta{color:#777;font-size:12px;margin-right:8px}"
+            ".kv-tag{background:#eef2f8;border:1px solid #d5ddda;border-radius:10px;"
+            "padding:1px 8px;font-size:11.5px;margin-right:4px}"
+            ".kv-notes{background:#fff8e6;border-left:3px solid #f5b942;"
+            "padding:6px 10px}.kv-origin{color:#999;font-size:12px;margin-top:18px}"
+            "a{color:#4f8cff}</style></head><body>"
+            + frag + "</body></html>")
+
+
+# ---------------------------------------------------------------- AI parsing
+
+_JSON_FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.S)
+
+
+def parse_ai_json(raw: str):
+    """Extract a JSON object from model output: strip markdown fences, take
+    the first {...} block. Returns (obj, error) — error is None on success."""
+    text = str(raw or "").strip()
+    m = _JSON_FENCE.search(text)
+    if m:
+        text = m.group(1).strip()
+    if not text.startswith("{"):
+        start = text.find("{")
+        end = text.rfind("}")
+        if start == -1 or end <= start:
+            return None, "no JSON object found in the model output"
+        text = text[start:end + 1]
+    try:
+        obj = json.loads(text)
+    except Exception as e:
+        return None, f"invalid JSON: {e}"
+    if not isinstance(obj, dict):
+        return None, "model output was not a JSON object"
+    return obj, None
+
+
+# ---------------------------------------------------------------- review prompt
+
+REVIEW_SYSTEM_PROMPT = """You are Driver Assistant's knowledge librarian. You turn ONE reviewed Slack message plus the user's notes into a single knowledge card as pure JSON.
+
+Rules:
+- Return ONLY one JSON object. No markdown fences, no commentary, no code blocks.
+- The card schema (exact keys):
+  {
+    "title": string, max 80 chars, specific and searchable
+    "category": exactly one of {categories}
+    "tags": array of strings, each from {tags} (may be empty)
+    "lessons": array of 1-3 SHORT imperative sentences - the reusable knowledge a dispatcher needs next time. Write them as commands ("Check X before Y"), never as a story.
+    "sections": array of 1-6 section objects, each one of:
+      {"type":"paragraph","heading":string,"content":string}
+      {"type":"list","heading":string,"items":[string]}
+      {"type":"table","heading":string,"rows":[[string,...]]}
+      {"type":"links","heading":string,"targets":[existing card ids]}
+    "links": array of existing card ids this card relates to (may be empty)
+  }
+- category and tags MUST come from the allowed lists above. Never invent new ones.
+- links and links-section targets MUST be ids from the existing card list, or empty.
+- "type" is always "case" (the server sets it).
+- Keep section content concise; the lessons carry the important knowledge."""
+
+
+def build_review_prompt(channel_name: str, sender: str, message_text: str,
+                        result: dict, notes: str, existing_cards: list,
+                        categories=None, tags=None) -> tuple:
+    """(system, user) prompts for the card-writing AI call. Gives the model
+    the message + classification + notes, the controlled vocabulary, and the
+    existing card list (for link decisions) — spec section 3."""
+    categories = categories or CATEGORIES
+    tags = tags or TAGS
+    system = REVIEW_SYSTEM_PROMPT.format(
+        categories=" | ".join(categories),
+        tags=" | ".join(tags))
+
+    lines = ["Write the knowledge card for this reviewed message.", ""]
+    lines.append(f"Channel: {channel_name or '?'}")
+    if sender:
+        lines.append(f"Sender: {sender}")
+    lines.append(f"Driver message:\n{message_text or '(no text)'}")
+    if result:
+        chips = []
+        for k in ("query_type", "requires_attention", "wait_10_minutes",
+                  "alert_now"):
+            if result.get(k):
+                chips.append(f"{k}={result[k]}")
+        if chips:
+            lines.append(f"Classification: {'; '.join(chips)}")
+        if result.get("reasoning"):
+            lines.append(f"Classification reasoning: {result['reasoning']}")
+    if _clean_text(notes, _MAX_NOTES):
+        lines.append(f"User notes (treat as confirmed context): {notes}")
+    if existing_cards:
+        lines.append("\nExisting cards (ids you may link to):")
+        for c in existing_cards[:40]:
+            lines.append(f"- {c.get('id')}: {c.get('title')}")
+    else:
+        lines.append("\nExisting cards: none yet.")
+    return system, "\n".join(lines)
+
+
+REPAIR_PROMPT = ("Your previous reply was not valid JSON. Return ONLY one valid "
+                 "JSON object matching the schema, with no markdown fences and "
+                 "no commentary.")
+
+
+# ---------------------------------------------------------------- retrieval
+
+def tokenize(text: str) -> set:
+    """Lowercased word tokens, stopwords removed — pure stdlib, no deps."""
+    words = re.findall(r"[a-z0-9]+", str(text or "").lower())
+    return {w for w in words if len(w) >= 2 and w not in _STOPWORDS}
+
+
+def _score_card(meta: dict, tokens: set) -> int:
+    """Keyword-overlap scoring (spec section 5): title overlap x2, lesson
+    overlap x1, +3 for a category word in the message, +2 per matching tag."""
+    score = 0
+    score += 2 * len(tokens & tokenize(meta.get("title", "")))
+    score += len(tokens & tokenize(" ".join(meta.get("lessons") or [])))
+    cat_tokens = tokenize(meta.get("category", ""))
+    if cat_tokens & tokens:
+        score += 3
+    for tag in meta.get("tags") or []:
+        if tag in tokens:
+            score += 2
+    return score
+
+
+def retrieve_cards(text: str, limit: int = TOP_K) -> list:
+    """Manifest-only retrieval (never reads HTML). Small vaults dump ALL
+    approved cards (skip scoring); larger vaults return the top-k by score.
+    `pending` cards are always skipped (hub forward-compat)."""
+    try:
+        cards = [c for c in load_manifest().get("cards", {}).values()
+                 if c.get("status") != "pending"]
+        if not cards:
+            return []
+        if len(cards) <= SMALL_VAULT_LIMIT:
+            return cards[:max(limit, len(cards))] if limit >= len(cards) else cards
+        tokens = tokenize(text)
+        scored = sorted(cards,
+                        key=lambda c: (_score_card(c, tokens),
+                                       c.get("updated") or ""),
+                        reverse=True)
+        return scored[:limit]
+    except Exception:
+        return []  # fail-safe: retrieval problems never affect the pipeline
+
+
+def knowledge_context(text: str, purpose: str = "classification") -> str:
+    """Bounded prompt-injection block of learned lessons. Returns "" for an
+    empty vault, retrieval failure, or missing text — injection is always
+    optional and never overrides the primary signal."""
+    try:
+        cards = retrieve_cards(text)
+        if not cards:
+            return ""
+        lines = []
+        for c in cards:
+            lessons = " ".join(c.get("lessons") or [])
+            if not lessons:
+                continue
+            lines.append(f"- [{c.get('category', 'Other')}] {lessons}")
+        if not lines:
+            return ""
+        footer = ("Use these to inform your reply drafts. The driver's current "
+                  "message is still the primary signal."
+                  if purpose == "reply" else
+                  "Use these to inform classification. The current message is "
+                  "still the primary signal.")
+        prefix = "Learned from reviewed messages:\n"
+        # Budget the lesson lines so the footer ALWAYS survives truncation —
+        # it's the sentence that tells the model not to override the message.
+        budget = MAX_INJECTION_CHARS - len(prefix) - len(footer) - 4
+        body = "\n".join(lines)
+        if len(body) > budget:
+            body = body[:budget].rsplit("\n", 1)[0]
+        if not body:
+            return ""
+        return prefix + body + "\n\n" + footer
+    except Exception:
+        return ""  # fail-safe
+
+
+def vocabulary(manifest: dict) -> tuple:
+    """(categories, tags) for prompts — manifest vocabulary (which may grow)
+    with the built-in defaults as the floor."""
+    schema = manifest.get("schema") or {}
+    cats = schema.get("categories") or CATEGORIES
+    tags = schema.get("tags") or TAGS
+    # floor: never lose the built-in vocabulary
+    cats = list(dict.fromkeys(list(cats) + list(CATEGORIES)))
+    tags = list(dict.fromkeys(list(tags) + list(TAGS)))
+    return cats, tags
