@@ -26,7 +26,7 @@ import time
 from typing import Optional
 
 from . import db
-from .config import DATA_DIR
+from .config import DATA_DIR, PORT
 
 CHECK_THROTTLE_SECONDS = 30 * 60   # background checks are throttled to this
 UPDATE_STATE_NAME = "update_result.json"
@@ -206,13 +206,19 @@ def _bat_path(root: str) -> Optional[str]:
 def write_update_script() -> dict:
     """Write the detached updater script + state file into the data dir and
     launch it. The script: waits for this process to exit, fast-forwards the
-    repo, refreshes requirements if changed, RESTARTS THE APP DIRECTLY
-    (desktop.py with this same interpreter — no .bat, no shell, no file-lock
-    waits), and writes the outcome to update_result.json (read on next start).
-    The caller closes the app right after this returns, so the script ALWAYS
-    restarts the app — even when the pull fails — and logs every step to %TEMP%
-    (same log file as the launcher helper, so one file explains every update
-    attempt). Never raises."""
+    repo, refreshes requirements if changed, RESTARTS THE APP via the launcher
+    .bat (the proven path — desktop.py only if the .bat is missing), verifies
+    the local port answers again, and writes the outcome to update_result.json
+    (read on next start). The caller closes the app right after this returns,
+    so the script ALWAYS restarts the app — even when the pull fails — and
+    logs every step to %TEMP% (same log file as the launcher helper, so one
+    file explains every update attempt). Never raises.
+
+    v1.0.16: the PowerShell hand-off launches WITHOUT DETACHED_PROCESS. That
+    flag made powershell.exe exit with code 0 without executing a single line
+    of the script (proven by a launch-flag probe matrix), so "Update now"
+    closed the app and never reopened it. CREATE_NO_WINDOW alone is enough
+    for a silent hand-off — never add DETACHED_PROCESS back."""
     root = repo_root()
     if not root or not _is_repo(root):
         return {"ok": False, "error": "This copy is not a git repository."}
@@ -240,6 +246,7 @@ def write_update_script() -> dict:
             f"$bat = '{bat or ''}'",
             f"$desktop = '{desktop}'",
             f"$log = '{log}'",
+            f"$port = {PORT}",
             "function Log($msg) {",
             "  \"{0} {1}\" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $msg | Add-Content -LiteralPath $log -Encoding UTF8",
             "}",
@@ -279,17 +286,41 @@ def write_update_script() -> dict:
             "} else {",
             "  Write-State 'failed' ('git pull --ff-only failed (exit ' + $exit + ' - reopening on the current version.')",
             "}",
-            "# RESTART THE APP DIRECTLY — desktop.py with this same interpreter.",
-            "# No .bat, no shell, no file-lock waits: the window opens immediately",
-            "# and every step is logged. The .bat is only a last-resort fallback.",
-            "if (Test-Path $desktop) {",
-            "  Log ('restarting app directly: ' + $py + ' ' + $desktop)",
-            "  Start-Process -FilePath $py -ArgumentList '\"' + $desktop + '\"' -WorkingDirectory $root",
-            "} elseif ($bat) {",
+            "# RESTART via the launcher .bat — the proven path (the same call the",
+            "# launcher helper makes): the .bat opens a fresh window, re-checks",
+            "# the version and starts the app. It also covers updates that touch",
+            "# the launcher itself. desktop.py is only a fallback for copies",
+            "# with no .bat.",
+            "if ($bat -and (Test-Path -LiteralPath $bat)) {",
             "  Log ('restarting via launcher: ' + $bat)",
-            "  Start-Process -FilePath $bat -WorkingDirectory $root",
+            "  $lp = Start-Process -FilePath $bat -WorkingDirectory $root -PassThru",
+            "  if ($lp) { Log ('launcher process started, PID ' + $lp.Id) }",
+            "} elseif (Test-Path -LiteralPath $desktop) {",
+            "  Log ('no launcher found - restarting app directly: ' + $py + ' ' + $desktop)",
+            "  $lp = Start-Process -FilePath $py -ArgumentList '\"' + $desktop + '\"' -WorkingDirectory $root -PassThru",
+            "  if ($lp) { Log ('app process started, PID ' + $lp.Id) }",
             "} else {",
             "  Log 'no restart path found - app stays closed'",
+            "}",
+            "# Verify the app really came back: poll the local port for up to 30 s",
+            "# with a RAW TCP CONNECT - no HTTP stack, no proxy settings, no IE",
+            "# engine. If the port accepts a connection the app is up. (A system",
+            "# proxy without a localhost bypass would make Invoke-WebRequest lie.",
+            "# Probe-proven on this machine: loopback TCP works regardless.)",
+            "$verified = $false",
+            "for ($i = 0; $i -lt 15; $i++) {",
+            "  Start-Sleep -Milliseconds 2000",
+            "  $tcp = New-Object System.Net.Sockets.TcpClient",
+            "  try {",
+            "    $tcp.Connect('127.0.0.1', $port)",
+            "    $verified = $true",
+            "    break",
+            "  } catch { } finally { $tcp.Close() }",
+            "}",
+            "if ($verified) {",
+            "  Log 'verified: app is answering again after the update'",
+            "} else {",
+            "  Log 'WARNING: app did not answer on the local port within 30 s - if no window opened, start the .bat manually'",
             "}",
             "exit 0",
         ]
@@ -297,7 +328,11 @@ def write_update_script() -> dict:
             fh.write("\n".join(lines) + "\n")
         flags = 0
         if os.name == "nt":
-            flags = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS
+            # v1.0.16: CREATE_NO_WINDOW only. DETACHED_PROCESS made this
+            # PowerShell exit (code 0) without running a single line of the
+            # script on some machines — the app closed and never reopened.
+            # Probe-proven; never add DETACHED_PROCESS back here.
+            flags = subprocess.CREATE_NO_WINDOW
         subprocess.Popen(
             ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
              "-File", script],
