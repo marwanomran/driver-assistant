@@ -242,6 +242,9 @@ def save_card(card: dict) -> dict:
     if not card_id:
         raise ValueError("card id is required")
     os.makedirs(cards_dir(), exist_ok=True)
+    # Full-precision timestamp for hub sync: `updated` is a day, but pull
+    # needs to know which version is newer when two machines touched a card.
+    card["updated_ts"] = time.time()
     _write_json(_card_path(card_id), card)
     try:
         with open(_html_path(card_id), "w", encoding="utf-8") as f:
@@ -271,6 +274,50 @@ def delete_card(card_id: str) -> bool:
         save_manifest(m)
         regenerate_index()
     return removed
+
+
+def trash_dir() -> str:
+    return os.path.join(vault_dir(), "trash")
+
+
+def backup_card(card: dict) -> bool:
+    """Keep a copy of a card in <vault>/trash before it is removed by a
+    sanitize merge — merged-away originals stay reversible. Best-effort."""
+    if not isinstance(card, dict) or not card.get("id"):
+        return False
+    try:
+        d = trash_dir()
+        os.makedirs(d, exist_ok=True)
+        safe = "".join(c for c in str(card["id"]) if c.isalnum() or c in "-_.")[:120]
+        _write_json(os.path.join(d, f"{safe}.json"), card)
+        return True
+    except Exception:
+        return False
+
+
+def list_trash() -> list:
+    """Ids + titles of trashed card backups, newest first (best-effort)."""
+    d = trash_dir()
+    out = []
+    if not os.path.isdir(d):
+        return out
+    for name in os.listdir(d):
+        if not name.endswith(".json"):
+            continue
+        card = _read_card_json(os.path.join(d, name))
+        if card:
+            out.append({"id": card.get("id", ""), "title": card.get("title", "")})
+    out.sort(key=lambda c: c.get("id") or "")
+    return out
+
+
+def _read_card_json(path: str):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            card = json.load(f)
+        return card if isinstance(card, dict) else None
+    except Exception:
+        return None
 
 
 # ---------------------------------------------------------------- change log
@@ -825,6 +872,73 @@ def build_update_prompt(card: dict, notes: str, existing_cards: list,
     if existing_cards:
         lines.append("\nExisting cards (ids you may link to):")
         for c in existing_cards[:40]:
+            lines.append(f"- {c.get('id')}: {c.get('title')}")
+    return system, "\n".join(lines)
+
+
+SANITIZE_SYSTEM_PROMPT = """You are Driver Assistant's knowledge librarian. You merge or clean up knowledge cards that teach substantially the same thing, and return ONE merged card as pure JSON.
+
+Rules:
+- Return ONLY one JSON object. No markdown fences, no commentary, no code blocks.
+- The card schema (exact keys):
+  {
+    "title": string, max 80 chars, specific and searchable (keep or refine the best existing title)
+    "category": exactly one of {categories}
+    "tags": array of strings, each from {tags} (may be empty)
+    "lessons": array of 1-3 SHORT imperative sentences - the reusable knowledge a dispatcher needs next time. Write them as commands ("Check X before Y"), never as a story.
+    "sections": array of 1-6 section objects, each one of:
+      {"type":"paragraph","heading":string,"content":string}
+      {"type":"list","heading":string,"items":[string]}
+      {"type":"table","heading":string,"rows":[[string,...]]}
+      {"type":"links","heading":string,"targets":[existing card ids]}
+    "links": array of existing card ids this card relates to (may be empty)
+  }
+- category and tags MUST come from the allowed lists above. Never invent new ones.
+- links and links-section targets MUST be ids from the existing card list, or empty.
+- "type" is always "case" (the server keeps it).
+- Keep section content concise; the lessons carry the important knowledge.
+- NEVER lose information: every distinct fact from the input cards must survive in the merged card. Drop only pure repetition.
+- If two cards contradict, prefer the more specific/recent one and say so in a paragraph section."""
+
+
+def build_sanitize_prompt(cards: list, existing_cards: list = None,
+                          categories=None, tags=None) -> tuple:
+    """(system, user) prompts for sanitize/merge: fold 2+ cards that teach the
+    same thing into one clean card. The server previews the proposal before
+    saving — nothing here is applied automatically."""
+    categories = categories or CATEGORIES
+    tags = tags or TAGS
+    system = (SANITIZE_SYSTEM_PROMPT
+              .replace("{categories}", " | ".join(categories))
+              .replace("{tags}", " | ".join(tags)))
+
+    lines = ["Merge these knowledge cards into ONE clean card.", ""]
+    for i, c in enumerate(cards or [], 1):
+        lines.append(f"--- Card {i}: {c.get('title') or '(untitled)'} "
+                     f"[{c.get('category') or 'Other'}] ---")
+        if c.get("lessons"):
+            lines.append("Lessons:")
+            for lesson in c.get("lessons") or []:
+                lines.append(f"- {lesson}")
+        if c.get("user_notes"):
+            lines.append(f"Notes: {_clean_text(c.get('user_notes'), 400)}")
+        for sec in (c.get("sections") or [])[:6]:
+            if sec.get("type") == "paragraph":
+                lines.append(f"- [{sec.get('heading')}] "
+                             f"{_clean_text(sec.get('content'), 300)}")
+            elif sec.get("type") == "list":
+                lines.append(f"- [{sec.get('heading')}] "
+                             + "; ".join(_clean_text(x, 100)
+                                         for x in (sec.get("items") or [])[:8]))
+            elif sec.get("type") == "table":
+                lines.append(f"- [{sec.get('heading')}] table "
+                             f"({len(sec.get('rows') or [])} rows)")
+            elif sec.get("type") == "links":
+                lines.append(f"- [{sec.get('heading')}] links")
+    pool = existing_cards or []
+    if pool:
+        lines.append("\nExisting cards (ids you may link to):")
+        for c in pool[:40]:
             lines.append(f"- {c.get('id')}: {c.get('title')}")
     return system, "\n".join(lines)
 
