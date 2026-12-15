@@ -25,8 +25,8 @@ from . import knowledge
 from .ai_client import AIError, chat, decisions, classification_from_answers
 from .channel_names import extract_driver_name, is_driver_channel_name
 from . import config
-from .config import (DEFAULT_LOADING, DEFAULT_PROVIDERS, DATA_DIR, HOST, PORT,
-                      STATIC_DIR)
+from .config import (DEFAULT_LOADING, DEFAULT_PROVIDERS, DEFAULT_SYNC_DOMAIN,
+                      DATA_DIR, HOST, PORT, STATIC_DIR)
 from .pipeline import pipeline, thinking_directive
 from .prompt import (DEFAULT_SYSTEM_PROMPT, DEFAULT_THREAD_PROMPT,
                      DEFAULT_RESPONSE_PROMPT, DEFAULT_DECISION_QUESTIONS,
@@ -314,6 +314,18 @@ def _validate_questions(q, field: str) -> dict:
     return q
 
 
+def _effective_sync_domain() -> str:
+    """The hub address to use for sync: whatever is stored in Settings, or
+    the built-in default when none is set. A bare host (no scheme) is
+    normalized to https:// so clients can paste just the domain."""
+    d = str(db.get_setting("sync_domain", "") or "").strip().rstrip("/")
+    if not d:
+        d = DEFAULT_SYNC_DOMAIN
+    if d and not re.match(r"^https?://", d, re.IGNORECASE):
+        d = "https://" + d
+    return d
+
+
 @app.get("/api/settings")
 async def get_settings():
     s = db.all_settings()
@@ -348,7 +360,7 @@ async def get_settings():
         "loading": _loading_with_defaults(s.get("loading", {})),
         "dry_run": s.get("dry_run", True),
         "user_name": s.get("user_name", ""),
-        "sync_domain": s.get("sync_domain", ""),
+        "sync_domain": _effective_sync_domain(),
         "sync_enabled": bool(s.get("sync_enabled", False)),
         "sync_token_set": bool(str(s.get("sync_token", "") or "").strip()),
         "alert_post_enabled": s.get("alert_post_enabled", True),
@@ -2085,7 +2097,7 @@ async def hub_status(request: Request):
             "setup_needed": hub.hub_mode() and not users,
             "session": _hub_session(request),
             "sync": {"enabled": bool(db.get_setting("sync_enabled", False)),
-                     "domain_set": bool(str(db.get_setting("sync_domain", "") or "").strip()),
+                     "domain_set": bool(_effective_sync_domain()),
                      "token_set": bool(str(db.get_setting("sync_token", "") or "").strip()),
                      "last_sync": state.get("last_sync", ""),
                      "last_push": state.get("last_push", ""),
@@ -2636,9 +2648,10 @@ def _err_text(resp) -> str:
 async def knowledge_sync():
     """Manual 'Sync now': push my approved cards to the hub, then pull the
     hub's approved set back. Runs ONLY on demand — never automatically.
-    Needs sync_enabled + hub address + sync token in Settings."""
+    Needs sync_enabled + sync token in Settings. The hub address defaults to
+    the built-in one and is editable in Settings."""
     enabled = bool(db.get_setting("sync_enabled", False))
-    domain = str(db.get_setting("sync_domain", "") or "").strip().rstrip("/")
+    domain = _effective_sync_domain()
     token = str(db.get_setting("sync_token", "") or "").strip()
     if not enabled:
         return JSONResponse({"ok": False,
@@ -2646,8 +2659,8 @@ async def knowledge_sync():
                             status_code=400)
     if not domain or not token:
         return JSONResponse({"ok": False,
-                             "error": "sync needs a hub address and a sync "
-                                      "token in Settings"},
+                             "error": "sync needs a sync token — paste the one "
+                                      "your hub issued in Settings"},
                             status_code=400)
 
     user_name = _current_user_name()

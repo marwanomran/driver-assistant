@@ -62,6 +62,11 @@ ASSETS_DIR = os.path.join(BUNDLE_DIR, "app", "assets")
 HOST = os.environ.get("DA_HOST", "127.0.0.1")
 PORT = int(os.environ.get("DA_PORT", "8321"))
 
+# Default knowledge hub address (public sync endpoint on the home server).
+# Used whenever no custom hub is configured; every client can override it in
+# Settings -> Knowledge Vault & sync (sync_domain).
+DEFAULT_SYNC_DOMAIN = "https://knowledge.homelab.sarl"
+
 # Default LLM routes (editable in UI). Local ones are live-verified on this
 # machine; cloud ones need an API key pasted in Settings before they work.
 DEFAULT_PROVIDERS = {
