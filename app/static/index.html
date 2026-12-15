@@ -204,6 +204,16 @@
                 border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px;
                 font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
   #review-notes { width: 100%; resize: vertical; }
+  /* manual + update modals (same layout as review) */
+  .review-box { width: min(560px, 94vw); background: var(--panel); border: 1px solid var(--border);
+                border-radius: 12px; display: flex; flex-direction: column; overflow: hidden; }
+  .review-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px;
+                 border-bottom: 1px solid var(--border); background: var(--panel2); }
+  .review-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+  #manual-modal, #update-modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
+                  align-items: center; justify-content: center; z-index: 60; }
+  #manual-modal.open, #update-modal.open { display: flex; }
+  #manual-text, #update-notes { width: 100%; resize: vertical; }
   /* knowledge vault tab */
   .k-card { border: 1px solid var(--border); border-radius: 10px; background: var(--panel2);
             padding: 9px 12px; margin: 8px 0; }
@@ -449,6 +459,7 @@
     <div class="tabpane" id="pane-knowledge">
       <div class="row">
         <span class="hint grow">Knowledge Vault &mdash; case cards your AI writes from messages you mark with <b>Review</b> in Live activity. A card's lessons are automatically folded into classification and reply suggestions.</span>
+        <button class="small" onclick="openManual()">Add manually</button>
         <button class="small" onclick="loadKnowledge()">Refresh</button>
         <button class="small ghost" onclick="toggleGraphView()" title="Show how cards relate to each other">Graph</button>
       </div>
@@ -500,6 +511,43 @@
       <div class="row">
         <button class="primary small" id="review-send" onclick="sendReview()">Send to AI</button>
         <span id="review-status" class="hint grow"></span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="manual-modal" onclick="if (event.target === this) closeManual()">
+  <div id="manual-box" class="review-box">
+    <div class="review-head">
+      <b>&#128221; Add knowledge manually</b>
+      <span class="hint grow">Describe a situation or rule &mdash; your AI writes the card.</span>
+      <button class="small ghost" onclick="closeManual()">X close</button>
+    </div>
+    <div class="review-body">
+      <label class="hint">What should the AI know? (situation, rule, lesson, context)</label>
+      <textarea id="manual-text" rows="5" placeholder="e.g. When a driver reports a reefer temp climbing, always have them hold at the dock for 10 minutes while dispatch checks the unit before moving the trailer."></textarea>
+      <div class="row">
+        <button class="primary small" id="manual-send" onclick="sendManual()">Send to AI</button>
+        <span id="manual-status" class="hint grow"></span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="update-modal" onclick="if (event.target === this) closeUpdate()">
+  <div id="update-box" class="review-box">
+    <div class="review-head">
+      <b>&#128260; Update knowledge card</b>
+      <span class="hint grow">Add new info &mdash; your AI updates the card.</span>
+      <button class="small ghost" onclick="closeUpdate()">X close</button>
+    </div>
+    <div class="review-body">
+      <div id="update-card-preview" class="hint" style="margin-bottom:8px"></div>
+      <label class="hint">What's new? (correction, update, additional context)</label>
+      <textarea id="update-notes" rows="4" placeholder="e.g. This was actually a bad compressor, not a bearing. The fix required replacing the entire unit."></textarea>
+      <div class="row">
+        <button class="primary small" id="update-send" onclick="sendUpdate()">Send to AI</button>
+        <span id="update-status" class="hint grow"></span>
       </div>
     </div>
   </div>
@@ -1503,6 +1551,77 @@ async function loadKnowledge() {
   }
 }
 
+// manual card creation
+function openManual() {
+  $('manual-text').value = '';
+  $('manual-status').textContent = '';
+  $('manual-send').disabled = false;
+  $('manual-modal').classList.add('open');
+}
+
+function closeManual() { $('manual-modal').classList.remove('open'); }
+
+async function sendManual() {
+  const text = ($('manual-text').value || '').trim();
+  if (!text) { $('manual-status').textContent = 'Please describe what the AI should know.'; return; }
+  $('manual-send').disabled = true;
+  $('manual-status').textContent = 'The AI is writing the card… (a few seconds)';
+  try {
+    const r = await fetch('/api/knowledge/manual', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({text})});
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'manual creation failed');
+    $('manual-status').textContent = j.warning
+      ? j.warning
+      : `Saved: ${j.card.title || j.card.id} — see the list below.`;
+    loadKnowledge();
+    setTimeout(closeManual, j.warning ? 5000 : 1400);
+  } catch (e) {
+    $('manual-status').textContent = 'Error: ' + e.message;
+    $('manual-send').disabled = false;
+  }
+}
+
+// update existing card
+let _updateCardId = '';
+
+function openUpdate(id) {
+  const card = _kCache.find(c => c.id === id);
+  if (!card) { alert('Card not found — refresh the list.'); return; }
+  _updateCardId = id;
+  $('update-card-preview').innerHTML = `<b>${escapeHtml(card.title || id)}</b> · ${escapeHtml(card.category || 'Other')} · ${(card.lessons || []).length} lesson${(card.lessons || []).length === 1 ? '' : 's'}`;
+  $('update-notes').value = '';
+  $('update-status').textContent = '';
+  $('update-send').disabled = false;
+  $('update-modal').classList.add('open');
+}
+
+function closeUpdate() { $('update-modal').classList.remove('open'); }
+
+async function sendUpdate() {
+  const notes = ($('update-notes').value || '').trim();
+  if (!notes) { $('update-status').textContent = 'Please describe what\'s new or what to update.'; return; }
+  $('update-send').disabled = true;
+  $('update-status').textContent = 'The AI is updating the card… (a few seconds)';
+  try {
+    const r = await fetch('/api/knowledge/cards/' + encodeURIComponent(_updateCardId) + '/update', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({notes})});
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'update failed');
+    $('update-status').textContent = j.warning
+      ? j.warning
+      : `Updated: ${j.card.title || j.card.id}`;
+    delete _kHtml[_updateCardId];  // clear cached HTML
+    loadKnowledge();
+    setTimeout(closeUpdate, j.warning ? 5000 : 1400);
+  } catch (e) {
+    $('update-status').textContent = 'Error: ' + e.message;
+    $('update-send').disabled = false;
+  }
+}
+
 function renderKnowledgeList() {
   const q = ($('k-search').value || '').toLowerCase().trim();
   const items = _kCache.filter(c => {
@@ -1532,6 +1651,7 @@ function renderKnowledgeList() {
         <span class="grow"></span>
         <span class="hint">${escapeHtml(c.updated || '')}</span>
         <button class="small ghost" onclick="toggleCard('${escapeHtml(c.id)}')">View</button>
+        <button class="small ghost" onclick="openUpdate('${escapeHtml(c.id)}')">Update</button>
         <button class="small ghost" onclick="deleteCard('${escapeHtml(c.id)}')">Delete</button>
       </div>
       <div class="k-lessons">${lessons}</div>
@@ -2179,7 +2299,7 @@ $('chat-input').addEventListener('keydown', (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') { closeHelp(); closeChat(); closeReview(); }
+  if (e.key === 'Escape') { closeHelp(); closeChat(); closeReview(); closeManual(); closeUpdate(); }
 });
 
 connectWS();

@@ -10,6 +10,7 @@ import os
 import re
 import threading
 import time
+import uuid
 from typing import Optional
 
 import httpx
@@ -1773,6 +1774,185 @@ async def knowledge_review(payload: dict):
     knowledge.save_card(card)
     await feed.publish("knowledge",
                        f"Knowledge saved: {card.get('title') or card_id}")
+    return {"ok": True, "card": card}
+
+
+@app.post("/api/knowledge/manual")
+async def knowledge_manual(payload: dict):
+    """Create a knowledge card from user-provided description (no message needed).
+
+    Payload: {text}
+
+    The active chat provider writes the card as pure JSON; the server validates
+    it and stores it. Decision models are refused with a clear error.
+    """
+    text = str(payload.get("text") or "").strip()
+    if not text:
+        return JSONResponse({"ok": False, "error": "description is required"},
+                            status_code=400)
+    cfg = pipeline.provider_cfg()
+    if cfg.get("kind") == "decision":
+        return JSONResponse(
+            {"ok": False,
+             "error": f"{cfg.get('label', 'active')} is a decision model — it "
+                      "cannot write knowledge cards. Pick a chat provider in "
+                      "Settings to use manual creation."},
+            status_code=400)
+
+    m = knowledge.load_manifest()
+    cats, tags = knowledge.vocabulary(m)
+    existing = list(m.get("cards", {}).values())
+    system, user = knowledge.build_manual_prompt(text[:4000], existing, cats, tags)
+
+    # Provider hand-over mirrors review: with fallback ON, a failing provider
+    # hands over to the next enabled chat provider.
+    attempts = [cfg]
+    if pipeline.provider_fallback_enabled():
+        attempts = [c for _n, c in pipeline.enabled_provider_chain()
+                    if c.get("kind") != "decision"] or [cfg]
+
+    raw = ""
+    out: dict = {}
+    for i, acfg in enumerate(attempts):
+        out.clear()
+        try:
+            raw = await chat(acfg, system, user, timeout=60, out=out)
+            break
+        except AIError as e:
+            if i + 1 < len(attempts):
+                await feed.publish(
+                    "error",
+                    f"{acfg.get('label') or '?'} failed ({e}) — trying the "
+                    f"next chat provider for manual knowledge creation")
+            else:
+                await feed.publish("error", f"Manual knowledge creation failed: {e}")
+                return JSONResponse({"ok": False, "error": str(e)},
+                                    status_code=400)
+
+    obj, err = knowledge.parse_ai_json(raw)
+    if obj is None:
+        # One repair retry, then keep the raw text instead of losing it.
+        try:
+            raw2 = await chat(attempts[0],
+                              system + "\n\n" + knowledge.REPAIR_PROMPT,
+                              user, timeout=60)
+            obj, err = knowledge.parse_ai_json(raw2)
+        except AIError:
+            obj, err = None, "repair attempt failed"
+    if obj is None:
+        card = knowledge.fallback_card(text, "", "manual", "manual", "")
+        knowledge.save_card(card)
+        preview = (card.get("title") or "")[:60]
+        await feed.publish("knowledge", f"Manual knowledge saved (raw text): {preview}")
+        return {"ok": True, "card": card, "raw_fallback": True,
+                "warning": "The model's reply wasn't valid JSON — the raw "
+                           "description was saved as the card instead."}
+
+    # Server-owned fields; deterministic id for manual cards.
+    card_id = f"manual--{uuid.uuid4().hex[:12]}"
+    obj["channel"] = "manual"
+    obj["user_notes"] = ""
+    obj["status"] = "approved"
+    card = knowledge.validate_card(obj, existing_ids={c.get("id", "")
+                                                      for c in existing})
+    card["id"] = card_id
+    card["type"] = "case"
+    knowledge.save_card(card)
+    await feed.publish("knowledge",
+                       f"Manual knowledge saved: {card.get('title') or card_id}")
+    return {"ok": True, "card": card}
+
+
+@app.post("/api/knowledge/cards/{card_id}/update")
+async def knowledge_card_update(card_id: str, payload: dict):
+    """Update an existing knowledge card with new information.
+
+    Payload: {notes}
+
+    The active chat provider updates the card as pure JSON; the server validates
+    it and stores it. Decision models are refused with a clear error.
+    """
+    notes = str(payload.get("notes") or "").strip()
+    if not notes:
+        return JSONResponse({"ok": False, "error": "notes are required"},
+                            status_code=400)
+    cfg = pipeline.provider_cfg()
+    if cfg.get("kind") == "decision":
+        return JSONResponse(
+            {"ok": False,
+             "error": f"{cfg.get('label', 'active')} is a decision model — it "
+                      "cannot update knowledge cards. Pick a chat provider in "
+                      "Settings to use Update."},
+            status_code=400)
+
+    card = knowledge.read_card(card_id)
+    if not card:
+        return JSONResponse({"ok": False, "error": "card not found"},
+                            status_code=404)
+
+    m = knowledge.load_manifest()
+    cats, tags = knowledge.vocabulary(m)
+    existing = [c for cid, c in m.get("cards", {}).items() if cid != card_id]
+    system, user = knowledge.build_update_prompt(card, notes, existing, cats, tags)
+
+    # Provider hand-over mirrors review/update.
+    attempts = [cfg]
+    if pipeline.provider_fallback_enabled():
+        attempts = [c for _n, c in pipeline.enabled_provider_chain()
+                    if c.get("kind") != "decision"] or [cfg]
+
+    raw = ""
+    out: dict = {}
+    for i, acfg in enumerate(attempts):
+        out.clear()
+        try:
+            raw = await chat(acfg, system, user, timeout=60, out=out)
+            break
+        except AIError as e:
+            if i + 1 < len(attempts):
+                await feed.publish(
+                    "error",
+                    f"{acfg.get('label') or '?'} failed ({e}) — trying the "
+                    f"next chat provider for knowledge update")
+            else:
+                await feed.publish("error", f"Knowledge update failed: {e}")
+                return JSONResponse({"ok": False, "error": str(e)},
+                                    status_code=400)
+
+    obj, err = knowledge.parse_ai_json(raw)
+    if obj is None:
+        # One repair retry, then fail cleanly (don't overwrite with garbage).
+        try:
+            raw2 = await chat(attempts[0],
+                              system + "\n\n" + knowledge.REPAIR_PROMPT,
+                              user, timeout=60)
+            obj, err = knowledge.parse_ai_json(raw2)
+        except AIError:
+            obj, err = None, "repair attempt failed"
+    if obj is None:
+        return JSONResponse({"ok": False,
+                             "error": "The model's reply wasn't valid JSON — "
+                                      "the card was not updated."},
+                            status_code=400)
+
+    # Preserve server-owned fields; update content fields only.
+    obj["id"] = card_id
+    obj["type"] = card.get("type", "case")
+    obj["channel"] = card.get("channel", "")
+    obj["status"] = "approved"
+    # Merge user_notes: keep original + append new notes.
+    old_notes = card.get("user_notes", "")
+    obj["user_notes"] = (old_notes + "\n\nUpdate: " + notes).strip() if old_notes else notes
+    card = knowledge.validate_card(obj, existing_ids={c.get("id", "")
+                                                      for c in existing})
+    card["id"] = card_id
+    card["type"] = obj.get("type", "case")
+    card["channel"] = obj.get("channel", "")
+    card["status"] = "approved"
+    card["user_notes"] = obj.get("user_notes", "")
+    knowledge.save_card(card)
+    await feed.publish("knowledge",
+                       f"Knowledge updated: {card.get('title') or card_id}")
     return {"ok": True, "card": card}
 
 

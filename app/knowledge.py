@@ -660,6 +660,105 @@ REPAIR_PROMPT = ("Your previous reply was not valid JSON. Return ONLY one valid 
                  "no commentary.")
 
 
+MANUAL_SYSTEM_PROMPT = """You are Driver Assistant's knowledge librarian. You turn a user's description into a single knowledge card as pure JSON.
+
+Rules:
+- Return ONLY one JSON object. No markdown fences, no commentary, no code blocks.
+- The card schema (exact keys):
+  {
+    "title": string, max 80 chars, specific and searchable
+    "category": exactly one of {categories}
+    "tags": array of strings, each from {tags} (may be empty)
+    "lessons": array of 1-3 SHORT imperative sentences - the reusable knowledge a dispatcher needs next time. Write them as commands ("Check X before Y"), never as a story.
+    "sections": array of 1-6 section objects, each one of:
+      {"type":"paragraph","heading":string,"content":string}
+      {"type":"list","heading":string,"items":[string]}
+      {"type":"table","heading":string,"rows":[[string,...]]}
+      {"type":"links","heading":string,"targets":[existing card ids]}
+    "links": array of existing card ids this card relates to (may be empty)
+  }
+- category and tags MUST come from the allowed lists above. Never invent new ones.
+- links and links-section targets MUST be ids from the existing card list, or empty.
+- "type" is always "case" (the server sets it).
+- Keep section content concise; the lessons carry the important knowledge."""
+
+
+def build_manual_prompt(description: str, existing_cards: list,
+                        categories=None, tags=None) -> tuple:
+    """(system, user) prompts for manual card creation. Gives the model the
+    description + controlled vocabulary + existing card list — spec section 3."""
+    categories = categories or CATEGORIES
+    tags = tags or TAGS
+    system = (MANUAL_SYSTEM_PROMPT
+              .replace("{categories}", " | ".join(categories))
+              .replace("{tags}", " | ".join(tags)))
+
+    lines = ["Write the knowledge card for this description.", ""]
+    lines.append(f"Description:\n{_clean_text(description, _MAX_NOTES)}")
+    if existing_cards:
+        lines.append("\nExisting cards (ids you may link to):")
+        for c in existing_cards[:40]:
+            lines.append(f"- {c.get('id')}: {c.get('title')}")
+    else:
+        lines.append("\nExisting cards: none yet.")
+    return system, "\n".join(lines)
+
+
+UPDATE_SYSTEM_PROMPT = """You are Driver Assistant's knowledge librarian. You update an existing knowledge card with new information as pure JSON.
+
+Rules:
+- Return ONLY one JSON object. No markdown fences, no commentary, no code blocks.
+- The card schema (exact keys):
+  {
+    "title": string, max 80 chars, specific and searchable (keep or refine the existing title)
+    "category": exactly one of {categories}
+    "tags": array of strings, each from {tags} (may be empty)
+    "lessons": array of 1-3 SHORT imperative sentences - the reusable knowledge a dispatcher needs next time. Write them as commands ("Check X before Y"), never as a story. Update if the new info changes what to do.
+    "sections": array of 1-6 section objects, each one of:
+      {"type":"paragraph","heading":string,"content":string}
+      {"type":"list","heading":string,"items":[string]}
+      {"type":"table","heading":string,"rows":[[string,...]]}
+      {"type":"links","heading":string,"targets":[existing card ids]}
+    "links": array of existing card ids this card relates to (may be empty)
+  }
+- category and tags MUST come from the allowed lists above. Never invent new ones.
+- links and links-section targets MUST be ids from the existing card list, or empty.
+- "type" is always "case" (the server keeps it).
+- Keep section content concise; the lessons carry the important knowledge.
+- Preserve the original knowledge unless the new info contradicts or extends it."""
+
+
+def build_update_prompt(card: dict, notes: str, existing_cards: list,
+                        categories=None, tags=None) -> tuple:
+    """(system, user) prompts for card update. Gives the model the existing
+    card + new notes + controlled vocabulary + existing card list."""
+    categories = categories or CATEGORIES
+    tags = tags or TAGS
+    system = (UPDATE_SYSTEM_PROMPT
+              .replace("{categories}", " | ".join(categories))
+              .replace("{tags}", " | ".join(tags)))
+
+    lines = ["Update the knowledge card with this new information.", ""]
+    lines.append(f"Existing card title: {card.get('title') or '?'}")
+    lines.append(f"Existing category: {card.get('category') or 'Other'}")
+    lines.append(f"Existing lessons:")
+    for lesson in card.get('lessons') or []:
+        lines.append(f"- {lesson}")
+    if card.get('sections'):
+        lines.append("\nExisting sections:")
+        for sec in card['sections'][:6]:
+            if sec.get('type') == 'paragraph':
+                lines.append(f"- [{sec.get('heading')}] {sec.get('content', '')[:200]}")
+            elif sec.get('type') == 'list':
+                lines.append(f"- [{sec.get('heading')}] {len(sec.get('items') or [])} items")
+    lines.append(f"\nWhat's new (treat as confirmed context): {_clean_text(notes, _MAX_NOTES)}")
+    if existing_cards:
+        lines.append("\nExisting cards (ids you may link to):")
+        for c in existing_cards[:40]:
+            lines.append(f"- {c.get('id')}: {c.get('title')}")
+    return system, "\n".join(lines)
+
+
 # ---------------------------------------------------------------- retrieval
 
 def tokenize(text: str) -> set:
