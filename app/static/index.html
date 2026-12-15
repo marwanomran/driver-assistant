@@ -765,11 +765,15 @@ async function scanChannels(apply = false) {
   if (apply) { loadChannels(); $('scan-results').innerHTML = ''; return; }
   $('scan-results').innerHTML = `
     <div class="hint">${j.channels.length} match(es):</div>` +
-    j.channels.map(c => `<div class="chan"><div>#${escapeHtml(c.name)} <span class="meta">${c.id}</span></div>
-      <button class="small primary" onclick="addScanned('${c.id}','${escapeHtml(c.name)}')">add</button></div>`).join('') +
+    j.channels.map(c => `<div class="chan"><div>#${escapeHtml(c.name)}
+      ${c.is_private ? '<span class="meta">private</span>' : ''}
+      ${c.driver ? `<span class="meta">→ driver: ${escapeHtml(c.driver)}</span>` : ''}
+      <span class="meta">${escapeHtml(c.id)}</span></div>
+      <button class="small primary" data-id="${escapeHtml(c.id)}" data-name="${escapeHtml(c.name)}" data-driver="${escapeHtml(c.driver || '')}" onclick="addScanned(this)">add</button></div>`).join('') +
     (j.channels.length ? `<button class="small primary" style="margin-top:8px" onclick="applyScan()">Add all</button>` : '');
 }
-async function addScanned(id, name, driver = '') {
+async function addScanned(btn) {
+  const {id, name, driver} = btn.dataset;
   await fetch('/api/channels', {method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({id, name, auto_scan: 1, driver})});
   loadChannels();

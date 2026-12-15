@@ -1085,10 +1085,12 @@ def _scan_error_msg(e: Exception) -> str:
                 "also fails, the token is revoked — reinstall is the fix.)")
     if "missing_scope" in msg:
         return ("This token can't list channels (missing channels:read / "
-                "groups:read scopes). Use 'Open Slack login' once — the "
-                "channel list is then read straight from your signed-in Slack "
-                "page (no scopes needed) and 'List all channels' uses it. You "
-                "can also still READ channels by ID — add them manually.")
+                "groups:read scopes — channels:read covers PUBLIC channels, "
+                "groups:read covers PRIVATE ones). Use 'Open Slack login' "
+                "once — the channel list is then read straight from your "
+                "signed-in Slack page (no scopes needed) and 'List all "
+                "channels' uses it. You can also still READ channels by ID — "
+                "add them manually.")
     return msg
 
 
@@ -1207,7 +1209,10 @@ async def scan_channels():
         found = await client.scan_5digit_channels()
         await feed.publish("scan", f"Scan found {len(found)} channel(s) starting with 5 digits")
         return {"ok": True,
-                "channels": [{"id": c["id"], "name": c["name"]} for c in found]}
+                "channels": [{"id": c["id"], "name": c["name"],
+                             "is_private": bool(c.get("is_private")),
+                             "driver": extract_driver_name(c["name"])}
+                            for c in found]}
     except Exception as e:
         msg = _scan_error_msg(e)
         await feed.publish("error", f"Scan failed: {msg}")
