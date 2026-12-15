@@ -13,8 +13,6 @@ model on the other end:
 - Destructive ops are reversible: delete trashes a backup first, update backs
   up the old version before overwriting, restore_card brings backups back.
 """
-import time
-
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -49,18 +47,6 @@ def _user() -> str:
         return str(db.get_setting("user_name", "") or "").strip()[:80]
     except Exception:
         return ""
-
-
-def _new_card_id(card_type: str, title: str, existing_ids) -> str:
-    """Server-assigned id — the AI never supplies one. Mirrors the pattern-card
-    convention: <type>-<slug>, de-duplicated against existing ids (-2, -3...)."""
-    base = f"{card_type}-{knowledge.slugify(title)}"
-    cand = base
-    n = 2
-    while cand in existing_ids:
-        cand = f"{base}-{n}"
-        n += 1
-    return cand
 
 
 # ---------------------------------------------------------------- read tools
@@ -130,25 +116,15 @@ async def search_cards(query: str, limit: int = 5) -> dict[str, object]:
                          "server-assigned — do not send them.",
              annotations={"openWorldHint": False})
 async def create_card(card: dict) -> dict[str, object]:
-    if not isinstance(card, dict):
-        raise ToolError("card must be a JSON object")
-    m = knowledge.load_manifest()
-    existing = set(m.get("cards", {}).keys())
-    clean = knowledge.validate_card(card, existing_ids=existing)
-    if not clean.get("title"):
-        raise ToolError("title is required")
-    clean["id"] = _new_card_id(clean.get("type") or "case",
-                               clean.get("title", ""), existing)
-    clean["updated"] = time.strftime("%Y-%m-%d")
     user = _user()
-    clean["created_by"] = user
-    clean["updated_by"] = user
-    clean["status"] = "approved"  # server owns status; never from the AI
-    saved = knowledge.save_card(clean)
-    knowledge.log_change("created", clean["id"], user,
-                         detail="created via MCP", title=clean.get("title", ""))
+    try:
+        saved = knowledge.create_card_from_ai(card, user)
+    except ValueError as e:
+        raise ToolError(str(e))
+    knowledge.log_change("created", saved["id"], user,
+                         detail="created via MCP", title=saved.get("title", ""))
     await feed.publish("knowledge",
-                       f"Knowledge created via MCP: {clean.get('title') or clean['id']}")
+                       f"Knowledge created via MCP: {saved.get('title') or saved['id']}")
     return {"ok": True, "card": saved}
 
 
@@ -161,32 +137,17 @@ async def create_card(card: dict) -> dict[str, object]:
              annotations={"idempotentHint": True})
 async def update_card(card_id: str, card: dict) -> dict[str, object]:
     cid = str(card_id or "").strip()
-    existing = knowledge.read_card(cid)
-    if existing is None:
+    if knowledge.read_card(cid) is None:
         raise ToolError(f"card not found: {card_id}")
-    if not isinstance(card, dict):
-        raise ToolError("card must be a JSON object")
-    knowledge.backup_card(existing)  # reversible: keep the old version
-    # Merge: provided fields win; reserved fields stay server-owned.
-    raw = dict(existing)
-    reserved = {"id", "status", "origin", "created_by", "updated_by",
-                "updated", "updated_ts"}
-    for k, v in card.items():
-        if k not in reserved:
-            raw[k] = v
-    m = knowledge.load_manifest()
-    clean = knowledge.validate_card(raw, existing_ids=set(m.get("cards", {}).keys()))
-    clean["id"] = cid
-    clean["updated"] = time.strftime("%Y-%m-%d")
     user = _user()
-    clean["created_by"] = existing.get("created_by") or user
-    clean["updated_by"] = user
-    clean["status"] = existing.get("status") or "approved"
-    saved = knowledge.save_card(clean)
+    try:
+        saved = knowledge.update_card_from_ai(cid, card, user)
+    except ValueError as e:
+        raise ToolError(str(e))
     knowledge.log_change("updated", cid, user,
-                         detail="updated via MCP", title=clean.get("title", ""))
+                         detail="updated via MCP", title=saved.get("title", ""))
     await feed.publish("knowledge",
-                       f"Knowledge updated via MCP: {clean.get('title') or cid}")
+                       f"Knowledge updated via MCP: {saved.get('title') or cid}")
     return {"ok": True, "card": saved,
             "note": "old version backed up in trash (restore_card)"}
 

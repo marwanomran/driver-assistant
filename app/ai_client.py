@@ -107,6 +107,49 @@ async def chat(provider_cfg: dict, system_prompt: str, user_text: str,
     return content
 
 
+async def chat_tools(provider_cfg: dict, messages: list, tools: list,
+                     temperature: float = 0.0, timeout: float = 120.0,
+                     tool_choice: str = "auto",
+                     out: Optional[dict] = None) -> dict:
+    """Chat completion with OpenAI tool-calling.
+
+    `messages` is the FULL conversation (system + user + prior assistant
+    tool-call turns + tool results). `tools` is the OpenAI function schema
+    list. Returns the assistant message as
+    {"content": str, "tool_calls": [{"id", "type", "function": {...}}]}.
+    Unlike chat(), empty content is fine — a tool-call turn has no text.
+    Providers that ignore `tools` simply return content with no tool_calls,
+    which callers treat as a plain final answer (graceful degradation).
+    """
+    base_url, model = _require(provider_cfg)
+    body = {
+        "model": model,
+        "temperature": temperature,
+        "messages": messages,
+        "tools": tools,
+        "tool_choice": tool_choice,
+    }
+    concurrency = _provider_concurrency(provider_cfg)
+    key = f"{base_url}|{model}|{concurrency}"
+    async with _semaphore(key, concurrency):
+        async with httpx.AsyncClient(timeout=timeout) as c:
+            r = await c.post(f"{base_url}/chat/completions", json=body,
+                             headers=_headers(provider_cfg))
+    if r.status_code != 200:
+        raise AIError(f"HTTP {r.status_code}: {r.text[:300]}")
+    data = r.json()
+    try:
+        msg = data["choices"][0]["message"]
+    except (KeyError, IndexError):
+        raise AIError(f"Unexpected response shape: {json.dumps(data)[:300]}")
+    if out is not None and isinstance(msg.get("reasoning_content"), str):
+        out["thinking"] = msg["reasoning_content"]
+    return {
+        "content": msg.get("content") or "",
+        "tool_calls": msg.get("tool_calls") or [],
+    }
+
+
 # ---------------- decision providers (Jev / OpenJev, System One) ----------------
 
 VALID_QUESTION_TYPES = ("noul", "choice", "score")

@@ -1741,7 +1741,7 @@ async function sendReview() {
   const channel_id = idx >= 0 ? _reviewKey.slice(0, idx) : (b.channel_id || '');
   const ts = idx >= 0 ? _reviewKey.slice(idx + 1) : '';
   $('review-send').disabled = true;
-  $('review-status').textContent = 'The AI is writing the card… (a few seconds)';
+  $('review-status').textContent = 'The AI is searching the vault and writing the card… (a few seconds)';
   try {
     const r = await fetch('/api/knowledge/review', {method: 'POST',
       headers: {'Content-Type': 'application/json'},
@@ -1752,7 +1752,7 @@ async function sendReview() {
     if (!j.ok) throw new Error(j.error || 'review failed');
     $('review-status').textContent = j.warning
       ? j.warning
-      : `Saved: ${j.card.title || j.card.id} — see the Knowledge tab.`;
+      : `${j.updated ? 'Updated' : 'Saved'}: ${j.card.title || j.card.id} — see the Knowledge tab.`;
     loadKnowledge();  // refresh the tab if it's open (feed event does too)
     setTimeout(closeReview, j.warning ? 5000 : 1400);
   } catch (e) {
@@ -1801,7 +1801,7 @@ async function loadChangelog() {
       // AI reply shape badge + "show response" button (audit trail).
       let aiBits = '';
       if (e.ai && e.ai.shape) {
-        const shapes = {single: '1 card', batch: 'multi-card', 'raw-fallback': 'raw text'};
+        const shapes = {single: '1 card', batch: 'multi-card', 'raw-fallback': 'raw text', agent: 'agent loop'};
         const label = shapes[e.ai.shape] || e.ai.shape;
         aiBits = ` <span class="hint" title="AI reply shape">[${label}${e.ai.repaired ? ', repaired' : ''}]</span>`;
         if (e.id) {

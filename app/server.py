@@ -23,6 +23,7 @@ from .activity import feed
 from . import ai_client
 from . import hub
 from . import knowledge
+from . import knowledge_agent
 from . import mcp_server
 from .ai_client import AIError, chat, decisions, classification_from_answers
 from .channel_names import extract_driver_name, is_driver_channel_name
@@ -1779,11 +1780,15 @@ async def knowledge_review(payload: dict):
 
     Payload: {channel_id, channel_name?, ts, text, sender?, result?, notes?}
 
-    The active chat provider writes the card as pure JSON; the server validates
-    it and stores it. Decision models are refused with a clear error. Malformed
-    JSON gets ONE repair retry; if that still fails, the raw text is kept as a
-    minimal card — knowledge is never lost, and vault problems never touch the
-    classification pipeline.
+    The active chat provider runs as a TOOL-USE agent over the vault
+    (knowledge_agent): it searches and reads existing cards first, then
+    creates a new card or updates an existing one (the old version is backed
+    up to trash, so it is reversible). Decision models are refused with a
+    clear error. Providers that ignore tools, or agents that write nothing,
+    fall back to the single-shot JSON prompt; if that reply is malformed it
+    gets ONE repair retry; if that still fails, the raw text is kept as a
+    minimal card — knowledge is never lost, and vault problems never touch
+    the classification pipeline.
     """
     text = str(payload.get("text") or "").strip()
     if not text:
@@ -1809,8 +1814,7 @@ async def knowledge_review(payload: dict):
     cats, tags = knowledge.vocabulary(m)
     card_id = knowledge.case_card_id(channel_name, channel_id, ts)
     existing = [c for cid, c in m.get("cards", {}).items() if cid != card_id]
-    system, user = knowledge.build_review_prompt(
-        channel_name, sender, text[:4000], result, notes, existing, cats, tags)
+    uname = _current_user_name()
 
     # Provider hand-over mirrors reply suggestions: with fallback ON, a failing
     # provider hands over to the next enabled chat provider (logged in the feed).
@@ -1819,35 +1823,71 @@ async def knowledge_review(payload: dict):
         attempts = [c for _n, c in pipeline.enabled_provider_chain()
                     if c.get("kind") != "decision"] or [cfg]
 
-    raw = ""
-    out: dict = {}
-    for i, acfg in enumerate(attempts):
-        out.clear()
+    # ---- agent path: the model searches/reads the vault via tools, then
+    # writes — create_card for new knowledge, update_card when the message
+    # refines an existing card (old version backed up to trash first).
+    agent = None
+    agent_err: Exception | None = None
+    for acfg in attempts:
         try:
-            raw = await chat(acfg, system, user, timeout=60, out=out)
+            agent = await knowledge_agent.run_review(
+                acfg, channel_name, sender, text[:4000], result, notes,
+                uname, cats, tags)
             break
         except AIError as e:
-            if i + 1 < len(attempts):
+            agent_err = e
+            if acfg is not attempts[-1]:
                 await feed.publish(
                     "error",
                     f"{acfg.get('label') or '?'} failed ({e}) — trying the "
                     f"next chat provider for knowledge review")
-            else:
-                await feed.publish("error", f"Knowledge review failed: {e}")
-                return JSONResponse({"ok": False, "error": str(e)},
-                                    status_code=400)
+    if agent is None:
+        await feed.publish("error", f"Knowledge review failed: {agent_err}")
+        return JSONResponse({"ok": False, "error": str(agent_err)},
+                            status_code=400)
 
-    obj, err = knowledge.parse_ai_json(raw)
+    writes = agent.get("writes") or []
+    if writes:
+        primary = writes[0]
+        saved = primary.get("card") or {}
+        verb = "updated" if primary.get("action") == "updated" else "saved"
+        await feed.publish("knowledge",
+                           f"Knowledge {verb}: "
+                           f"{saved.get('title') or saved.get('id', '?')}")
+        resp = {"ok": True, "card": saved,
+                "updated": primary.get("action") == "updated",
+                "summary": agent.get("final", "")}
+        if len(writes) > 1:
+            resp["cards"] = [w.get("card") for w in writes]
+            resp["warning"] = (f"The agent wrote {len(writes)} cards — "
+                               f"see the Knowledge tab.")
+        return resp
+
+    # The agent wrote nothing. If its final text is a card JSON (providers
+    # that ignore tools reply this way), use it; otherwise fall back to the
+    # proven single-shot prompt.
+    obj, err = knowledge.parse_ai_json(agent.get("final", ""))
     if obj is None:
-        # One repair retry, then keep the raw text instead of losing it.
+        system, user = knowledge.build_review_prompt(
+            channel_name, sender, text[:4000], result, notes, existing, cats, tags)
+        out: dict = {}
         try:
-            raw2 = await chat(attempts[0],
-                              system + "\n\n" + knowledge.REPAIR_PROMPT,
-                              user, timeout=60)
-            obj, err = knowledge.parse_ai_json(raw2)
-        except AIError:
-            obj, err = None, "repair attempt failed"
-    uname = _current_user_name()
+            raw = await chat(attempts[0], system, user, timeout=60, out=out)
+        except AIError as e:
+            await feed.publish("error", f"Knowledge review failed: {e}")
+            return JSONResponse({"ok": False, "error": str(e)},
+                                status_code=400)
+        obj, err = knowledge.parse_ai_json(raw)
+        if obj is None:
+            # One repair retry, then keep the raw text instead of losing it.
+            try:
+                raw2 = await chat(attempts[0],
+                                  system + "\n\n" + knowledge.REPAIR_PROMPT,
+                                  user, timeout=60)
+                obj, err = knowledge.parse_ai_json(raw2)
+            except AIError:
+                obj, err = None, "repair attempt failed"
+
     if obj is None:
         card = knowledge.fallback_card(text, notes, channel_name, channel_id, ts)
         card["created_by"] = uname

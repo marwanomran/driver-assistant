@@ -341,6 +341,75 @@ def restore_card(card_id: str):
     return saved
 
 
+# ---------------------------------------------------------------- AI card writes
+# Shared by the MCP server and the in-app knowledge agent, so BOTH entry
+# points enforce identical safety: JSON-only input, controlled vocabulary,
+# server-assigned ids/status/origin, reversible updates (old version -> trash).
+
+_RESERVED_CARD_FIELDS = {"id", "status", "origin", "created_by", "updated_by",
+                         "updated", "updated_ts"}
+
+
+def new_card_id(card_type: str, title: str, existing_ids) -> str:
+    """Server-assigned card id: <type>-<slug>, de-duplicated (-2, -3...)."""
+    base = f"{card_type}-{slugify(title)}"
+    cand = base
+    n = 2
+    while cand in existing_ids:
+        cand = f"{base}-{n}"
+        n += 1
+    return cand
+
+
+def create_card_from_ai(raw: dict, user_name: str = "") -> dict:
+    """Validate + stamp + save a card produced by an AI (JSON dict).
+
+    Ids, status and origin are SERVER-ASSIGNED — the AI never supplies them.
+    Raises ValueError with a clear reason when the card is unusable.
+    """
+    if not isinstance(raw, dict):
+        raise ValueError("card must be a JSON object")
+    existing = set(load_manifest().get("cards", {}).keys())
+    clean = validate_card(raw, existing_ids=existing)
+    if not clean.get("title"):
+        raise ValueError("title is required")
+    clean["id"] = new_card_id(clean.get("type") or "case",
+                              clean.get("title", ""), existing)
+    clean["updated"] = time.strftime("%Y-%m-%d")
+    clean["created_by"] = user_name
+    clean["updated_by"] = user_name
+    clean["status"] = "approved"  # server owns status; never from the AI
+    return save_card(clean)
+
+
+def update_card_from_ai(card_id: str, raw: dict, user_name: str = "") -> dict:
+    """Merge AI-provided fields onto an existing card and save.
+
+    Untouched fields keep their values; reserved fields stay server-owned.
+    The old version is backed up to trash FIRST, so the change is reversible.
+    Raises ValueError when the card or payload is unusable.
+    """
+    cid = str(card_id or "").strip()
+    existing = read_card(cid)
+    if existing is None:
+        raise ValueError(f"card not found: {card_id}")
+    if not isinstance(raw, dict):
+        raise ValueError("card must be a JSON object")
+    backup_card(existing)  # reversible: keep the old version
+    merged = dict(existing)
+    for k, v in raw.items():
+        if k not in _RESERVED_CARD_FIELDS:
+            merged[k] = v
+    existing_ids = set(load_manifest().get("cards", {}).keys())
+    clean = validate_card(merged, existing_ids=existing_ids)
+    clean["id"] = cid
+    clean["updated"] = time.strftime("%Y-%m-%d")
+    clean["created_by"] = existing.get("created_by") or user_name
+    clean["updated_by"] = user_name
+    clean["status"] = existing.get("status") or "approved"
+    return save_card(clean)
+
+
 def _read_card_json(path: str):
     try:
         with open(path, "r", encoding="utf-8") as f:
