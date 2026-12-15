@@ -100,6 +100,25 @@ def test_parse_ai_json():
     print("parse_ai_json OK")
 
 
+def test_manual_cards_normalization():
+    # single card object -> one raw card
+    raws = knowledge.manual_cards({"title": "t", "category": "Dispatch"})
+    assert raws == [{"title": "t", "category": "Dispatch"}]
+    # {"cards": [...]} wrapper -> list, non-dict items dropped
+    raws = knowledge.manual_cards({"cards": [{"title": "a"}, "junk",
+                                             {"title": "b"}]})
+    assert raws == [{"title": "a"}, {"title": "b"}]
+    # empty cards list -> empty (server falls back to repair/raw path)
+    assert knowledge.manual_cards({"cards": []}) == []
+    # garbage -> empty
+    assert knowledge.manual_cards(None) == []
+    assert knowledge.manual_cards([1, 2]) == []
+    # batch cap
+    many = {"cards": [{"title": f"c{i}"} for i in range(20)]}
+    assert len(knowledge.manual_cards(many)) == knowledge._MAX_MANUAL_CARDS
+    print("manual_cards normalization OK")
+
+
 def test_fallback_card_keeps_text():
     card = knowledge.fallback_card("driver says pay the lumper", "we agreed",
                                    "22933", "C1", "1701123456.000100")

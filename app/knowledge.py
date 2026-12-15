@@ -707,6 +707,24 @@ def parse_ai_json(raw: str):
     return obj, None
 
 
+_MAX_MANUAL_CARDS = 6
+
+
+def manual_cards(obj) -> list:
+    """Normalize manual-creation AI output into a list of raw card dicts.
+
+    Accepts a single card object or {"cards": [...]}; caps the batch so a
+    rambling description can't spawn dozens of cards. Garbage in -> []."""
+    if not isinstance(obj, dict):
+        return []
+    cards = obj.get("cards")
+    if isinstance(cards, list):
+        raws = [c for c in cards if isinstance(c, dict)]
+    else:
+        raws = [obj]
+    return raws[:_MAX_MANUAL_CARDS]
+
+
 # ---------------------------------------------------------------- review prompt
 
 REVIEW_SYSTEM_PROMPT = """You are Driver Assistant's knowledge librarian. You turn ONE reviewed Slack message plus the user's notes into a single knowledge card as pure JSON.
@@ -777,10 +795,12 @@ REPAIR_PROMPT = ("Your previous reply was not valid JSON. Return ONLY one valid 
                  "no commentary.")
 
 
-MANUAL_SYSTEM_PROMPT = """You are Driver Assistant's knowledge librarian. You turn a user's description into a single knowledge card as pure JSON.
+MANUAL_SYSTEM_PROMPT = """You are Driver Assistant's knowledge librarian. You turn a user's description into knowledge card(s) as pure JSON.
 
 Rules:
 - Return ONLY one JSON object. No markdown fences, no commentary, no code blocks.
+- If the description is ONE fact, rule or lesson, return a single card object (schema below).
+- If the description contains SEVERAL DISTINCT facts, rules or lessons, return {"cards": [card, card, ...]} — one card per distinct fact. Never cram unrelated facts into one card, and never split one coherent rule into several cards.
 - The card schema (exact keys):
   {
     "title": string, max 80 chars, specific and searchable
@@ -810,7 +830,9 @@ def build_manual_prompt(description: str, existing_cards: list,
               .replace("{categories}", " | ".join(categories))
               .replace("{tags}", " | ".join(tags)))
 
-    lines = ["Write the knowledge card for this description.", ""]
+    lines = ["Write the knowledge card(s) for this description.",
+             "One fact -> a single card object. Several distinct facts -> "
+             '{"cards": [...]}.', ""]
     lines.append(f"Description:\n{_clean_text(description, _MAX_NOTES)}")
     if existing_cards:
         lines.append("\nExisting cards (ids you may link to):")

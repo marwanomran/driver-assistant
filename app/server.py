@@ -1850,12 +1850,13 @@ async def knowledge_review(payload: dict):
 
 @app.post("/api/knowledge/manual")
 async def knowledge_manual(payload: dict):
-    """Create a knowledge card from user-provided description (no message needed).
+    """Create one or more knowledge cards from a user-provided description.
 
     Payload: {text}
 
-    The active chat provider writes the card as pure JSON; the server validates
-    it and stores it. Decision models are refused with a clear error.
+    The active chat provider writes the card(s) as pure JSON (a single card,
+    or {"cards": [...]} for several distinct facts); the server validates and
+    stores each. Decision models are refused with a clear error.
     """
     text = str(payload.get("text") or "").strip()
     if not text:
@@ -1901,17 +1902,20 @@ async def knowledge_manual(payload: dict):
                                     status_code=400)
 
     obj, err = knowledge.parse_ai_json(raw)
-    if obj is None:
+    raws = knowledge.manual_cards(obj) if obj is not None else []
+    if not raws:
         # One repair retry, then keep the raw text instead of losing it.
         try:
             raw2 = await chat(attempts[0],
                               system + "\n\n" + knowledge.REPAIR_PROMPT,
                               user, timeout=60)
             obj, err = knowledge.parse_ai_json(raw2)
+            raws = knowledge.manual_cards(obj) if obj is not None else []
         except AIError:
             obj, err = None, "repair attempt failed"
+            raws = []
     uname = _current_user_name()
-    if obj is None:
+    if not raws:
         card = knowledge.fallback_card(text, "", "manual", "manual", "")
         card["created_by"] = uname
         card["updated_by"] = uname
@@ -1925,23 +1929,36 @@ async def knowledge_manual(payload: dict):
                 "warning": "The model's reply wasn't valid JSON — the raw "
                            "description was saved as the card instead."}
 
-    # Server-owned fields; deterministic id for manual cards.
-    card_id = f"manual--{uuid.uuid4().hex[:12]}"
-    obj["channel"] = "manual"
-    obj["user_notes"] = ""
-    obj["status"] = "approved"
-    obj["created_by"] = uname
-    obj["updated_by"] = uname
-    card = knowledge.validate_card(obj, existing_ids={c.get("id", "")
-                                                      for c in existing})
-    card["id"] = card_id
-    card["type"] = "case"
-    knowledge.save_card(card)
-    knowledge.log_change("created", card_id, uname,
-                         detail="written manually", title=card.get("title", ""))
-    await feed.publish("knowledge",
-                       f"Manual knowledge saved: {card.get('title') or card_id}")
-    return {"ok": True, "card": card}
+    # Server-owned fields; deterministic ids. Cards saved earlier in the same
+    # batch join the link vocabulary so later cards may relate to them.
+    existing_ids = {c.get("id", "") for c in existing}
+    saved = []
+    for ro in raws:
+        card_id = f"manual--{uuid.uuid4().hex[:12]}"
+        ro["channel"] = "manual"
+        ro["user_notes"] = ""
+        ro["status"] = "approved"
+        ro["created_by"] = uname
+        ro["updated_by"] = uname
+        card = knowledge.validate_card(ro, existing_ids=existing_ids)
+        card["id"] = card_id
+        card["type"] = "case"
+        knowledge.save_card(card)
+        knowledge.log_change("created", card_id, uname,
+                             detail="written manually",
+                             title=card.get("title", ""))
+        existing_ids.add(card_id)
+        saved.append(card)
+
+    if len(saved) == 1:
+        await feed.publish("knowledge",
+                           f"Manual knowledge saved: "
+                           f"{saved[0].get('title') or saved[0]['id']}")
+    else:
+        await feed.publish("knowledge",
+                           f"Manual knowledge saved: {len(saved)} cards")
+    return {"ok": True, "cards": saved, "card": saved[0],
+            "count": len(saved)}
 
 
 @app.post("/api/knowledge/cards/{card_id}/update")
