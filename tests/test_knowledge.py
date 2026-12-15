@@ -216,6 +216,23 @@ def test_build_review_prompt_has_vocabulary():
     print("review prompt OK")
 
 
+def test_build_update_prompt_allows_split():
+    """The update prompt must teach the model it MAY return {"cards": [...]}
+    when the notes ask to split — the server turns that into new cards and
+    trashes the original."""
+    card = {"title": "Reefer hold at dock", "category": "Dispatch",
+            "lessons": ["Hold at the dock 10 minutes"]}
+    system, user = knowledge.build_update_prompt(
+        card, "Split this into the hold rule and the setpoint log.",
+        [{"id": "case-x--1", "title": "Reefer case"}], None, None)
+    assert "SPLIT" in system
+    assert '"cards"' in system          # split shape is documented
+    assert "{categories}" not in system and "{tags}" not in system
+    assert '"title"' in system          # schema example intact
+    assert "Split this into the hold rule" in user
+    print("update prompt split rule OK")
+
+
 def test_retrieval_small_vault_dumps_all():
     _fresh_vault()
     for i in range(3):

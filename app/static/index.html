@@ -661,7 +661,7 @@
           <button class="small ghost" onclick="manualBack()">&larr; back to cards</button>
           <span class="hint grow" id="manual-update-target"></span>
         </div>
-        <label class="hint">What&rsquo;s new, or what should change on this card?</label>
+        <label class="hint">What&rsquo;s new, or what should change? (ask to &ldquo;split&rdquo; to turn this card into several cards &mdash; the original goes to trash, recoverable)</label>
         <textarea id="manual-notes" rows="5" placeholder="e.g. The hold time is now 15 minutes, and dispatch must also log the setpoint before release."></textarea>
         <div class="row">
           <button class="primary small" id="manual-update-send" onclick="sendManualUpdate()">Send update to AI</button>
@@ -676,13 +676,13 @@
   <div id="update-box" class="review-box">
     <div class="review-head">
       <b>&#128260; Update knowledge card</b>
-      <span class="hint grow">Add new info &mdash; your AI updates the card.</span>
+      <span class="hint grow">Add new info, or ask to split &mdash; your AI updates the card or splits it into several.</span>
       <button class="small ghost" onclick="closeUpdate()">X close</button>
     </div>
     <div class="review-body">
       <div id="update-card-preview" class="hint" style="margin-bottom:8px"></div>
       <label class="hint">What's new? (correction, update, additional context)</label>
-      <textarea id="update-notes" rows="4" placeholder="e.g. This was actually a bad compressor, not a bearing. The fix required replacing the entire unit."></textarea>
+      <textarea id="update-notes" rows="4" placeholder="e.g. This was actually a bad compressor, not a bearing. The fix required replacing the entire unit. Or: &ldquo;Split this into separate cards for the diagnosis and the fix.&rdquo;"></textarea>
       <div class="row">
         <button class="primary small" id="update-send" onclick="sendUpdate()">Send to AI</button>
         <span id="update-status" class="hint grow"></span>
@@ -1891,7 +1891,9 @@ async function sendManualUpdate() {
     if (!j.ok) throw new Error(j.error || 'update failed');
     $('manual-update-status').textContent = j.warning
       ? j.warning
-      : `Updated: ${j.card.title || j.card.id}`;
+      : (j.split
+          ? `Split into ${j.count} cards — the original is in trash (recoverable).`
+          : `Updated: ${j.card.title || j.card.id}`);
     delete _kHtml[_manualUpdateId];  // clear cached HTML
     loadKnowledge();
     setTimeout(closeManual, j.warning ? 5000 : 1400);
@@ -1955,7 +1957,9 @@ async function sendUpdate() {
     if (!j.ok) throw new Error(j.error || 'update failed');
     $('update-status').textContent = j.warning
       ? j.warning
-      : `Updated: ${j.card.title || j.card.id}`;
+      : (j.split
+          ? `Split into ${j.count} cards — the original is in trash (recoverable).`
+          : `Updated: ${j.card.title || j.card.id}`);
     delete _kHtml[_updateCardId];  // clear cached HTML
     loadKnowledge();
     setTimeout(closeUpdate, j.warning ? 5000 : 1400);

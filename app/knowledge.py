@@ -877,6 +877,7 @@ UPDATE_SYSTEM_PROMPT = """You are Driver Assistant's knowledge librarian. You up
 
 Rules:
 - Return ONLY one JSON object. No markdown fences, no commentary, no code blocks.
+- By default return ONE updated card object (schema below). If the notes ask to SPLIT the card, or the new information contains SEVERAL DISTINCT facts or lessons that each deserve their own card, return {"cards": [card, card, ...]} instead — one card per distinct fact, each following the schema. The server replaces the original card with these (the original is kept in trash, recoverable). Never split one coherent rule into several cards.
 - The card schema (exact keys):
   {
     "title": string, max 80 chars, specific and searchable (keep or refine the existing title)

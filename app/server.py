@@ -1983,6 +1983,10 @@ async def knowledge_card_update(card_id: str, payload: dict):
 
     The active chat provider updates the card as pure JSON; the server validates
     it and stores it. Decision models are refused with a clear error.
+
+    Split: when the notes ask to split the card (or the new info holds several
+    distinct facts), the model may return {"cards": [...]}. Those are saved as
+    new cards and the original moves to trash — backup kept, recoverable.
     """
     notes = str(payload.get("notes") or "").strip()
     if not notes:
@@ -2032,6 +2036,11 @@ async def knowledge_card_update(card_id: str, payload: dict):
                                     status_code=400)
 
     obj, err = knowledge.parse_ai_json(raw)
+    # A "cards" batch with nothing usable in it is a failed reply — same as
+    # invalid JSON: give the model one repair chance instead of saving junk.
+    if (isinstance(obj, dict) and isinstance(obj.get("cards"), list)
+            and not knowledge.manual_cards(obj)):
+        obj = None
     if obj is None:
         # One repair retry, then fail cleanly (don't overwrite with garbage).
         try:
@@ -2047,8 +2056,59 @@ async def knowledge_card_update(card_id: str, payload: dict):
                                       "the card was not updated."},
                             status_code=400)
 
-    # Preserve server-owned fields; update content fields only.
     uname = _current_user_name()
+
+    # Split: the model returns {"cards": [...]} when the notes ask to split the
+    # card (or the new info holds several distinct facts). Those become new
+    # cards and the original moves to trash — backup kept, recoverable.
+    raws = knowledge.manual_cards(obj)
+    if len(raws) == 1 and isinstance(obj.get("cards"), list):
+        obj = raws[0]  # model wrapped a single card — normal update below
+    if len(raws) >= 2:
+        link_ids = {c.get("id", "") for c in existing}
+        saved = []
+        for ro in raws:
+            ro["type"] = card.get("type", "case")
+            ro["channel"] = card.get("channel", "")
+            ro["user_notes"] = ""
+            ro["status"] = "approved"
+            ro["created_by"] = uname
+            ro["updated_by"] = uname
+            new_card = knowledge.validate_card(ro, existing_ids=link_ids)
+            if not new_card.get("title"):
+                continue  # junk in the batch — never spawn an empty card
+            new_id = f"manual--{uuid.uuid4().hex[:12]}"
+            new_card["id"] = new_id
+            knowledge.save_card(new_card)
+            knowledge.log_change("created", new_id, uname,
+                                 detail=f"split from {card_id}",
+                                 title=new_card.get("title", ""))
+            link_ids.add(new_id)  # later cards may link to earlier ones
+            saved.append(new_card)
+        if saved:
+            knowledge.backup_card(card)  # reversible: keep the original
+            knowledge.delete_card(card_id)
+            knowledge.log_change("deleted", card_id, uname,
+                                 detail=f"split into {len(saved)} cards "
+                                        f"(backup in trash)",
+                                 title=card.get("title", ""))
+            await feed.publish(
+                "knowledge",
+                f"Knowledge split: {card.get('title') or card_id} -> "
+                f"{len(saved)} cards")
+            return {"ok": True, "cards": saved, "card": saved[0],
+                    "count": len(saved), "split": True,
+                    "removed": card_id}
+        # Nothing usable came back from a split batch — don't overwrite the
+        # card with junk; report cleanly instead.
+        if isinstance(obj.get("cards"), list):
+            return JSONResponse(
+                {"ok": False,
+                 "error": "The model's split reply contained no usable "
+                          "cards — the card was not modified."},
+                status_code=400)
+
+    # Preserve server-owned fields; update content fields only.
     obj["id"] = card_id
     obj["type"] = card.get("type", "case")
     obj["channel"] = card.get("channel", "")
