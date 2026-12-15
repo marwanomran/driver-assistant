@@ -2049,24 +2049,29 @@ async function loadHubStatus() {
     } else {
       $('hub-main').style.display = 'none';
       $('hub-logout').style.display = 'none';
-      $('hub-auth').style.display = 'block';
-      const btn = $('hub-auth-btn');
-      if (j.setup_needed) {
-        btn.dataset.mode = 'setup';
-        btn.textContent = 'Create admin account';
-        $('hub-auth-hint').innerHTML =
-          'First run on a hub machine: create the <b>admin</b> account ' +
-          '(username + password of at least 6 characters). You can add more ' +
-          'accounts and machines later from the Admin section.';
+      if (!_hubMode) {
+        // Client machine: accounts cannot exist here (setup is refused
+        // outside hub mode), so a login form would be dead UI. Sync setup
+        // lives in Settings -> Knowledge Vault & sync.
+        $('hub-auth').style.display = 'none';
       } else {
-        btn.dataset.mode = 'login';
-        btn.textContent = 'Log in';
-        $('hub-auth-hint').innerHTML = _hubMode
-          ? 'Log in to review submissions and manage the hub.'
-          : 'This machine is not in hub mode. Log in here only if you keep a ' +
-            'local hub account for Sanitize on this machine.';
+        $('hub-auth').style.display = 'block';
+        const btn = $('hub-auth-btn');
+        if (j.setup_needed) {
+          btn.dataset.mode = 'setup';
+          btn.textContent = 'Create admin account';
+          $('hub-auth-hint').innerHTML =
+            'First run on a hub machine: create the <b>admin</b> account ' +
+            '(username + password of at least 6 characters). You can add more ' +
+            'accounts and machines later from the Admin section.';
+        } else {
+          btn.dataset.mode = 'login';
+          btn.textContent = 'Log in';
+          $('hub-auth-hint').innerHTML =
+            'Log in to review submissions and manage the hub.';
+        }
+        $('hub-auth-status').textContent = '';
       }
-      $('hub-auth-status').textContent = '';
     }
   } catch (e) {
     line.textContent = 'Hub status unavailable: ' + e.message;
