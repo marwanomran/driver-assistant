@@ -184,6 +184,7 @@
 <header>
   <span id="status-dot" title="disconnected"></span>
   <h1>🚚 Driver Assistant</h1>
+  <span id="header-version" class="badge off" title="App version — Settings → Updates">…</span>
   <span id="mode-badge" class="badge dry">DRY RUN</span>
   <span class="grow"></span>
   <button class="small ghost" onclick="openChat()">&#128172; Chat test</button>
@@ -248,8 +249,8 @@
     </div>
 
     <div class="tabpane" id="pane-settings">
-      <h2 style="font-size:13px">Slack token (read-only)<button class="hlp" onclick="openHelp('slack_token')" title="How to create a Slack user token">?</button></h2>
-      <div class="hint">Paste to test; masked display below. Never hardcoded, never posted with — read-only until go-live.</div>
+      <h2 style="font-size:13px">Slack token<button class="hlp" onclick="openHelp('slack_token')" title="How to create a Slack user token — plain-English guide">?</button></h2>
+      <div class="hint">This is the key that lets the app read your driver channels as you. <b>Never set?</b> Click the <b>?</b> next to the heading above — there's a step-by-step, plain-English guide there. Paste the token (starts with <code>xoxp-</code>), press <b>Save</b>, then <b>Test</b>.</div>
       <div class="row">
         <input id="slack-token" class="grow" type="password" placeholder="xoxb-… or xoxp-… (paste to set)">
         <button class="small" onclick="saveSlackToken()">Save</button>
@@ -1088,6 +1089,8 @@ async function refreshUpdateStatus(force = false) {
     $('update-version').textContent = ver.repo
       ? `${ver.version}${ver.sha ? ' · ' + ver.sha : ''}`
       : 'dev (not a git copy)';
+    // header chip next to the title (top-left) — same data, just the version
+    $('header-version').textContent = ver.repo ? (ver.version || 'dev') : 'dev';
     const st = j.status || {};
     const btn = $('update-apply-btn');
     const out = $('update-result');
@@ -1449,7 +1452,7 @@ async function pollNow() {
 // ---------- help & tutorials ----------
 const HELP_TOPICS = [
   ['intro', 'Setup guide'],
-  ['slack_token', 'Slack user token'],
+  ['slack_token', 'Slack user token (step-by-step)'],
   ['channels', 'Channel IDs & scanning'],
   ['slack_session', 'Browser-session workaround'],
   ['lmstudio', 'LM Studio setup'],
@@ -1478,21 +1481,50 @@ intro: { title: 'Setup guide', html: `
 <div class="step"><b class="n">6</b> Watch the Live activity feed, then decide on go-live (topic: Dry-run &amp; go-live).</div>
 <div class="warn">Go-live is a deliberate morning decision. Until then everything stays in dry-run: alerts are logged, never posted.</div>` },
 
-slack_token: { title: 'Slack user token (staying hidden)', html: `
-<p>The app reads Slack with a <b>user token</b> (starts <code>xoxp-</code>) instead of a bot token. That keeps it invisible: no bot is ever added to any channel.</p>
-<h2>Create the token</h2>
-<div class="step"><b class="n">1</b> Open <code>api.slack.com/apps</code> &rarr; <b>Create New App</b> &rarr; <b>From scratch</b> &rarr; choose your workspace.</div>
-<div class="step"><b class="n">2</b> Left menu &rarr; <b>OAuth &amp; Permissions</b> &rarr; under <b>Scopes &rarr; User Token Scopes</b> add:
-  <code>channels:read</code>, <code>channels:history</code>, <code>groups:read</code>, <code>groups:history</code>, <code>users:read</code>.
-  The <code>groups:*</code> scopes cover private channels.</div>
-<div class="step"><b class="n">3</b> <b>Install App</b> &rarr; <b>Install to Workspace</b> &rarr; authorize &rarr; copy the <b>User Token</b> shown (starts with <code>xoxp-</code>).</div>
-<div class="step"><b class="n">4</b> Paste it in Settings &rarr; Slack token &rarr; <b>Save</b> &rarr; <b>Test</b>. The test shows your username, workspace, and the granted scopes.</div>
-<h2>Notes</h2>
+slack_token: { title: 'Slack user token — plain-English setup guide', html: `
+<p>A <b>Slack user token</b> is like a <b>key to your own Slack account</b>. The app uses this key to read your driver channels on your behalf. It is called a "user token" because it lets the app see exactly what <b>you</b> can see — nothing more.</p>
+
+<div class="warn">Treat the token like a password. Anyone who has it can read your Slack as you. Don't share it, don't paste it anywhere except this app's settings box.</div>
+
+<h2>What you need first</h2>
 <ul>
-  <li>The token is stored masked and is never hardcoded.</li>
-  <li>A user token cannot list all channels (<code>missing_scope</code>) &mdash; add channels by ID, or use <b>Scan 5-digit channels</b>.</li>
-  <li>Read-only until go-live: while Dry-run is ON the app never posts anything.</li>
-  <li><b>Posting:</b> posts (alerts and manual replies) use <b>your user token by default</b> — they appear as you. The bot token stays as an optional fallback: enable Settings &rarr; Bot token &rarr; <i>Use bot token as posting fallback</i> and any post refused by the user token (<code>missing_scope</code>) is retried with the <code>xoxb-</code> token from the original n8n workflow (then it appears as the bot).</li>
+  <li>A Slack account in your workspace (the same one you log into every day).</li>
+  <li>Admin rights in the workspace (ask whoever set it up if you're not sure — without admin rights you can't create the app, and you'll need the browser-session workaround instead; see the <b>Browser-session workaround</b> topic).</li>
+  <li>About 5 minutes, and a web browser.</li>
+</ul>
+
+<h2>Step 1 — Create the app</h2>
+<div class="step"><b class="n">1</b> In your browser, go to <code>api.slack.com/apps</code> and sign in if asked.</div>
+<div class="step"><b class="n">2</b> Click <b>Create New App</b> → <b>From scratch</b> (or "Start with a blank app" in the newer Slack UI) → pick <b>your workspace</b> from the dropdown.</div>
+
+<h2>Step 2 — Give it exactly the permissions it needs</h2>
+<div class="step"><b class="n">3</b> In the left-hand menu, click <b>OAuth &amp; Permissions</b>.</div>
+<div class="step"><b class="n">4</b> Scroll down to <b>Scopes</b> → <b>User Token Scopes</b> (not "Bot Token Scopes"). Click <b>Add an OAuth Scope</b> and add these five, one by one — they can be pasted or typed:</div>
+<div class="step" style="margin-left:20px">
+  <code>channels:read</code> &nbsp; <code>channels:history</code> &nbsp; <code>groups:read</code> &nbsp; <code>groups:history</code> &nbsp; <code>users:read</code>
+</div>
+<p style="font-size:13px; color:var(--muted)">What each one does: <code>channels:read</code>/<code>groups:read</code> let the app see the channel lists; <code>channels:history</code>/<code>groups:history</code> let it read messages inside channels (the <code>groups:*</code> pair covers private channels); <code>users:read</code> lets it show driver names correctly. Nothing else is needed — do not add any more scopes than these five.</p>
+
+<h2>Step 3 — Install it and copy the token</h2>
+<div class="step"><b class="n">5</b> At the top of the page, click <b>Install App</b> (newer UI: <b>Install to Workspace</b>). If it asks you to review or authorize, click <b>Allow</b> / <b>Authorize</b>.</div>
+<div class="step"><b class="n">6</b> On the next screen you'll see a <b>user token</b> that starts with <code>xoxp-</code> — a long string of letters and numbers. Click the copy icon next to it (or select it and copy).</div>
+
+<h2>Step 4 — Paste it into the app</h2>
+<div class="step"><b class="n">7</b> Back in Driver Assistant, open <b>Settings</b> → <b>Slack token</b>, paste the token into the box, and press <b>Save</b>.</div>
+<div class="step"><b class="n">8</b> Press <b>Test</b>. A successful test shows your username, your workspace name, and the permissions granted. If it says something went wrong, check that you copied the whole token (it must start with <code>xoxp-</code>) and that you added all five scopes in Step 2 before installing.</div>
+
+<h2>If something goes wrong</h2>
+<ul>
+  <li><b>"missing_scope" error</b>: your token was installed before you added the scopes, or you added them after installing. Re-open the app page at <code>api.slack.com/apps</code> → <b>OAuth &amp; Permissions</b>, confirm all five scopes are listed, then <b>Reinstall to Workspace</b> (or uninstall and install again), and copy the fresh token.</li>
+  <li><b>Can't see a channel in the app</b>: a user token can't list <i>every</i> channel — add channels by ID (Channels tab → "Scan 5-digit channels"), or use the browser-session workaround topic.</li>
+  <li><b>Token leaked / you want to reset it</b>: on the app page at <code>api.slack.com/apps</code>, open your app → <b>OAuth &amp; Permissions</b> → regenerate or uninstall the app. The old token stops working immediately.</li>
+</ul>
+
+<h2>What the token does and doesn't do</h2>
+<ul>
+  <li>It's stored <b>masked</b> on your machine — never hardcoded, never sent anywhere except to Slack itself.</li>
+  <li>While <b>Dry-run is ON</b> the app only reads — it never posts anything to Slack.</li>
+  <li>When you go live, posts (alerts, manual replies) appear <b>as you</b> by default. The optional bot token is only used as a fallback if a post is refused — see the <b>Bot token</b> setting.</li>
 </ul>` },
 
 channels: { title: 'Channel IDs, scanning & drivers', html: `
