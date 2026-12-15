@@ -311,6 +311,36 @@ def list_trash() -> list:
     return out
 
 
+def restore_card(card_id: str):
+    """Bring a trashed card backup back into the vault. Returns the restored
+    card, or None when nothing in the trash matches `card_id`."""
+    d = trash_dir()
+    if not os.path.isdir(d):
+        return None
+    wanted = str(card_id or "").strip()
+    safe = "".join(c for c in wanted if c.isalnum() or c in "-_.")[:120]
+    path = os.path.join(d, f"{safe}.json")
+    card = _read_card_json(path)
+    if card is None or card.get("id") != wanted:
+        # fall back: scan the trash for a backup with the matching id
+        card = None
+        for name in os.listdir(d):
+            if not name.endswith(".json"):
+                continue
+            cand = _read_card_json(os.path.join(d, name))
+            if cand and cand.get("id") == wanted:
+                card, path = cand, os.path.join(d, name)
+                break
+    if not card:
+        return None
+    saved = save_card(card)
+    try:
+        os.remove(path)
+    except Exception:
+        pass  # the card is back; a leftover backup copy is harmless
+    return saved
+
+
 def _read_card_json(path: str):
     try:
         with open(path, "r", encoding="utf-8") as f:

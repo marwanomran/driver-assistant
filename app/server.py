@@ -11,6 +11,7 @@ import re
 import threading
 import time
 import uuid
+from contextlib import AsyncExitStack
 from typing import Optional
 
 import httpx
@@ -22,6 +23,7 @@ from .activity import feed
 from . import ai_client
 from . import hub
 from . import knowledge
+from . import mcp_server
 from .ai_client import AIError, chat, decisions, classification_from_answers
 from .channel_names import extract_driver_name, is_driver_channel_name
 from . import config
@@ -39,6 +41,11 @@ from . import strata_launch
 from . import updater
 
 app = FastAPI(title="Driver Assistant")
+
+# MCP session manager task group — entered in startup, exited in shutdown.
+# The mounted sub-app's own lifespan never runs under Starlette, so the parent
+# app owns it (see the mount at the bottom of this file).
+_mcp_stack: Optional[AsyncExitStack] = None
 
 
 def _migrate_thread_prompt():
@@ -155,6 +162,11 @@ async def _startup():
     # background (saved preset, no screens). Silent when Strata is up, not
     # installed, or has no saved model yet — those cases only note the feed.
     asyncio.create_task(_ensure_strata_running())
+    # Keep the MCP session manager's task group alive for the app's lifetime
+    # (the mounted sub-app's own lifespan never runs under Starlette).
+    global _mcp_stack
+    _mcp_stack = AsyncExitStack()
+    await _mcp_stack.enter_async_context(mcp_server.server.session_manager.run())
 
 
 async def _update_startup_check():
@@ -228,6 +240,8 @@ async def _ensure_strata_running():
 @app.on_event("shutdown")
 async def _shutdown():
     await pipeline.stop()
+    if _mcp_stack is not None:
+        await _mcp_stack.aclose()
 
 
 # ---------------- pages ----------------
@@ -2772,6 +2786,13 @@ async def ws_endpoint(ws: WebSocket):
         pass
     finally:
         feed.unregister(ws)
+
+
+# ---------------- MCP endpoint ----------------
+# Mounted LAST so the root mount never shadows the routes above. The inner app
+# serves Streamable HTTP at exactly /mcp (no redirect, no extra port or
+# process — localhost-only via the app's own 127.0.0.1 binding).
+app.mount("", mcp_server.mcp_app)
 
 
 def main():
