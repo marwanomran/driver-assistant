@@ -2090,6 +2090,66 @@ def test_thread_prompt_afterhours_rules_and_migration():
     print("afterhours prompt rules + migration OK")
 
 
+def test_polling_pause():
+    """The Pause polling toggle idles all three background loops (channel
+    scans, thread-reply scans, queued re-checks) while checked; unchecking
+    resumes them without a restart, and message cursors are untouched."""
+
+    async def run():
+        db.init_db()
+        p = Pipeline()
+        p._pause_wake = 0.05  # don't wait the real 15 s idle wake in tests
+        calls = {"poll": 0, "thread": 0, "queue": 0}
+
+        async def poll_once():
+            calls["poll"] += 1
+            return 0
+
+        async def thread_scan_once():
+            calls["thread"] += 1
+            return 0
+
+        async def check_delayed_queue():
+            calls["queue"] += 1
+
+        p.poll_once = poll_once
+        p.thread_scan_once = thread_scan_once
+        p.check_delayed_queue = check_delayed_queue
+
+        # --- paused from the start: every loop idles, nothing is called ---
+        db.set_setting("polling_paused", True)
+        assert p.polling_paused() is True
+        p.start()
+        await asyncio.sleep(0.3)
+        assert calls == {"poll": 0, "thread": 0, "queue": 0}, \
+            f"paused loops must not touch Slack: {calls}"
+
+        # --- uncheck mid-run: all three resume without a restart ---
+        db.set_setting("polling_paused", False)
+        await asyncio.sleep(0.3)
+        assert calls["poll"] >= 1 and calls["thread"] >= 1 and calls["queue"] >= 1, \
+            f"resume must restart every loop: {calls}"
+        await p.stop()
+
+        # --- paused again on a fresh instance: setting persists, still idle ---
+        db.set_setting("polling_paused", True)
+        p2 = Pipeline()
+        p2._pause_wake = 0.05
+        p2.poll_once = poll_once
+        p2.thread_scan_once = thread_scan_once
+        p2.check_delayed_queue = check_delayed_queue
+        before = dict(calls)
+        p2.start()
+        await asyncio.sleep(0.3)
+        assert calls == before, f"paused instance must stay idle: {calls}"
+        await p2.stop()
+
+        db.set_setting("polling_paused", False)
+        print("polling pause OK")
+
+    asyncio.run(run())
+
+
 if __name__ == "__main__":
     test_parse_classification()
     test_parse_thread_verdict()
@@ -2130,4 +2190,5 @@ if __name__ == "__main__":
     test_stuck_bubbles_recovered_on_startup()
     test_no_secrets_in_tracked_files()
     test_thread_prompt_afterhours_rules_and_migration()
+    test_polling_pause()
     print("\nALL TESTS PASSED")

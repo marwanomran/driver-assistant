@@ -385,6 +385,7 @@ async def get_settings():
         "alert_ack_required": s.get("alert_ack_required", True),
         "alert_sound_loop": s.get("alert_sound_loop", True),
         "poll_interval_seconds": s.get("poll_interval_seconds", 30),
+        "polling_paused": bool(s.get("polling_paused", False)),
         "thread_scan_enabled": s.get("thread_scan_enabled", True),
         "thread_scan_interval_seconds": s.get("thread_scan_interval_seconds", 60),
         "delay_minutes": s.get("delay_minutes", 10),
@@ -560,6 +561,11 @@ async def update_settings(payload: dict):
     if "poll_interval_seconds" in payload:
         db.set_setting("poll_interval_seconds",
                        _clamp_int(payload["poll_interval_seconds"], 5, 3600, 30))
+    if "polling_paused" in payload:
+        # Stops all background Slack work (scans + queued re-checks) until
+        # unchecked; the loops idle and re-read the setting every cycle, so no
+        # restart is needed and nothing posted meanwhile is lost.
+        db.set_setting("polling_paused", bool(payload["polling_paused"]))
     if "thread_scan_enabled" in payload:
         # default ON: driver messages posted as thread replies must be caught
         db.set_setting("thread_scan_enabled", bool(payload["thread_scan_enabled"]))
@@ -1463,6 +1469,10 @@ async def queue_status():
 
 @app.post("/api/poll-now")
 async def poll_now():
+    if pipeline.polling_paused():
+        # Manual polls respect the pause — clicking "Poll now" while paused
+        # must not hit Slack behind the user's back.
+        return {"ok": True, "processed": 0, "paused": True}
     n = await pipeline.poll_once()
     return {"ok": True, "processed": n}
 

@@ -264,6 +264,12 @@ class Pipeline:
         self.last_error: Optional[str] = None
         # Workspace URL cache for permalinks, keyed by token (never hardcoded).
         self._domain_cache: dict[str, str] = {}
+        # Polling pause: while paused the loops stay alive but idle (wake every
+        # _pause_wake seconds), so checking/unchecking in Settings applies
+        # immediately without a restart. _pause_announced de-dupes the feed
+        # transition line across the three loops.
+        self._pause_wake = 15
+        self._pause_announced = False
 
     # ---------- settings accessors ----------
 
@@ -496,6 +502,15 @@ class Pipeline:
         return bool(db.get_setting("thread_scan_enabled", True))
 
     @staticmethod
+    def polling_paused() -> bool:
+        """Settings toggle: stop ALL background Slack work — channel scans,
+        thread-reply scans and queued thread re-checks — until unchecked.
+        The loops stay alive but idle, so unchecking resumes without a
+        restart. Message cursors are untouched: anything posted while paused
+        is picked up by the first scan after resuming, so nothing is lost."""
+        return db.get_setting("polling_paused", False) is True
+
+    @staticmethod
     def thread_scan_interval() -> int:
         """Seconds between thread-reply scans (editable in Settings;
         clamped 15-3600). Kept separate from the top-level poll interval so
@@ -665,8 +680,28 @@ class Pipeline:
             await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks = []
 
+    async def _announce_pause_state(self, paused: bool) -> None:
+        """Emit the feed transition line exactly once per state change. All
+        three loops call this every cycle; the first one to notice flips
+        _pause_announced (synchronously, before any await) so the others no-op."""
+        if self._pause_announced == paused:
+            return
+        self._pause_announced = paused
+        if paused:
+            await feed.publish(
+                "warn", "Polling paused — Slack scans and thread re-checks are "
+                "on hold until you uncheck Pause polling in Settings")
+        else:
+            await feed.publish(
+                "settings", "Polling resumed — scans continue from the saved cursors")
+
     async def _poll_loop(self) -> None:
         while self.running:
+            if self.polling_paused():
+                await self._announce_pause_state(True)
+                await asyncio.sleep(self._pause_wake)
+                continue
+            await self._announce_pause_state(False)
             try:
                 await self.poll_once()
                 self.last_error = None
@@ -680,9 +715,15 @@ class Pipeline:
         """Separate cadence for thread-reply scans: the extra
         conversations.replies calls must not crowd out the top-level poll or
         exceed Slack's rate limits. Toggle/interval re-read every cycle so
-        Settings changes apply without a restart."""
+        Settings changes apply without a restart. The polling pause idles this
+        loop too — no conversations.replies calls while paused."""
         while self.running:
             try:
+                if self.polling_paused():
+                    await self._announce_pause_state(True)
+                    await asyncio.sleep(self._pause_wake)
+                    continue
+                await self._announce_pause_state(False)
                 if self.thread_scan_enabled():
                     await self.thread_scan_once()
                     self.last_error = None
@@ -698,6 +739,13 @@ class Pipeline:
 
     async def _queue_loop(self) -> None:
         while self.running:
+            if self.polling_paused():
+                # Hold queued re-checks too: they stay pending and fire (late)
+                # after resuming, so nothing is lost and no Slack call is made.
+                await self._announce_pause_state(True)
+                await asyncio.sleep(self._pause_wake)
+                continue
+            await self._announce_pause_state(False)
             try:
                 await self.check_delayed_queue()
             except Exception as e:

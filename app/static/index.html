@@ -393,6 +393,10 @@
         <label><input type="checkbox" id="thread-scan" checked onchange="saveThreadScan()"> Scan thread replies — also catch driver messages posted inside threads</label>
       </div>
       <div class="hint">Drivers sometimes reply inside a thread instead of posting a new message, and Slack's history API only returns top-level messages. With this ON, the app also scans each channel's recent active threads (last 24 h) for [Driver Name] messages — deduplicated by message ID, dispatcher chatter ignored.</div>
+      <div class="row" style="margin-top:8px">
+        <label><input type="checkbox" id="polling-paused" onchange="savePollingPaused()"> Pause polling — stop all Slack scanning and thread re-checks until unchecked</label>
+      </div>
+      <div class="hint">Checked: the app stops scanning channels and thread replies and holds queued re-checks — nothing touches Slack. Uncheck to resume immediately (no restart). Nothing is lost: message cursors are untouched, so anything posted while paused is picked up by the first scan after resuming.</div>
 
       <h2 style="font-size:13px;margin-top:16px">Mode<button class="hlp" onclick="openHelp('mode')" title="Dry-run and go-live">?</button></h2>
       <div class="row">
@@ -1235,6 +1239,7 @@ async function loadSettings() {
   $('max-msgs').value = s.max_messages_per_poll ?? 50;
   $('thread-scan').checked = s.thread_scan_enabled !== false;
   $('thread-scan-interval').value = s.thread_scan_interval_seconds ?? 60;
+  $('polling-paused').checked = s.polling_paused === true;
   $('provider-fallback').checked = s.provider_fallback === true;
   $('user-name').value = s.user_name || '';
   $('sync-domain').value = s.sync_domain || '';
@@ -1404,6 +1409,14 @@ async function saveTiming() {
 async function saveThreadScan() {
   await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({thread_scan_enabled: $('thread-scan').checked})});
+}
+async function savePollingPaused() {
+  const paused = $('polling-paused').checked;
+  await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({polling_paused: paused})});
+  alert(paused
+    ? 'Polling paused — Slack scans and thread re-checks are on hold. Uncheck to resume; anything posted while paused is picked up by the first scan after resuming.'
+    : 'Polling resumed — scanning continues from the saved cursors.');
 }
 async function saveDryRun() {
   const dry = $('dry-run').checked;
@@ -2825,7 +2838,9 @@ async function loadDecisions() {
 async function pollNow() {
   const r = await fetch('/api/poll-now', {method:'POST'});
   const j = await r.json();
-  if (j.ok) addEvent({kind:'poll', message:`Manual poll done — ${j.processed} processed`, ts: Date.now()/1000});
+  if (j.ok) addEvent({kind:'poll', message: j.paused
+    ? 'Manual poll skipped — polling is paused (Settings → Timing & limits)'
+    : `Manual poll done — ${j.processed} processed`, ts: Date.now()/1000});
 }
 
 // ---------- help & tutorials ----------
@@ -3029,6 +3044,7 @@ timing: { title: 'Timing & limits', html: `
   <li><b>Max messages per scan</b> &mdash; cap on messages read per channel per scan (default 50).</li>
   <li><b>Thread replies every</b> &mdash; how often the app also scans thread replies (default 60 s, minimum 15). Slack's history API only returns top-level messages, so driver messages posted inside threads need this separate pass. It reads each channel's recent active threads (last 24 h) and processes any new [Driver Name] replies through the same pipeline.</li>
   <li><b>Scan thread replies</b> &mdash; toggle for the thread-reply scan above. Default ON.</li>
+  <li><b>Pause polling</b> &mdash; checked: ALL background Slack work stops (channel scans, thread-reply scans, queued re-checks). Uncheck to resume immediately &mdash; no restart, nothing lost (cursors are untouched, so messages posted while paused are picked up on the first scan after resuming).</li>
 </ul>
 <p>Changes apply on the next cycle &mdash; no restart needed.</p>` },
 
