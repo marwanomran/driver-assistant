@@ -223,7 +223,6 @@
       </div>
       <div class="row">
         <button class="small" onclick="listAllChannels()">List all channels</button>
-        <button class="small" onclick="scanChannels(true)">Scan 5-digit channels</button>
         <label class="hint" style="display:flex;align-items:center;gap:6px;margin-left:8px">
           <input type="checkbox" id="only-numbered" checked onchange="renderChannelList()">
           only channels starting with a number (driver channels)
@@ -1474,7 +1473,7 @@ intro: { title: 'Setup guide', html: `
 <p>Every N seconds the app reads new messages from your monitored Slack channels (read-only), asks the AI whether each message needs attention, then either logs it, queues it for a thread re-check after the wait window, or alerts immediately. Nothing is ever posted while Dry-run is ON.</p>
 <h2>Setup order</h2>
 <div class="step"><b class="n">1</b> Create and paste a Slack user token (topic: Slack user token).</div>
-<div class="step"><b class="n">2</b> Add monitored channels by ID, or use "Scan 5-digit channels" (topic: Channel IDs).</div>
+<div class="step"><b class="n">2</b> Add monitored channels by ID, or let the automatic import add them for you after <b>Open Slack login</b> (topic: Channel IDs).</div>
 <div class="step"><b class="n">3</b> Pick an AI provider: Strata (already running locally), LM Studio (topic: LM Studio setup), or a cloud provider (topic: Cloud providers).</div>
 <div class="step"><b class="n">4</b> Set the alert channel and optionally an alert sound (topic: Alert channel &amp; sound).</div>
 <div class="step"><b class="n">5</b> Tune timing, prompts / decision questions (topics: Timing, Prompts).</div>
@@ -1516,7 +1515,7 @@ slack_token: { title: 'Slack user token — plain-English setup guide', html: `
 <h2>If something goes wrong</h2>
 <ul>
   <li><b>"missing_scope" error</b>: your token was installed before you added the scopes, or you added them after installing. Re-open the app page at <code>api.slack.com/apps</code> → <b>OAuth &amp; Permissions</b>, confirm all five scopes are listed, then <b>Reinstall to Workspace</b> (or uninstall and install again), and copy the fresh token.</li>
-  <li><b>Can't see a channel in the app</b>: a user token can't list <i>every</i> channel — add channels by ID (Channels tab → "Scan 5-digit channels"), or use the browser-session workaround topic.</li>
+  <li><b>Can't see a channel in the app</b>: a user token can't list <i>every</i> channel — add channels by ID (Channels tab), or let the automatic import do it after <b>Open Slack login</b> (browser-session workaround topic).</li>
   <li><b>Token leaked / you want to reset it</b>: on the app page at <code>api.slack.com/apps</code>, open your app → <b>OAuth &amp; Permissions</b> → regenerate or uninstall the app. The old token stops working immediately.</li>
 </ul>
 
@@ -1531,9 +1530,8 @@ channels: { title: 'Channel IDs, scanning & drivers', html: `
 <h2>Find a channel ID</h2>
 <div class="step"><b class="n">1</b> In Slack (desktop app), right-click the channel name &rarr; <b>Copy link</b>.</div>
 <div class="step"><b class="n">2</b> The link ends with something like <code>.../archives/C0A242UE4BZ...</code> &mdash; the <code>C0...</code> part is the channel ID. Paste it in the Channel ID box and press <b>Add</b>.</div>
-<h2>Scanning</h2>
-<p><b>Scan 5-digit channels</b> lists channels whose names start with five digits (the convention the old n8n workflow used) so you can add them with one click. Nothing is hardcoded &mdash; the scan only proposes; you confirm what gets added.</p>
-<p>Removing a channel here only stops monitoring it; nothing is deleted from Slack.</p>
+<h2>Adding channels</h2>
+<p><b>Removing a channel here only stops monitoring it; nothing is deleted from Slack.</b></p>
 <h2>Automatic import &amp; adding</h2>
 <p>After <b>Open Slack login</b> imports the channel list from your signed-in page, everything happens automatically:</p>
 <ul>
