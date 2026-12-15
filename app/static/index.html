@@ -177,6 +177,17 @@
   .msg.pending { color: var(--muted); font-style: italic; }
   .msg.err { align-self: center; background: #2a1620; color: var(--err);
              border: 1px solid var(--err); font-size: 12.5px; }
+  /* one-time token modal (hub machine creation) — selectable text + copy button */
+  #token-modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
+                 align-items: center; justify-content: center; z-index: 70; }
+  #token-modal.open { display: flex; }
+  #token-box { width: min(540px, 94vw); background: var(--panel);
+               border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px;
+               box-shadow: 0 18px 60px rgba(0,0,0,.5); }
+  #token-box h3 { font-size: 14px; margin: 0 0 4px; }
+  #token-value { font-family: Consolas, monospace; font-size: 13.5px; user-select: all;
+                 background: #12182a; border: 1px dashed var(--border); border-radius: 8px;
+                 padding: 12px; margin: 10px 0 8px; overflow-wrap: anywhere; cursor: text; }
   /* parsed classification card (chat test, when the classification prompt
      is on): structured fields instead of the raw line-based response */
   .cls-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
@@ -590,6 +601,19 @@
     <div id="chat-input-row">
       <textarea id="chat-input" placeholder="Type a message… (Shift+Enter for a new line)"></textarea>
       <button class="primary" onclick="sendChat()">Send</button>
+    </div>
+  </div>
+</div>
+
+<div id="token-modal" onclick="if (event.target === this) closeTokenModal()">
+  <div id="token-box">
+    <h3>Machine token for <span id="token-machine-name"></span></h3>
+    <div class="hint">Shown <b>once</b> &mdash; copy it now; it cannot be viewed again later.</div>
+    <div id="token-value"></div>
+    <div class="hint" style="margin-bottom:12px">Paste it into that machine's <b>Settings &rarr; Knowledge Vault &amp; sync &rarr; Sync token</b>.</div>
+    <div class="row" style="margin-bottom:0">
+      <button class="primary grow" id="token-copy-btn" onclick="copyHubToken()">Copy token</button>
+      <button class="ghost" onclick="closeTokenModal()">Done</button>
     </div>
   </div>
 </div>
@@ -2436,13 +2460,52 @@ async function createHubMachine() {
     $('hub-new-machine').value = '';
     const token = (j.machine || {}).token || '';
     status.textContent = `Machine "${name}" added.`;
-    // Token is shown ONCE — make sure it is not lost.
-    alert(`Machine token for "${name}" (shown ONCE — copy it now):\n\n${token}\n\n` +
-          'Paste it into that machine\'s Settings → Knowledge Vault & sync → Sync token.');
+    // Token is shown ONCE — in-page modal with selectable text + copy button
+    // (native alert() cannot select text, so a missed token would be lost).
+    showHubToken(name, token);
     loadHubMachines();
   } catch (e) {
     status.textContent = 'Error: ' + e.message;
   }
+}
+
+// ---------- one-time token modal ----------
+let _tokenForCopy = '';
+
+function showHubToken(name, token) {
+  _tokenForCopy = token;
+  $('token-machine-name').textContent = name;
+  $('token-value').textContent = token;
+  $('token-copy-btn').textContent = 'Copy token';
+  $('token-modal').classList.add('open');
+}
+
+function closeTokenModal() {
+  $('token-modal').classList.remove('open');
+  _tokenForCopy = '';
+}
+
+async function copyHubToken() {
+  const btn = $('token-copy-btn');
+  let ok = false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(_tokenForCopy);
+      ok = true;
+    }
+  } catch (e) { ok = false; }
+  if (!ok && _tokenForCopy) {
+    // Fallback for webviews where the async clipboard API is not permitted.
+    const ta = document.createElement('textarea');
+    ta.value = _tokenForCopy;
+    ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    ta.remove();
+  }
+  btn.textContent = ok ? 'Copied \u2713' : 'Copy failed - select the text manually';
+  setTimeout(() => { btn.textContent = 'Copy token'; }, 2500);
 }
 
 async function revokeMachine(name) {
