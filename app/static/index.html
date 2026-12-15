@@ -1280,6 +1280,16 @@ async function loadSettings() {
           onchange="saveProvider('${k}','api_key',this.value)">
       </div>
       ${v.hint ? `<div class="hint" style="margin-top:6px">${escapeHtml(v.hint)}</div>` : ''}
+      ${k === 'strata' ? `
+      <div style="border-top:1px dashed var(--border);margin-top:8px;padding-top:8px">
+        <div class="hint" style="margin-bottom:6px">Managed runtime — these buttons drive the local Strata supervisor (same steps as "Restart Strata.bat"):</div>
+        <div class="row" style="gap:8px;align-items:center">
+          <button class="small" id="strata-restart" onclick="strataOp('restart')">Restart</button>
+          <button class="small" id="strata-start" onclick="strataOp('start')">Launch</button>
+          <button class="small ghost" id="strata-stop" onclick="strataOp('stop')">Close</button>
+          <span class="hint grow" id="strata-status-line"></span>
+        </div>
+      </div>` : ''}
       <div class="row" style="margin-top:8px">
         <label>Concurrency
           <input type="number" min="1" max="16" step="1" style="width:64px" value="${conc}"
@@ -1311,6 +1321,73 @@ async function loadSettings() {
       </div>` : ''}
     </div>`;
   }).join('');
+  refreshStrataStatus();
+}
+
+// ---------- Strata lifecycle (Settings -> Strata card) ----------
+// Restart / Launch / Close drive Strata's own supervisor via the server
+// (/api/strata/...). Model reloads take minutes, so the POST returns at once
+// and we poll the status every 2 s until the operation finishes.
+let _strataPollTimer = null;
+
+function strataSetBusy(busy) {
+  for (const id of ['strata-restart', 'strata-start', 'strata-stop']) {
+    const el = $(id);
+    if (el) el.disabled = !!busy;
+  }
+}
+
+function strataApplyStatus(st) {
+  if (!st) return;
+  strataSetBusy(st.busy);
+  const line = $('strata-status-line');
+  if (!line) return;
+  if (st.busy) line.textContent = st.phase || 'working...';
+  else if (st.error) line.textContent = 'Last operation failed: ' + st.error;
+  else if (st.message) line.textContent = st.message;
+  else line.textContent = 'Idle.';
+}
+
+function strataPoll() {
+  if (_strataPollTimer) return;
+  _strataPollTimer = setInterval(async () => {
+    if (!$('strata-status-line')) {        // card gone (re-rendered) — stop
+      clearInterval(_strataPollTimer);
+      _strataPollTimer = null;
+      return;
+    }
+    try {
+      const r = await fetch('/api/strata/status');
+      const j = await r.json();
+      strataApplyStatus(j.status);
+      if (!j.status.busy) {                // operation finished
+        clearInterval(_strataPollTimer);
+        _strataPollTimer = null;
+      }
+    } catch (e) { /* server unreachable — retry next tick */ }
+  }, 2000);
+}
+
+async function strataOp(action) {
+  if (action === 'stop' && !confirm(
+      'Close Strata?\n\nAI calls will fail until it is running again — use ' +
+      'Launch (or restart the app) to bring it back.')) return;
+  try {
+    const r = await fetch('/api/strata/' + action, { method: 'POST' });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) return alert(j.error || 'Could not start the Strata operation.');
+    strataApplyStatus(j.status);
+    strataPoll();
+  } catch (e) { alert('Server unreachable.'); }
+}
+
+async function refreshStrataStatus() {
+  try {
+    const r = await fetch('/api/strata/status');
+    const j = await r.json();
+    strataApplyStatus(j.status);
+    if (j.status.busy) strataPoll();   // an operation survives page reloads
+  } catch (e) { /* server unreachable */ }
 }
 function updateModeBadge(dry, postEnabled) {
   const b = $('mode-badge');
