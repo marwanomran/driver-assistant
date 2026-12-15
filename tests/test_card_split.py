@@ -157,6 +157,51 @@ async def _main():
             assert "not modified" in r.json()["error"]
             assert knowledge.read_card(card5["id"]) is not None
             assert knowledge.list_trash() == []
+
+            # ---- F: split intent ignored (single card) -> firm retry splits.
+            # Regression for the real failure: the quantized local model
+            # answered "Can you split this card into different department
+            # cards" with a single card.
+            _fresh_vault()
+            card6 = _make_card("Department ownership index")
+            stub = StubChat([json.dumps({
+                "title": "Department ownership index", "category": "Dispatch",
+                "tags": [], "lessons": ["Route to the owning department"]}),
+                json.dumps({"cards": [
+                    {"title": "Driver rep lane", "category": "Dispatch",
+                     "tags": [], "lessons": ["Route driver issues to driver rep"]},
+                    {"title": "Dispatch lane", "category": "Dispatch",
+                     "tags": [], "lessons": ["Route load issues to dispatch"]}]})])
+            server.chat = stub
+            r = await _update(client, card6["id"],
+                              "Can you split this card into different "
+                              "department cards")
+            j = r.json()
+            assert r.status_code == 200 and j["split"] and j["count"] == 2
+            assert len(stub.calls) == 2  # first reply rejected, retry ran
+            # the reminder reached the model both times (late position)
+            assert "SPLIT" in stub.calls[0]["user"]
+            assert "REMINDER" in stub.calls[1]["system"]
+            assert knowledge.read_card(card6["id"]) is None
+            assert [t["id"] for t in knowledge.list_trash()] == [card6["id"]]
+
+            # ---- G: split intent still ignored after retry -> clean 400,
+            # card NOT silently rewritten
+            _fresh_vault()
+            card7 = _make_card("Detention clock")
+            single = json.dumps({
+                "title": "Detention clock", "category": "Dispatch",
+                "tags": [], "lessons": ["Start the clock at unload"]})
+            stub = StubChat([single, single])
+            server.chat = stub
+            r = await _update(client, card7["id"],
+                              "Can you split this card into different "
+                              "department cards")
+            assert r.status_code == 400
+            assert "not modified" in r.json()["error"]
+            assert len(stub.calls) == 2
+            assert knowledge.read_card(card7["id"])["title"] == "Detention clock"
+            assert knowledge.list_trash() == []
     finally:
         pipeline.provider_cfg = _real_cfg
         pipeline.provider_fallback_enabled = _real_fallback

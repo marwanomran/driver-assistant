@@ -755,6 +755,34 @@ def manual_cards(obj) -> list:
     return raws[:_MAX_MANUAL_CARDS]
 
 
+# Split-intent detection. Probe-verified: small/quantized chat models do NOT
+# reliably follow the "split" rule in the system prompt for every phrasing
+# ("can you split this card into different department cards" -> single card,
+# while "split this card into a card per department" -> proper batch). The
+# server detects intent from the notes, appends a late-positioned reminder
+# (weak models follow recency), and the update endpoint retries once when the
+# reply is still a single card.
+_SPLIT_INTENT = re.compile(
+    r"\b(?:split|splits|splitting|divide|divides)\b"
+    r"|\bbreak\b[^.?!]{0,60}\binto\b"
+    r"|\bone\s+cards?\s+per\b|\bcards?\s+per\b"
+    r"|\b(?:multiple|several|different|distinct|separate)\s+cards?\b",
+    re.I)
+
+
+def has_split_intent(notes: str) -> bool:
+    """True when update notes ask to split a card into several cards."""
+    return bool(_SPLIT_INTENT.search(str(notes or "")))
+
+
+SPLIT_REMINDER = (
+    "REMINDER: the notes above ask to SPLIT this card into several cards. "
+    'You MUST return {"cards": [card, card, ...]} with at least 2 cards — '
+    "one card per distinct topic/department named in the notes. Do NOT "
+    "return a single updated card, and do NOT claim the card is already "
+    "split.")
+
+
 # ---------------------------------------------------------------- review prompt
 
 REVIEW_SYSTEM_PROMPT = """You are Driver Assistant's knowledge librarian. You turn ONE reviewed Slack message plus the user's notes into a single knowledge card as pure JSON.
@@ -926,6 +954,10 @@ def build_update_prompt(card: dict, notes: str, existing_cards: list,
         lines.append("\nExisting cards (ids you may link to):")
         for c in existing_cards[:40]:
             lines.append(f"- {c.get('id')}: {c.get('title')}")
+    # Late-positioned split reminder: weak models follow recency, and the
+    # system-prompt split rule alone is wording-sensitive (probe-verified).
+    if has_split_intent(notes):
+        lines.append("\n" + SPLIT_REMINDER)
     return system, "\n".join(lines)
 
 

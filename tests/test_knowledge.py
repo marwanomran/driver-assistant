@@ -230,7 +230,35 @@ def test_build_update_prompt_allows_split():
     assert "{categories}" not in system and "{tags}" not in system
     assert '"title"' in system          # schema example intact
     assert "Split this into the hold rule" in user
+    # split intent -> late-positioned reminder appended to the user prompt
+    assert "REMINDER" in user and "at least 2 cards" in user
     print("update prompt split rule OK")
+
+
+def test_has_split_intent():
+    """Intent detection must catch every real-world split phrasing (the exact
+    ones that failed against the quantized local model) and ignore plain edits."""
+    yes = [
+        "break this up into separate department cards",
+        "I want you to split this card to a card per department",
+        "I want you to split this card into a card per department",
+        "Can you split this card into different department cards",
+        "Can yo split this card into different department cards",
+        "Split this into two cards",
+        "Make one card per department",
+        "Divide the lanes into several cards",
+    ]
+    no = [
+        "Refine the wording.",
+        "Update the setpoint rule",
+        "The lumper fee changed to $45",
+        "",
+    ]
+    for n in yes:
+        assert knowledge.has_split_intent(n), n
+    for n in no:
+        assert not knowledge.has_split_intent(n), n
+    print("split intent detection OK")
 
 
 def test_retrieval_small_vault_dumps_all():

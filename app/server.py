@@ -2062,6 +2062,33 @@ async def knowledge_card_update(card_id: str, payload: dict):
     # card (or the new info holds several distinct facts). Those become new
     # cards and the original moves to trash — backup kept, recoverable.
     raws = knowledge.manual_cards(obj)
+
+    # Split intent the model ignored: one firm retry with the reminder (weak
+    # models follow recency). If it still returns a single card, fail cleanly
+    # — never silently rewrite the card instead of splitting it.
+    if knowledge.has_split_intent(notes) and len(raws) <= 1:
+        try:
+            raw2 = await chat(attempts[0],
+                              system + "\n\n" + knowledge.REPAIR_PROMPT
+                              + "\n\n" + knowledge.SPLIT_REMINDER,
+                              user, timeout=60)
+            obj2, _err2 = knowledge.parse_ai_json(raw2)
+            if (isinstance(obj2, dict) and isinstance(obj2.get("cards"), list)
+                    and not knowledge.manual_cards(obj2)):
+                obj2 = None  # empty/garbage batch — keep the first reply's obj
+            if obj2 is not None:
+                obj = obj2
+                raws = knowledge.manual_cards(obj)
+        except AIError:
+            pass
+        if len(raws) <= 1:
+            return JSONResponse(
+                {"ok": False,
+                 "error": "The model didn't split the card — it was not "
+                          "modified. Try again, e.g. \"split this card into "
+                          "one card per department\"."},
+                status_code=400)
+
     if len(raws) == 1 and isinstance(obj.get("cards"), list):
         obj = raws[0]  # model wrapped a single card — normal update below
     if len(raws) >= 2:
