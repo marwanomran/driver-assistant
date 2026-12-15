@@ -28,7 +28,8 @@ from .pipeline import pipeline, thinking_directive
 from .prompt import (DEFAULT_SYSTEM_PROMPT, DEFAULT_THREAD_PROMPT,
                      DEFAULT_RESPONSE_PROMPT, DEFAULT_DECISION_QUESTIONS,
                      DEFAULT_THREAD_DECISIONS, DEFAULT_THRESHOLDS,
-                     LEGACY_THREAD_PROMPT)
+                     LEGACY_THREAD_PROMPT, PREV_SYSTEM_PROMPT,
+                     PREV_DECISION_QUESTIONS)
 from . import slack_client
 from .slack_client import SlackReadOnlyClient
 from . import strata_launch
@@ -45,6 +46,18 @@ def _migrate_thread_prompt():
     user edits are never overwritten."""
     if db.get_setting("thread_prompt") == LEGACY_THREAD_PROMPT:
         db.set_setting("thread_prompt", DEFAULT_THREAD_PROMPT)
+
+
+def _migrate_classification_prompts():
+    """The classification defaults gained lumper-fee rules: payment for getting
+    the vehicle loaded/unloaded ("payment for unloading", lumper pay) is a
+    MAINTENANCE matter with the 10-minute wait — not driver-rep payroll, never
+    an immediate alert. Install the new defaults for installs still running the
+    previous ones — user edits are never overwritten."""
+    if db.get_setting("system_prompt") == PREV_SYSTEM_PROMPT:
+        db.set_setting("system_prompt", DEFAULT_SYSTEM_PROMPT)
+    if db.get_setting("decision_questions") == PREV_DECISION_QUESTIONS:
+        db.set_setting("decision_questions", DEFAULT_DECISION_QUESTIONS)
 
 
 def _merge_default_providers():
@@ -73,6 +86,7 @@ def _seed_defaults():
         db.set_setting("response_prompt", DEFAULT_RESPONSE_PROMPT)
     if db.get_setting("decision_questions") is None:
         db.set_setting("decision_questions", DEFAULT_DECISION_QUESTIONS)
+    _migrate_classification_prompts()
     if db.get_setting("thread_decisions") is None:
         db.set_setting("thread_decisions", DEFAULT_THREAD_DECISIONS)
     if db.get_setting("decision_thresholds") is None:
@@ -1114,6 +1128,57 @@ def _imported_channel_fallback():
     return {"channels": chans, "via": "browser-page", "imported_at": rec.get("ts")}
 
 
+def _merge_imported(channels: list[dict]) -> tuple[list[dict], int]:
+    """Add channels the browser-page scrape saw that conversations.list did
+    NOT return, deduped by id (token entries win on duplicates).
+
+    Why this is needed: a user token without groups:read lists PUBLIC channels
+    only. Private driver channels — the 5-digit-named ones that matter — are
+    invisible to conversations.list even though the user is a member and the
+    token can read them by ID. The desktop login helper scrapes the signed-in
+    sidebar, which DOES include them, so merging fills the gap. Returns
+    (merged_list, added_count) so callers can report how many were filled in.
+    """
+    rec = db.get_setting("imported_channels") or {}
+    seen = {c.get("id") for c in channels}
+    out = list(channels)
+    added = 0
+    for c in rec.get("channels") or []:
+        cid = c.get("id")
+        if cid and cid not in seen:
+            seen.add(cid)
+            out.append({"id": cid, "name": c.get("name", ""),
+                        "is_private": bool(c.get("is_private"))})
+            added += 1
+    return out, added
+
+
+async def _driver_channels(client: SlackReadOnlyClient) -> list[dict]:
+    """Driver channels (names starting with exactly 5 digits) from the token's
+    conversations.list MERGED with the browser-page scrape — so private driver
+    channels the token cannot enumerate are still found. If the token listing is
+    unavailable (rate limit, timeout), the browser-page import is used alone, so
+    the scan still surfaces your driver channels instead of failing outright."""
+    try:
+        token_chans = await _bounded(client.list_channels())
+    except Exception:
+        token_chans = []
+    merged, _added = _merge_imported(token_chans)
+    return [c for c in merged if is_driver_channel_name(c.get("name", ""))]
+
+
+def _filter_non_members(chans: list[dict]) -> tuple[list[dict], int]:
+    """Split channels into (member, non-member count).
+
+    conversations.list carries an is_member flag on every channel it returns.
+    A channel the signed-in user is NOT a member of can never be read, so it
+    is never offered for the watch list. Entries without the flag — the
+    browser-page scrape, which only sees the signed-in user's own channels —
+    count as members."""
+    kept = [c for c in chans if c.get("is_member") is not False]
+    return kept, len(chans) - len(kept)
+
+
 # Server-side hard cap on channel-listing operations. The UI aborts at 30s;
 # this guarantees a JSON answer (with a clear error) BEFORE that, so buttons
 # never hang silently. 20s leaves headroom under the UI's 30s abort.
@@ -1147,14 +1212,20 @@ async def list_all_channels():
                             status_code=400)
     try:
         client = SlackReadOnlyClient(token)
-        chans = await _bounded(client.list_channels())
+        token_chans = await _bounded(client.list_channels())
+        chans, added = _merge_imported(token_chans)
         await feed.publish("scan", f"Listed {len(chans)} visible channel(s)")
-        return {"ok": True,
-                "channels": _with_driver(
-                    [{"id": c["id"], "name": c.get("name", ""),
-                      "is_private": bool(c.get("is_private"))}
-                     for c in chans]),
-                "via": "browser-session" if client.used_session else "token"}
+        result = {"ok": True,
+                  "channels": _with_driver(
+                      [{"id": c["id"], "name": c.get("name", ""),
+                        "is_private": bool(c.get("is_private"))}
+                       for c in chans]),
+                  "via": "browser-session" if client.used_session else "token"}
+        if added:
+            result["note"] = (f"{added} channel(s) — including private ones the "
+                              "token cannot list — came from your signed-in "
+                              "Slack page.")
+        return result
     except Exception as e:
         fb = _imported_channel_fallback()
         if fb:
@@ -1230,13 +1301,19 @@ async def scan_channels():
                             status_code=400)
     try:
         client = SlackReadOnlyClient(token)
-        found = await _bounded(client.scan_5digit_channels())
-        await feed.publish("scan", f"Scan found {len(found)} channel(s) starting with 5 digits")
-        return {"ok": True,
-                "channels": [{"id": c["id"], "name": c["name"],
-                             "is_private": bool(c.get("is_private")),
-                             "driver": extract_driver_name(c["name"])}
-                            for c in found]}
+        found = await _bounded(_driver_channels(client))
+        kept, skipped = _filter_non_members(found)
+        note = (f"Scan found {len(kept)} channel(s) starting with 5 digits"
+                + (f" — skipped {skipped} you are not a member of" if skipped else ""))
+        await feed.publish("scan", note)
+        result = {"ok": True,
+                  "channels": [{"id": c["id"], "name": c["name"],
+                               "is_private": bool(c.get("is_private")),
+                               "driver": extract_driver_name(c["name"])}
+                              for c in kept]}
+        if skipped:
+            result["skipped_non_member"] = skipped
+        return result
     except Exception as e:
         msg = _scan_error_msg(e)
         await feed.publish("error", f"Scan failed: {msg}")
@@ -1253,10 +1330,11 @@ async def scan_apply(payload: dict):
     only = payload.get("names")  # optional filter
     try:
         client = SlackReadOnlyClient(token)
-        found = await _bounded(client.scan_5digit_channels())
+        found = await _bounded(_driver_channels(client))
+        kept, skipped = _filter_non_members(found)
         existing = {c["id"]: c for c in db.list_channels()}
         added = 0
-        for c in found:
+        for c in kept:
             if only and c["name"] not in only:
                 continue
             # Same treatment as the auto-import path: scanning on, driver name
@@ -1266,8 +1344,14 @@ async def scan_apply(payload: dict):
             driver = (prev or {}).get("driver") or extract_driver_name(c["name"])
             db.add_channel(c["id"], c["name"], auto_scan=1, driver=driver)
             added += 1
-        await feed.publish("scan", f"Added {added} scanned channel(s) to watch list")
-        return {"ok": True, "added": added}
+        note = f"Added {added} scanned channel(s) to watch list"
+        if skipped:
+            note += f" — skipped {skipped} you are not a member of"
+        await feed.publish("scan", note)
+        result = {"ok": True, "added": added}
+        if skipped:
+            result["skipped_non_member"] = skipped
+        return result
     except Exception as e:
         msg = _scan_error_msg(e)
         await feed.publish("error", f"Scan-apply failed: {msg}")

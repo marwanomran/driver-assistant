@@ -790,6 +790,7 @@ async function scanChannels(apply = false) {
   if (apply) { loadChannels(); $('scan-results').innerHTML = ''; return; }
   $('scan-results').innerHTML = `
     <div class="hint">${j.channels.length} match(es):</div>` +
+    (j.skipped_non_member ? `<div class="hint">Skipped ${j.skipped_non_member} channel(s) you are not a member of — they can't be read, so they're never added.</div>` : '') +
     j.channels.map(c => `<div class="chan"><div>#${escapeHtml(c.name)}
       ${c.is_private ? '<span class="meta">private</span>' : ''}
       ${c.driver ? `<span class="meta">→ driver: ${escapeHtml(c.driver)}</span>` : ''}

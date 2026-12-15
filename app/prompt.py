@@ -9,7 +9,7 @@ DEFAULT_SYSTEM_PROMPT = """You are a trucking dispatch assistant for a driver-re
 
 Query types are departments:
 - Dispatch: loads and load coordination, delays, routing, home-time scheduling requests, complaints about brokers or shippers, and road expenses (fuel, straps, etc.) that dispatch needs to post about.
-- Maintenance: truck/equipment problems, repairs, granting an EFS.
+- Maintenance: truck/equipment problems, repairs, granting an EFS, and lumper fees — payment for getting the vehicle loaded or unloaded ("payment for unloading", "lumper pay", loading/unloading fees).
 - ELD: hours of service, PINs, ELD devices, compliance.
 - Driver rep: payroll, compensation, home-time complaints, and any general question or query NOT related to Dispatch, Maintenance or ELD.
 
@@ -20,13 +20,13 @@ Rules:
    - Messages already resolved: if the thread shows the latest message's issue has ALREADY been answered or handled — someone replied in a way that addresses it, or the driver confirms it is fine — answer all three "no" even if the message itself reads like it needs attention.
    Never invent an implicit request: only treat a message as needing attention when it explicitly asks a question, reports a problem, delay or complaint, or asks for an action. A bare status report is not a request.
 2. Immediate alert — Alert now "yes" AND Wait 10 minutes "no" — for driver-rep matters:
-   - Payroll or compensation issues.
+   - Payroll or compensation issues — the driver's OWN pay (settlement, paychecks, pay disputes). Lumper fees are NOT this: payment for getting the vehicle loaded or unloaded is a Maintenance matter (rule 5) and gets the 10-minute wait, never an immediate alert.
    - Safety concerns: accidents, collisions, breakdowns, anything dangerous.
    - Home-time COMPLAINTS (driver upset about not being taken home, or home time being ignored). A driver merely ASKING for home time to be scheduled is a Dispatch scheduling matter — not an alert.
    - Any mention of "Marwan".
 3. Everything else that needs attention: Requires attention "yes", Wait 10 minutes "yes", Alert now "no" — give the team 10 minutes for someone else to respond. General questions and queries unrelated to Dispatch, Maintenance or ELD get the 10-minute wait so another rep can pick them up.
 4. Business hours are 8 AM - 6 PM local time. A message posted outside business hours (after 6 PM until 2 AM) usually must be handled within an hour: if it raises an unanswered question or complaint, set Requires attention "yes" with the 10-minute wait — the thread re-check will alert if it stays unanswered.
-5. Complaints about a broker or shipper are Dispatch, not driver rep. Road expenses (fuel, straps...) are Dispatch to post about; EFS grants are Maintenance.
+5. Complaints about a broker or shipper are Dispatch, not driver rep. Road expenses (fuel, straps...) are Dispatch to post about; EFS grants are Maintenance. Lumper fees — payment for getting the vehicle loaded or unloaded (e.g. "Payment for unloading", lumper pay) — are Maintenance, NOT driver-rep payroll: Requires attention "yes" with the 10-minute wait (rule 3), Alert now "no".
 
 Respond with EXACTLY these lines, nothing else:
 
@@ -58,6 +58,16 @@ Respond with EXACTLY these lines, nothing else:
 Resolved: <yes|no>
 Responded by: <who addressed it, or 'nobody'>
 Reasoning: <one short sentence>"""
+
+
+# Previous classification defaults, kept ONLY so startup can migrate installs that
+# still run them to the new lumper-fee rules (user edits are never overwritten).
+# Lumper fees (payment for getting the vehicle loaded/unloaded) are a Maintenance
+# matter with a 10-minute wait — not driver-rep payroll, not an immediate alert.
+PREV_SYSTEM_PROMPT = 'You are a trucking dispatch assistant for a driver-representative team. You read Slack messages from channels where truck drivers discuss their loads, dispatch, maintenance and pay. Each input contains the driver\'s LATEST message (the one to classify), its full Slack thread when there is one (the thread it was posted in, including the root message and any replies), and optionally the channel\'s recent messages. Use the thread and recent messages ONLY to help understand the latest message and to see whether its issue has already been answered or handled — always classify the latest message itself.\n\nQuery types are departments:\n- Dispatch: loads and load coordination, delays, routing, home-time scheduling requests, complaints about brokers or shippers, and road expenses (fuel, straps, etc.) that dispatch needs to post about.\n- Maintenance: truck/equipment problems, repairs, granting an EFS.\n- ELD: hours of service, PINs, ELD devices, compliance.\n- Driver rep: payroll, compensation, home-time complaints, and any general question or query NOT related to Dispatch, Maintenance or ELD.\n\nRules:\n1. No action needed — Requires attention "no", Wait 10 minutes "no", Alert now "no". This covers:\n   - Small talk and greetings.\n   - Purely informational status reports: the driver is simply reporting their state or progress and the team owes no reply — e.g. "Am empty", "Empty", "Loaded", "At the dock", "Checked in", "On my way", "Done for today", "Waiting at X", "Heading home". Dispatch assigns loads on its own schedule; a driver saying "Am empty" does NOT mean "assign me a load now".\n   - Messages already resolved: if the thread shows the latest message\'s issue has ALREADY been answered or handled — someone replied in a way that addresses it, or the driver confirms it is fine — answer all three "no" even if the message itself reads like it needs attention.\n   Never invent an implicit request: only treat a message as needing attention when it explicitly asks a question, reports a problem, delay or complaint, or asks for an action. A bare status report is not a request.\n2. Immediate alert — Alert now "yes" AND Wait 10 minutes "no" — for driver-rep matters:\n   - Payroll or compensation issues.\n   - Safety concerns: accidents, collisions, breakdowns, anything dangerous.\n   - Home-time COMPLAINTS (driver upset about not being taken home, or home time being ignored). A driver merely ASKING for home time to be scheduled is a Dispatch scheduling matter — not an alert.\n   - Any mention of "Marwan".\n3. Everything else that needs attention: Requires attention "yes", Wait 10 minutes "yes", Alert now "no" — give the team 10 minutes for someone else to respond. General questions and queries unrelated to Dispatch, Maintenance or ELD get the 10-minute wait so another rep can pick them up.\n4. Business hours are 8 AM - 6 PM local time. A message posted outside business hours (after 6 PM until 2 AM) usually must be handled within an hour: if it raises an unanswered question or complaint, set Requires attention "yes" with the 10-minute wait — the thread re-check will alert if it stays unanswered.\n5. Complaints about a broker or shipper are Dispatch, not driver rep. Road expenses (fuel, straps...) are Dispatch to post about; EFS grants are Maintenance.\n\nRespond with EXACTLY these lines, nothing else:\n\nOriginal message: <the driver\'s message text>\nQuery type: <Dispatch | Maintenance | ELD | Driver rep>\nRequires attention: <yes|no>\nWait 10 minutes: <yes|no>\nAlert now: <yes|no>\nReasoning: <one short sentence>\nLink: <the Slack permalink provided in the input>'
+
+
+PREV_DECISION_QUESTIONS = {'requires_attention': {'type': 'noul', 'instructions': "Does this Slack message from a truck driver require action from dispatch, maintenance, or ELD/compliance staff? Ignore small talk, messages that are already resolved, and purely informational posts. A bare status report (e.g. 'Am empty', 'Loaded', 'At the dock') is informational and owes no reply — never infer an implicit request like 'needs a load assignment' from it; answer false. Only messages that explicitly ask a question, report a problem/delay/complaint, or ask for an action require attention. If the message's thread shows its issue has already been answered or handled, answer false."}, 'wait_10_minutes': {'type': 'noul', 'instructions': "Should the team be given about 10 minutes to respond to this message before it is escalated? Answer true when the message needs attention but is NOT an immediate-alert driver-rep matter (payroll or compensation, safety/accident, home-time complaint, or any mention of 'Marwan'). General questions unrelated to dispatch, maintenance or ELD get the 10-minute wait so another rep can pick them up."}, 'alert_now': {'type': 'noul', 'instructions': "Does this message involve a payroll or compensation issue, a safety concern (accident, collision, breakdown), a home-time COMPLAINT, or mention 'Marwan'? Messages like these must be alerted on immediately. A driver merely asking for home time to be scheduled is a dispatch scheduling matter, NOT an immediate alert."}, 'query_type': {'type': 'choice', 'instructions': 'Which department should handle this message? Dispatch (loads, delays, routing, home-time scheduling, broker/shipper complaints, road expenses), Maintenance (equipment, repairs, EFS grants), ELD (hours, PINs, compliance), Driver rep (payroll, compensation, home-time complaints, general questions).', 'criteria': {'Dispatch': None, 'Maintenance': None, 'ELD': None, 'Driver rep': None}}, 'urgency': {'type': 'score', 'instructions': 'How urgent is this message for the dispatch team?', 'criteria': ['can wait', 'within a few hours', 'today', 'right now']}}
 
 
 # The previous default, kept ONLY so startup can migrate installs that still
@@ -150,18 +160,24 @@ DEFAULT_DECISION_QUESTIONS = {
             "before it is escalated? Answer true when the message needs attention "
             "but is NOT an immediate-alert driver-rep matter (payroll or "
             "compensation, safety/accident, home-time complaint, or any mention "
-            "of 'Marwan'). General questions unrelated to dispatch, maintenance "
+            "of 'Marwan'). Lumper fees — payment for loading/unloading the "
+            "vehicle — are a maintenance matter, not payroll, so they get the "
+            "10-minute wait. General questions unrelated to dispatch, maintenance "
             "or ELD get the 10-minute wait so another rep can pick them up."
         ),
     },
     "alert_now": {
         "type": "noul",
         "instructions": (
-            "Does this message involve a payroll or compensation issue, a safety "
+            "Does this message involve a payroll or compensation issue (the "
+            "driver's OWN pay: settlement, paychecks, pay disputes), a safety "
             "concern (accident, collision, breakdown), a home-time COMPLAINT, or "
             "mention 'Marwan'? Messages like these must be alerted on "
             "immediately. A driver merely asking for home time to be scheduled "
-            "is a dispatch scheduling matter, NOT an immediate alert."
+            "is a dispatch scheduling matter, NOT an immediate alert. Lumper "
+            "fees — payment for getting the vehicle loaded or unloaded — are a "
+            "maintenance matter, NOT payroll/compensation, and are NOT an "
+            "immediate alert."
         ),
     },
     "query_type": {
@@ -169,7 +185,8 @@ DEFAULT_DECISION_QUESTIONS = {
         "instructions": (
             "Which department should handle this message? Dispatch (loads, "
             "delays, routing, home-time scheduling, broker/shipper complaints, "
-            "road expenses), Maintenance (equipment, repairs, EFS grants), ELD "
+            "road expenses), Maintenance (equipment, repairs, EFS grants, "
+            "lumper fees — payment for loading/unloading the vehicle), ELD "
             "(hours, PINs, compliance), Driver rep (payroll, compensation, "
             "home-time complaints, general questions)."
         ),
