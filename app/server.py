@@ -891,7 +891,8 @@ async def chat_test(payload: dict):
                             status_code=400)
     history, text = clean[:-1], clean[-1]["content"]
 
-    if payload.get("use_classification_prompt", True):
+    use_cls = bool(payload.get("use_classification_prompt", True))
+    if use_cls:
         system = db.get_setting("system_prompt", DEFAULT_SYSTEM_PROMPT)
     else:
         system = ("You are Driver Assistant's AI, in a manual test chat. "
@@ -905,7 +906,23 @@ async def chat_test(payload: dict):
                            out=out)
     except AIError as e:
         return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
-    return {"ok": True, "reply": reply, "thinking": out.get("thinking", "")}
+    parsed = None
+    if use_cls:
+        # Same parser the pipeline uses (ai_client.parse_classification): when
+        # the model followed the line contract, hand the UI the structured
+        # fields so it can render them instead of the raw response. When
+        # nothing matched (free-form answer), parsed stays null and the UI
+        # falls back to showing the raw text.
+        try:
+            cls = ai_client.parse_classification(reply)
+            if any(cls.get(k) for k in ("original_message", "query_type",
+                                        "requires_attention", "wait_10_minutes",
+                                        "alert_now", "reasoning", "link")):
+                parsed = cls
+        except Exception:
+            pass
+    return {"ok": True, "reply": reply, "thinking": out.get("thinking", ""),
+            "parsed": parsed}
 
 
 # ---------------- channels ----------------

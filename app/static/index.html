@@ -176,6 +176,18 @@
   .msg.pending { color: var(--muted); font-style: italic; }
   .msg.err { align-self: center; background: #2a1620; color: var(--err);
              border: 1px solid var(--err); font-size: 12.5px; }
+  /* parsed classification card (chat test, when the classification prompt
+     is on): structured fields instead of the raw line-based response */
+  .cls-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+              margin-bottom: 6px; }
+  .cls-head .q { font-weight: 600; }
+  .cls-kv { font-size: 13px; margin: 3px 0; }
+  .cls-kv b { color: var(--muted); font-weight: 600; }
+  .cls-kv a { color: var(--accent); }
+  .cls-raw { margin-top: 6px; }
+  .cls-raw summary { cursor: pointer; color: var(--muted); font-size: 11.5px; }
+  .cls-raw pre { white-space: pre-wrap; color: var(--muted); font-size: 12px;
+                 margin: 6px 0 0; }
   #chat-input-row { display: flex; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border); }
   #chat-input { flex: 1; resize: none; height: 56px; }
 </style>
@@ -1746,6 +1758,35 @@ function appendChat(cls, text) {
   $('chat-msgs').scrollTop = $('chat-msgs').scrollHeight;
   return div;
 }
+// Render a parsed classification (same parser the pipeline uses) as a
+// structured card instead of the raw line-based response. The raw text stays
+// available in a collapsed "raw response" details block — this is a test aid.
+function appendChatParsed(j) {
+  const c = j.parsed || {};
+  const div = document.createElement('div');
+  div.className = 'msg ai';
+  const badge = (label, v) => {
+    const cls = v === 'yes' ? (label === 'Alert now' ? 'alert-n' : 'dry') : 'off';
+    return `<span class="badge ${cls}">${label}: ${escapeHtml(v || 'no')}</span>`;
+  };
+  let html = '<div class="cls-head">'
+    + (c.query_type ? `<span class="q">${escapeHtml(c.query_type)}</span>` : '')
+    + badge('Requires attention', c.requires_attention)
+    + badge('Wait 10 minutes', c.wait_10_minutes)
+    + badge('Alert now', c.alert_now)
+    + '</div>';
+  if (c.original_message)
+    html += `<div class="cls-kv"><b>Original message:</b> ${escapeHtml(c.original_message)}</div>`;
+  if (c.reasoning)
+    html += `<div class="cls-kv"><b>Reasoning:</b> ${escapeHtml(c.reasoning)}</div>`;
+  if (c.link)
+    html += `<div class="cls-kv"><a href="${escapeHtml(c.link)}" target="_blank" rel="noopener">${escapeHtml(c.link)}</a></div>`;
+  html += '<details class="cls-raw"><summary>raw response</summary><pre></pre></details>';
+  div.innerHTML = html;
+  div.querySelector('pre').textContent = j.reply || '';
+  $('chat-msgs').appendChild(div);
+  $('chat-msgs').scrollTop = $('chat-msgs').scrollHeight;
+}
 async function sendChat() {
   const input = $('chat-input');
   const text = input.value.trim();
@@ -1773,7 +1814,8 @@ async function sendChat() {
         $('chat-msgs').appendChild(div);
         $('chat-msgs').scrollTop = $('chat-msgs').scrollHeight;
       }
-      appendChat('ai', j.reply);
+      if (j.parsed) appendChatParsed(j);
+      else appendChat('ai', j.reply);
       chatHistory.push({ role: 'assistant', content: j.reply });
     }
   } catch (e) {
