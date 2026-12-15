@@ -388,6 +388,21 @@
       </div>
       <div class="hint">Go-live requires morning approval. Once live, alerts post to your alert channel &mdash; or stay sound-only if <b>Post alerts to Slack</b> is off.</div>
 
+      <h2 style="font-size:13px;margin-top:16px">Knowledge Vault &amp; sync<button class="hlp" onclick="openHelp('knowledge')" title="Knowledge Vault & sync">?</button></h2>
+      <div class="hint">Your name appears in the change log when you create or update knowledge cards. The sync domain is where knowledge cards are shared from (future centralized hub).</div>
+      <div class="row">
+        <input id="user-name" class="grow" placeholder="Your name (for change logs)">
+        <button class="small" onclick="saveUserName()">Save</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <input id="sync-domain" class="grow" placeholder="Sync domain (e.g. https://knowledge.example.com)">
+        <button class="small" onclick="saveSyncDomain()">Save</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label><input type="checkbox" id="sync-enabled" onchange="saveSyncEnabled()"> Enable sync — share knowledge cards with the domain above</label>
+      </div>
+      <div class="hint" id="sync-status">Sync is OFF — cards stay local only.</div>
+
       <h2 style="font-size:13px;margin-top:16px">Reset to defaults</h2>
       <div class="hint">Settings live in your <b>Documents\DriverAssistant</b> folder, so copying or updating the app folder never overwrites them. Resetting deletes that database and starts fresh — tokens, channels, prompts, history and alerts are gone, and the app keeps running with factory defaults (dry-run ON).</div>
       <div class="row" style="margin-top:8px">
@@ -469,6 +484,9 @@
       </div>
       <div id="k-graph" style="display:none"><div id="k-cy"></div></div>
       <div id="k-list"></div>
+      <h2 style="font-size:13px;margin-top:16px">Change log<button class="hlp" onclick="loadChangelog()" title="Refresh the change log">?</button></h2>
+      <div class="hint">Who created, updated or deleted knowledge cards on this machine. Set your name in Settings so changes are attributed.</div>
+      <div id="k-changelog"></div>
     </div>
   </section>
 </main>
@@ -1078,6 +1096,10 @@ async function loadSettings() {
   $('thread-scan').checked = s.thread_scan_enabled !== false;
   $('thread-scan-interval').value = s.thread_scan_interval_seconds ?? 60;
   $('provider-fallback').checked = s.provider_fallback === true;
+  $('user-name').value = s.user_name || '';
+  $('sync-domain').value = s.sync_domain || '';
+  $('sync-enabled').checked = s.sync_enabled === true;
+  updateSyncStatus(s.sync_enabled === true, s.sync_domain || '');
   refreshUpdateStatus(false);
 
   const sel = $('active-provider');
@@ -1248,6 +1270,38 @@ async function saveDryRun() {
     body: JSON.stringify({dry_run: dry})});
   updateModeBadge(dry, $('alert-post-enabled').checked);
 }
+
+async function saveUserName() {
+  const name = ($('user-name').value || '').trim();
+  await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({user_name: name})});
+}
+
+async function saveSyncDomain() {
+  const domain = ($('sync-domain').value || '').trim();
+  await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({sync_domain: domain})});
+}
+
+async function saveSyncEnabled() {
+  const enabled = $('sync-enabled').checked;
+  await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({sync_enabled: enabled})});
+  updateSyncStatus(enabled, $('sync-domain').value);
+}
+
+function updateSyncStatus(enabled, domain) {
+  const el = $('sync-status');
+  if (!el) return;
+  if (enabled && domain) {
+    el.textContent = `Sync is ON — sharing with ${domain}`;
+  } else if (enabled && !domain) {
+    el.textContent = 'Sync is ON but no domain set — cards stay local until you add a domain.';
+  } else {
+    el.textContent = 'Sync is OFF — cards stay local only.';
+  }
+}
+
 async function resetDefaults() {
   if (!confirm('Reset ALL settings to defaults?\n\n' +
       'This deletes the settings database in Documents\\DriverAssistant — ' +
@@ -1546,8 +1600,35 @@ async function loadKnowledge() {
       : 'Vault is empty — press Review on a message in Live activity.';
     renderKnowledgeList();
     if (_kGraphOn) loadKnowledgeGraph();
+    loadChangelog();
   } catch (e) {
     $('k-count').textContent = 'Error: ' + e.message;
+  }
+}
+
+async function loadChangelog() {
+  const el = $('k-changelog');
+  if (!el) return;
+  try {
+    const r = await fetch('/api/knowledge/changelog?limit=50');
+    const j = await r.json();
+    const entries = j.entries || [];
+    if (!entries.length) {
+      el.innerHTML = '<div class="hint" style="padding:6px">Nothing yet — changes appear here as you create, update or delete cards.</div>';
+      return;
+    }
+    const icons = {created: '&#10133;', updated: '&#9998;', deleted: '&#10006;'};
+    el.innerHTML = entries.map(e => {
+      const icon = icons[e.action] || '&#8226;';
+      const who = e.user ? escapeHtml(e.user) : '<i>unknown user</i>';
+      const detail = e.detail ? ` — ${escapeHtml(e.detail)}` : '';
+      return `<div class="row" style="padding:4px 0; border-bottom:1px solid var(--border, #333)">` +
+        `<span class="hint" style="min-width:130px">${escapeHtml(e.ts || '')}</span>` +
+        `<span>${icon} <b>${escapeHtml(e.action)}</b> ${escapeHtml(e.title || e.card_id || '')}` +
+        `<span class="hint">by ${who}${detail}</span></span></div>`;
+    }).join('');
+  } catch (e) {
+    el.innerHTML = `<div class="hint" style="padding:6px">Change log unavailable: ${escapeHtml(e.message)}</div>`;
   }
 }
 

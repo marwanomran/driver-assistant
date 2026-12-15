@@ -346,6 +346,9 @@ async def get_settings():
         "decision_thresholds": s.get("decision_thresholds", DEFAULT_THRESHOLDS),
         "loading": _loading_with_defaults(s.get("loading", {})),
         "dry_run": s.get("dry_run", True),
+        "user_name": s.get("user_name", ""),
+        "sync_domain": s.get("sync_domain", ""),
+        "sync_enabled": bool(s.get("sync_enabled", False)),
         "alert_post_enabled": s.get("alert_post_enabled", True),
         "thinking": s.get("thinking", True),
         "thinking_effort": s.get("thinking_effort", "medium"),
@@ -504,6 +507,16 @@ async def update_settings(payload: dict):
         db.set_setting("loading", current)
     if "dry_run" in payload:
         db.set_setting("dry_run", bool(payload["dry_run"]))
+    if "user_name" in payload:
+        # plain text, used to stamp the knowledge change log; blank clears it
+        db.set_setting("user_name", (payload["user_name"] or "").strip()[:80])
+    if "sync_domain" in payload:
+        d = (payload["sync_domain"] or "").strip()
+        if d and not re.match(r"^https?://", d, re.IGNORECASE):
+            d = "https://" + d
+        db.set_setting("sync_domain", d[:300])
+    if "sync_enabled" in payload:
+        db.set_setting("sync_enabled", bool(payload["sync_enabled"]))
     if "alert_post_enabled" in payload:
         db.set_setting("alert_post_enabled", bool(payload["alert_post_enabled"]))
     if "alert_channel" in payload:
@@ -1608,6 +1621,23 @@ async def send_reply(payload: dict):
 # JSON is the source of truth; HTML views are derived. Retrieval feeds the
 # classification and reply-suggestion prompts (fail-safe everywhere).
 
+
+def _current_user_name() -> str:
+    """The user name from Settings — stamps the knowledge change log so every
+    card change is attributable (forward-compatible with a centralized hub)."""
+    try:
+        return str(db.get_setting("user_name", "") or "").strip()[:80]
+    except Exception:
+        return ""
+
+
+@app.get("/api/knowledge/changelog")
+async def knowledge_changelog(limit: int = 50):
+    """Who changed what in the vault, newest first."""
+    entries = knowledge.read_changelog(limit=max(1, min(limit, 500)))
+    return {"ok": True, "count": len(entries), "entries": entries}
+
+
 @app.get("/api/knowledge/cards")
 async def knowledge_cards():
     """Manifest index — every card (id, title, category, tags, lessons, status)."""
@@ -1662,7 +1692,15 @@ async def knowledge_card_save(payload: dict):
                                    existing_ids=set(m.get("cards", {}).keys()))
     card["id"] = card_id
     card["updated"] = time.strftime("%Y-%m-%d")
+    user = _current_user_name()
+    existed = card_id in m.get("cards", {})
+    card["updated_by"] = user
+    if not card.get("created_by"):
+        card["created_by"] = user
     knowledge.save_card(card)
+    knowledge.log_change("updated" if existed else "created", card_id, user,
+                         detail="edited in the Knowledge tab",
+                         title=card.get("title", ""))
     await feed.publish("knowledge",
                        f"Knowledge saved: {card.get('title') or card_id}")
     return {"ok": True, "card": card}
@@ -1670,10 +1708,15 @@ async def knowledge_card_save(payload: dict):
 
 @app.delete("/api/knowledge/cards/{card_id}")
 async def knowledge_card_delete(card_id: str):
+    card = knowledge.read_card(card_id)
+    title = (card or {}).get("title", "")
     removed = knowledge.delete_card(card_id)
     if not removed:
         return JSONResponse({"ok": False, "error": "card not found"},
                             status_code=404)
+    user = _current_user_name()
+    knowledge.log_change("deleted", card_id, user,
+                         detail="deleted from the Knowledge tab", title=title)
     await feed.publish("knowledge", f"Knowledge removed: {card_id}")
     return {"ok": True, "removed": True}
 
@@ -1752,9 +1795,15 @@ async def knowledge_review(payload: dict):
             obj, err = knowledge.parse_ai_json(raw2)
         except AIError:
             obj, err = None, "repair attempt failed"
+    uname = _current_user_name()
     if obj is None:
         card = knowledge.fallback_card(text, notes, channel_name, channel_id, ts)
+        card["created_by"] = uname
+        card["updated_by"] = uname
         knowledge.save_card(card)
+        knowledge.log_change("created", card.get("id", ""), uname,
+                             detail=f"from #{channel_name or channel_id} (raw text)",
+                             title=card.get("title", ""))
         preview = (card.get("title") or "")[:60]
         await feed.publish("knowledge", f"Knowledge saved (raw text): {preview}")
         return {"ok": True, "card": card, "raw_fallback": True,
@@ -1767,11 +1816,16 @@ async def knowledge_review(payload: dict):
     obj["channel"] = channel_name
     obj["user_notes"] = notes
     obj["status"] = "approved"
+    obj["created_by"] = uname
+    obj["updated_by"] = uname
     card = knowledge.validate_card(obj, existing_ids={c.get("id", "")
                                                       for c in existing})
     card["id"] = card_id
     card["type"] = "case"
     knowledge.save_card(card)
+    knowledge.log_change("created", card_id, uname,
+                         detail=f"reviewed message from #{channel_name or channel_id}",
+                         title=card.get("title", ""))
     await feed.publish("knowledge",
                        f"Knowledge saved: {card.get('title') or card_id}")
     return {"ok": True, "card": card}
@@ -1839,9 +1893,15 @@ async def knowledge_manual(payload: dict):
             obj, err = knowledge.parse_ai_json(raw2)
         except AIError:
             obj, err = None, "repair attempt failed"
+    uname = _current_user_name()
     if obj is None:
         card = knowledge.fallback_card(text, "", "manual", "manual", "")
+        card["created_by"] = uname
+        card["updated_by"] = uname
         knowledge.save_card(card)
+        knowledge.log_change("created", card.get("id", ""), uname,
+                             detail="written manually (raw text)",
+                             title=card.get("title", ""))
         preview = (card.get("title") or "")[:60]
         await feed.publish("knowledge", f"Manual knowledge saved (raw text): {preview}")
         return {"ok": True, "card": card, "raw_fallback": True,
@@ -1853,11 +1913,15 @@ async def knowledge_manual(payload: dict):
     obj["channel"] = "manual"
     obj["user_notes"] = ""
     obj["status"] = "approved"
+    obj["created_by"] = uname
+    obj["updated_by"] = uname
     card = knowledge.validate_card(obj, existing_ids={c.get("id", "")
                                                       for c in existing})
     card["id"] = card_id
     card["type"] = "case"
     knowledge.save_card(card)
+    knowledge.log_change("created", card_id, uname,
+                         detail="written manually", title=card.get("title", ""))
     await feed.publish("knowledge",
                        f"Manual knowledge saved: {card.get('title') or card_id}")
     return {"ok": True, "card": card}
@@ -1936,13 +2000,18 @@ async def knowledge_card_update(card_id: str, payload: dict):
                             status_code=400)
 
     # Preserve server-owned fields; update content fields only.
+    uname = _current_user_name()
     obj["id"] = card_id
     obj["type"] = card.get("type", "case")
     obj["channel"] = card.get("channel", "")
     obj["status"] = "approved"
-    # Merge user_notes: keep original + append new notes.
+    obj["created_by"] = card.get("created_by") or uname
+    obj["updated_by"] = uname
+    # Merge user_notes: keep original + append the new notes, always marked
+    # so provenance stays clear for a future hub merge.
     old_notes = card.get("user_notes", "")
-    obj["user_notes"] = (old_notes + "\n\nUpdate: " + notes).strip() if old_notes else notes
+    obj["user_notes"] = ((old_notes + "\n\n" if old_notes else "")
+                         + "Update: " + notes).strip()
     card = knowledge.validate_card(obj, existing_ids={c.get("id", "")
                                                       for c in existing})
     card["id"] = card_id
@@ -1950,7 +2019,11 @@ async def knowledge_card_update(card_id: str, payload: dict):
     card["channel"] = obj.get("channel", "")
     card["status"] = "approved"
     card["user_notes"] = obj.get("user_notes", "")
+    card["updated"] = time.strftime("%Y-%m-%d")
     knowledge.save_card(card)
+    knowledge.log_change("updated", card_id, uname,
+                         detail="updated with new info",
+                         title=card.get("title", ""))
     await feed.publish("knowledge",
                        f"Knowledge updated: {card.get('title') or card_id}")
     return {"ok": True, "card": card}

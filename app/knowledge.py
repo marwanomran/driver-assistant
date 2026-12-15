@@ -273,6 +273,72 @@ def delete_card(card_id: str) -> bool:
     return removed
 
 
+# ---------------------------------------------------------------- change log
+
+_MAX_LOG_ENTRIES = 500
+
+
+def _changelog_path() -> str:
+    return os.path.join(vault_dir(), "changelog.json")
+
+
+def log_change(action: str, card_id: str, user_name: str = "",
+               detail: str = "", title: str = "") -> dict:
+    """Append one entry to the vault change log: who did what, when.
+
+    Actions: created | updated | deleted. Best-effort — a broken or missing
+    log must never fail a card save. Capped at the newest 500 entries.
+    """
+    entry = {
+        "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "action": action,
+        "card_id": card_id,
+        "title": title,
+        "user": user_name,
+        "detail": detail,
+    }
+    try:
+        os.makedirs(vault_dir(), exist_ok=True)
+        entries: list = []
+        path = _changelog_path()
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, list):
+                    entries = [e for e in data if isinstance(e, dict)]
+            except Exception:
+                entries = []
+        entries.append(entry)
+        if len(entries) > _MAX_LOG_ENTRIES:
+            entries = entries[-_MAX_LOG_ENTRIES:]
+        _write_json(path, entries)
+    except Exception:
+        pass  # the log is best-effort; never break a card save
+    return entry
+
+
+def read_changelog(limit: int = 50) -> list:
+    """Change log entries, newest first. Fail-safe: [] when missing/broken."""
+    try:
+        path = _changelog_path()
+        if not os.path.exists(path):
+            return []
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, list):
+            return []
+        entries = [e for e in data if isinstance(e, dict)]
+        # file order = append order (oldest first). Stable sort by ts keeps
+        # ties in append order; reversing puts newest (and newest of ties)
+        # first.
+        entries.sort(key=lambda e: e.get("ts") or "")
+        entries.reverse()
+        return entries[:max(1, limit)]
+    except Exception:
+        return []
+
+
 def _id_title_map() -> dict:
     """card id -> title (for rendering link sections)."""
     return {c.get("id", ""): c.get("title", "")
@@ -432,6 +498,10 @@ def validate_card(raw: dict, existing_ids=None, categories=None,
         "status": ("pending" if str(raw.get("status") or "").lower() == "pending"
                    else "approved"),
         "updated": _clean_text(raw.get("updated"), 10) or time.strftime("%Y-%m-%d"),
+        # Who stamped the card — set by the server from the Settings user name
+        # (forward-compatible with a centralized hub: every change is attributable).
+        "created_by": _clean_text(raw.get("created_by"), 80),
+        "updated_by": _clean_text(raw.get("updated_by"), 80),
     }
 
 

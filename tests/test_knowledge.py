@@ -268,6 +268,33 @@ def test_injection_bounded():
     print("bounded injection OK")
 
 
+def test_change_log():
+    _fresh_vault()
+    assert knowledge.read_changelog() == []          # missing log -> empty
+    knowledge.log_change("created", "case-a--1", "Marwa", "reviewed", "A")
+    knowledge.log_change("updated", "case-a--1", "Marwa", "notes", "A")
+    knowledge.log_change("deleted", "case-b--1", "", "", "B")
+    entries = knowledge.read_changelog()
+    assert len(entries) == 3
+    assert entries[0]["action"] == "deleted"          # newest first
+    assert entries[-1]["action"] == "created"
+    assert entries[-1]["user"] == "Marwa"
+    print("change log OK")
+
+
+def test_change_log_capped_and_failsafe():
+    _fresh_vault()
+    for i in range(knowledge._MAX_LOG_ENTRIES + 20):
+        knowledge.log_change("updated", f"c{i}", "u")
+    entries = knowledge.read_changelog(limit=500)
+    assert len(entries) == knowledge._MAX_LOG_ENTRIES
+    # corrupt log -> read_changelog degrades to [] instead of raising
+    with open(knowledge._changelog_path(), "w", encoding="utf-8") as f:
+        f.write("not json {{{")
+    assert knowledge.read_changelog() == []
+    print("capped/failsafe log OK")
+
+
 def main():
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):
