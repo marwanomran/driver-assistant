@@ -225,7 +225,7 @@
         <button class="small" onclick="listAllChannels()">List all channels</button>
         <label class="hint" style="display:flex;align-items:center;gap:6px;margin-left:8px">
           <input type="checkbox" id="only-numbered" checked onchange="renderChannelList()">
-          only channels starting with a number (driver channels)
+          only channels starting with 5 digits (driver channels)
         </label>
       </div>
       <div class="row">
@@ -776,7 +776,11 @@ function renderChannelList() {
   const box = $('only-numbered');
   const onlyNum = box ? box.checked : true;
   const all = j.channels || [];
-  const chans = onlyNum ? all.filter(c => /^\d/.test((c.name || '').trim())) : all;
+  // Exactly a 5-digit order/driver id at the start, not followed by more
+  // digits — same rule the backend auto-add uses (channel_names.py:
+  // ^\d{5}(?!\d)). "22933_tymir-dewitt-au" matches; "2024-notes" (4 digits)
+  // and "229331_..." (6 digits) do not.
+  const chans = onlyNum ? all.filter(c => /^\d{5}(?!\d)/.test((c.name || '').trim())) : all;
   _shownChans = chans;
   let src;
   if (j.via === 'browser-page') {
@@ -788,7 +792,7 @@ function renderChannelList() {
     src = `${all.length} channel(s) visible to your token`;
   }
   $('scan-results').innerHTML =
-    `<div class="hint">${escapeHtml(src)}${onlyNum ? ` — showing ${chans.length} of ${all.length}: only channels whose names start with a number (driver channels)` : ''}:</div>` +
+    `<div class="hint">${escapeHtml(src)}${onlyNum ? ` — showing ${chans.length} of ${all.length}: only channels whose names start with 5 digits (driver channels)` : ''}:</div>` +
     (j.note ? `<div class="hint">${escapeHtml(j.note)}</div>` : '') +
     (chans.some(c => c.driver)
       ? `<button class="small primary" style="margin:6px 0" onclick="autoAddAll()">Add all driver channels automatically</button>` : '') +
@@ -1535,7 +1539,7 @@ channels: { title: 'Channel IDs, scanning & drivers', html: `
 <h2>Automatic import &amp; adding</h2>
 <p>After <b>Open Slack login</b> imports the channel list from your signed-in page, everything happens automatically:</p>
 <ul>
-  <li>The app lists the channels by itself (no need to press <b>List all channels</b>) and only shows channels whose names start with a number &mdash; the driver-channel convention (e.g. <code>22933_tymir-dewitt-au</code>). Untick the checkbox to see everything.</li>
+  <li>The app lists the channels by itself (no need to press <b>List all channels</b>) and only shows channels whose names start with 5 digits &mdash; the driver-channel convention (e.g. <code>22933_tymir-dewitt-au</code>). Untick the checkbox to see everything.</li>
   <li>Every such channel is added automatically with <b>scanning on</b> &mdash; no manual clicking.</li>
   <li>The <b>driver name is parsed from the channel name</b>: <code>22933_tymir-dewitt-au</code> &rarr; driver <b>Tymir Dewitt</b> (the trailing market code like <code>au</code>, <code>au2</code>, <code>chaura</code> is dropped). It is pre-filled on the channel row &mdash; edit and <b>Save driver</b> any name that needs fixing. Matching is case-insensitive, so <code>[Tymir DeWitt]</code> still matches.</li>
   <li>A driver name you configured manually is never overwritten by a later re-import.</li>
