@@ -757,10 +757,35 @@ async function saveDriver(id) {
   if (!j.ok) return alert(j.error || 'failed');
   loadChannels();
 }
+// Slack calls can take a while (or hang if the token is rejected). Show a
+// busy state and give up after 30s instead of looking like nothing happened.
+const SLACK_CALL_TIMEOUT = 30000;
+async function slackFetch(url) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), SLACK_CALL_TIMEOUT);
+  try {
+    const r = await fetch(url, {method:'POST',
+      headers:{'Content-Type':'application/json'}, body:'{}',
+      signal: ctl.signal});
+    return await r.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
 async function scanChannels(apply = false) {
   const url = apply ? '/api/channels/scan/apply' : '/api/channels/scan';
-  const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
-  const j = await r.json();
+  const btn = document.querySelector('[onclick="scanChannels()"]');
+  if (btn) { btn.disabled = true; btn.textContent = 'Scanning…'; }
+  let j;
+  try {
+    j = await slackFetch(url);
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = 'Scan for driver channels'; }
+    return alert(e.name === 'AbortError'
+      ? 'The scan timed out — Slack did not answer in time. Check the Slack token (Settings → Test) and try again.'
+      : 'Scan failed: ' + (e.message || e));
+  }
+  if (btn) { btn.disabled = false; btn.textContent = 'Scan for driver channels'; }
   if (!j.ok) return alert(j.error || 'scan failed');
   if (apply) { loadChannels(); $('scan-results').innerHTML = ''; return; }
   $('scan-results').innerHTML = `
@@ -781,8 +806,18 @@ async function addScanned(btn) {
 let _lastList = null;
 let _shownChans = [];
 async function listAllChannels() {
-  const r = await fetch('/api/channels/list-all', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
-  const j = await r.json();
+  const btn = document.querySelector('[onclick="listAllChannels()"]');
+  if (btn) { btn.disabled = true; btn.textContent = 'Listing…'; }
+  let j;
+  try {
+    j = await slackFetch('/api/channels/list-all');
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = 'List all channels'; }
+    return alert(e.name === 'AbortError'
+      ? 'The channel list timed out — Slack did not answer in time. Check the Slack token (Settings → Test) and try again.'
+      : 'List failed: ' + (e.message || e));
+  }
+  if (btn) { btn.disabled = false; btn.textContent = 'List all channels'; }
   if (!j.ok) { $('scan-results').innerHTML = ''; return alert(j.error || 'list failed'); }
   _lastList = j;
   renderChannelList();
