@@ -129,10 +129,10 @@ clone first, so this only applies when the app was started directly with
    ever has to be invited** and nothing new appears in your channel member lists.
    Click **Test** to verify auth. (A bot token `xoxb-` also works, but then the
    bot must be added to each channel it reads.)
-2. **Channels** tab → add channels by ID. The **Scan 5-digit channels** button
-   lists every channel whose name starts with 5 digits, but listing needs the
-   `channels:read` scope — a user token without it can't enumerate, so add the
-   known channel IDs by ID instead (scanning then tells you to do exactly that).
+2. **Channels** tab → add channels by ID, or press **Scan for driver channels**
+   (needs the `channels:read` scope) to list every channel whose name starts
+   with 5 digits and add them one by one or all at once — driver names are
+   parsed from the channel names.
 3. **Settings** → pick the AI provider. Click **Load models** to list the
    models available on the provider and pick one from the dropdown (or type a
    name manually). Strata serves whatever model you launched; if you turned on

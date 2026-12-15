@@ -1213,11 +1213,17 @@ async def scan_apply(payload: dict):
     try:
         client = SlackReadOnlyClient(token)
         found = await client.scan_5digit_channels()
+        existing = {c["id"]: c for c in db.list_channels()}
         added = 0
         for c in found:
             if only and c["name"] not in only:
                 continue
-            db.add_channel(c["id"], c["name"], auto_scan=1)
+            # Same treatment as the auto-import path: scanning on, driver name
+            # parsed from the channel name; a manually configured driver name
+            # is never overwritten.
+            prev = existing.get(c["id"])
+            driver = (prev or {}).get("driver") or extract_driver_name(c["name"])
+            db.add_channel(c["id"], c["name"], auto_scan=1, driver=driver)
             added += 1
         await feed.publish("scan", f"Added {added} scanned channel(s) to watch list")
         return {"ok": True, "added": added}
