@@ -334,7 +334,7 @@
       <div class="row">
         <label><input type="checkbox" id="dry-run" checked onchange="saveDryRun()"> Dry run (no alerts, log everything)</label>
       </div>
-      <div class="hint">Go-live requires morning approval. Slack posting is not implemented in this build at all.</div>
+      <div class="hint">Go-live requires morning approval. Once live, alerts post to your alert channel &mdash; or stay sound-only if <b>Post alerts to Slack</b> is off.</div>
 
       <h2 style="font-size:13px;margin-top:16px">Reset to defaults</h2>
       <div class="hint">Settings live in your <b>Documents\DriverAssistant</b> folder, so copying or updating the app folder never overwrites them. Resetting deletes that database and starts fresh — tokens, channels, prompts, history and alerts are gone, and the app keeps running with factory defaults (dry-run ON).</div>
@@ -882,7 +882,7 @@ async function loadSettings() {
   $('slack-bot-token-display').textContent = s.slack_bot_token_set ? s.slack_bot_token_masked : 'not set';
   $('posting-bot-fallback').checked = !!s.posting_bot_fallback;
   $('dry-run').checked = !!s.dry_run;
-  updateModeBadge(s.dry_run);
+  updateModeBadge(s.dry_run, s.alert_post_enabled !== false);
   $('thinking').checked = s.thinking !== false;
   $('thinking-effort').value = s.thinking_effort || 'medium';
   thinkingEffortEnabled();
@@ -969,10 +969,18 @@ async function loadSettings() {
     </div>`;
   }).join('');
 }
-function updateModeBadge(dry) {
+function updateModeBadge(dry, postEnabled) {
   const b = $('mode-badge');
-  b.textContent = dry ? 'DRY RUN' : 'LIVE (posting disabled)';
-  b.className = 'badge ' + (dry ? 'dry' : 'off');
+  if (dry) {
+    b.textContent = 'DRY RUN';
+    b.className = 'badge dry';
+  } else if (postEnabled === false) {
+    b.textContent = 'LIVE (sound only)';
+    b.className = 'badge dry';
+  } else {
+    b.textContent = 'LIVE';
+    b.className = 'badge live';
+  }
 }
 async function saveSlackToken() {
   const t = $('slack-token').value.trim();
@@ -1053,7 +1061,7 @@ async function saveDryRun() {
   const dry = $('dry-run').checked;
   await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({dry_run: dry})});
-  updateModeBadge(dry);
+  updateModeBadge(dry, $('alert-post-enabled').checked);
 }
 async function resetDefaults() {
   if (!confirm('Reset ALL settings to defaults?\n\n' +
@@ -1136,6 +1144,7 @@ async function saveAlertPostEnabled() {
   const on = $('alert-post-enabled').checked;
   await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({alert_post_enabled: on})});
+  updateModeBadge($('dry-run').checked, on);
   alert(on ? 'Alerts will be posted to Slack'
            : 'Sound-only mode: alerts fire with the sound alarm but nothing is posted to Slack');
 }
