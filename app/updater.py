@@ -195,7 +195,7 @@ def update_gates() -> dict:
 # ---------------- detached updater script ----------------
 
 def _bat_path(root: str) -> Optional[str]:
-    """The launcher .bat inside the repo (used to restart after update)."""
+    """The launcher .bat inside the repo (fallback relaunch path only)."""
     for name in os.listdir(root):
         if name.lower().endswith(".bat") and "driver assistant" in name.lower():
             return os.path.join(root, name)
@@ -206,11 +206,13 @@ def _bat_path(root: str) -> Optional[str]:
 def write_update_script() -> dict:
     """Write the detached updater script + state file into the data dir and
     launch it. The script: waits for this process to exit, fast-forwards the
-    repo, refreshes requirements if changed, restarts via the .bat, and writes
-    the outcome to update_result.json (read on next start). The caller closes
-    the app right after this returns, so the script ALWAYS restarts the app —
-    even when the pull fails — and logs every step to %TEMP% (same log file as
-    the launcher helper, so one file explains every update attempt). Never raises."""
+    repo, refreshes requirements if changed, RESTARTS THE APP DIRECTLY
+    (desktop.py with this same interpreter — no .bat, no shell, no file-lock
+    waits), and writes the outcome to update_result.json (read on next start).
+    The caller closes the app right after this returns, so the script ALWAYS
+    restarts the app — even when the pull fails — and logs every step to %TEMP%
+    (same log file as the launcher helper, so one file explains every update
+    attempt). Never raises."""
     root = repo_root()
     if not root or not _is_repo(root):
         return {"ok": False, "error": "This copy is not a git repository."}
@@ -218,6 +220,7 @@ def write_update_script() -> dict:
     script = os.path.join(DATA_DIR, "update_apply.ps1")
     state = os.path.join(DATA_DIR, UPDATE_STATE_NAME)
     bat = _bat_path(root)
+    desktop = os.path.join(root, "desktop.py")
     req_backup = os.path.join(DATA_DIR, "requirements.before.txt")
     git_dir = _git_dir(root)
     py = sys.executable
@@ -235,6 +238,7 @@ def write_update_script() -> dict:
             f"$reqBackup = '{req_backup}'",
             f"$py = '{py}'",
             f"$bat = '{bat or ''}'",
+            f"$desktop = '{desktop}'",
             f"$log = '{log}'",
             "function Log($msg) {",
             "  \"{0} {1}\" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $msg | Add-Content -LiteralPath $log -Encoding UTF8",
@@ -247,6 +251,7 @@ def write_update_script() -> dict:
             "    # (json.load chokes on a BOM), matching the launcher helper.",
             "    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)",
             "    [System.IO.File]::WriteAllText($state, $json, $utf8NoBom)",
+            "    Log ('state written: ' + $status)",
             "  } catch { Log ('could not write state: ' + $_.Exception.Message) }",
             "}",
             "Log 'in-app updater started'",
@@ -274,11 +279,20 @@ def write_update_script() -> dict:
             "} else {",
             "  Write-State 'failed' ('git pull --ff-only failed (exit ' + $exit + ' - reopening on the current version.')",
             "}",
+            "# RESTART THE APP DIRECTLY — desktop.py with this same interpreter.",
+            "# No .bat, no shell, no file-lock waits: the window opens immediately",
+            "# and every step is logged. The .bat is only a last-resort fallback.",
+            "if (Test-Path $desktop) {",
+            "  Log ('restarting app directly: ' + $py + ' ' + $desktop)",
+            "  Start-Process -FilePath $py -ArgumentList '\"' + $desktop + '\"' -WorkingDirectory $root",
+            "} elseif ($bat) {",
+            "  Log ('restarting via launcher: ' + $bat)",
+            "  Start-Process -FilePath $bat -WorkingDirectory $root",
+            "} else {",
+            "  Log 'no restart path found - app stays closed'",
+            "}",
+            "exit 0",
         ]
-        if bat:
-            lines.append("Log ('relaunching ' + $bat)")
-            lines.append(f"Start-Process -FilePath '{bat}' -WorkingDirectory $root")
-        lines.append("exit 0")
         with open(script, "w", encoding="utf-8") as fh:
             fh.write("\n".join(lines) + "\n")
         flags = 0
