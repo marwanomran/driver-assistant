@@ -1126,10 +1126,39 @@ async function applyUpdate() {
     const r = await fetch('/api/update/apply', {method: 'POST'});
     const j = await r.json();
     if (!r.ok || j.ok === false) throw new Error(j.error || 'update failed');
-    $('update-result').textContent = j.message || 'Update started — the app will close and reopen.';
+    $('update-result').textContent = (j.message || 'Update started — the app will close and reopen.') +
+      ' Waiting for the app to come back…';
+    await waitForServer();
   } catch (e) {
     $('update-result').textContent = 'Update failed: ' + e.message;
     btn.disabled = false;
+  }
+}
+
+// After "Update now" the app closes itself; the updater pulls, then reopens it.
+// Poll until the server answers again and reload into the NEW version. (In the
+// desktop window the window simply closes and the relaunch opens a new one —
+// this polling matters for browser-fallback mode, where the tab would
+// otherwise sit on a dead connection forever.)
+async function waitForServer() {
+  const start = Date.now();
+  while (true) {
+    await new Promise(res => setTimeout(res, 2000));
+    try {
+      const r = await fetch('/api/update/status', {cache: 'no-store'});
+      if (r.ok) { location.reload(); return; }
+    } catch (e) { /* server still down — keep waiting */ }
+    const elapsed = Date.now() - start;
+    if (elapsed > 600000) {
+      $('update-result').textContent = 'The app did not come back within 10 minutes. ' +
+        'Please start it again from the launcher — update details are in ' +
+        'driver-assistant-selfupdate.log in the Windows Temp folder.';
+      return;
+    }
+    if (elapsed > 180000) {
+      $('update-result').textContent = 'Update is taking longer than usual — still working… ' +
+        'If the app does not reopen on its own, start it again from the launcher.';
+    }
   }
 }
 

@@ -8,6 +8,7 @@ import glob
 import json
 import os
 import re
+import threading
 import time
 from typing import Optional
 
@@ -216,7 +217,9 @@ async def _shutdown():
 
 @app.get("/")
 async def index():
-    return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+    # no-store: after a self-update the browser must never serve a stale page.
+    return FileResponse(os.path.join(STATIC_DIR, "index.html"),
+                        headers={"Cache-Control": "no-store"})
 
 
 # ---------------- settings ----------------
@@ -532,22 +535,27 @@ async def update_status():
 
 @app.post("/api/update/check")
 async def update_check():
-    """Force a fresh check (ignores the throttle)."""
+    """Force a fresh check (ignores the throttle). Returns the same
+    {version, status} envelope as GET /api/update/status so the UI's single
+    parser handles both endpoints."""
+    ver = updater.version_string()
     status = updater.check(force=True)
     if status.get("status") == "update":
         await feed.publish("update", status.get("message", "Update available"), status)
     elif status.get("status") == "diverged":
         await feed.publish("update", status.get("message", "Update blocked"), status)
-    return status
+    return {"version": ver, "status": status}
 
 
 @app.post("/api/update/apply")
 async def update_apply():
     """Run safety gates, then hand off to the detached updater script.
 
-    Notify-only by design: the app does NOT restart on its own. When the user
-    clicks Update now, the gates must pass (clean tree, fast-forward, no local
-    divergence) before the updater script is launched; the app then closes."""
+    When the user clicks Update now, the gates must pass (clean tree,
+    fast-forward, no local divergence) before the updater script is launched;
+    the app then closes so the script can fast-forward safely and reopens it
+    via the launcher .bat. The delay before closing lets this response reach
+    the browser first."""
     gates = updater.update_gates()
     if not gates.get("ok"):
         await feed.publish("update", f"Update blocked: {gates.get('reason', 'unknown')}", gates)
@@ -557,7 +565,19 @@ async def update_apply():
         await feed.publish("update", f"Update failed: {result.get('error', 'unknown')}", result)
         return JSONResponse(status_code=500, content={"ok": False, "error": result.get("error")})
     await feed.publish("update", "Update started — the app will close, update, and reopen.", result)
+    threading.Timer(1.5, _close_for_update).start()
     return {"ok": True, "message": result.get("message", "Update started.")}
+
+
+def _close_for_update() -> None:
+    """Exit the process so the detached updater can fast-forward the repo.
+    os._exit is deliberate: SQLite is crash-safe, the updater relaunches the
+    app via the .bat seconds later, and no graceful path also works in
+    browser-fallback mode (there is no window to close)."""
+    try:
+        os._exit(0)
+    except Exception:
+        pass
 
 
 # ---------------- alert sound ----------------
