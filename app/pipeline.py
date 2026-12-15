@@ -241,6 +241,15 @@ DEFAULT_THREAD_SCAN_INTERVAL = 60   # seconds between thread-reply scans
 DEFAULT_THREAD_SCAN_DEPTH = 5       # recent threads scanned per channel
 THREAD_ACTIVE_WINDOW = 24 * 3600    # only threads active in the last 24h are scanned
 
+# Slack errors meaning our credentials are rejected outright. Retrying the
+# remaining channels in the same cycle is pointless AND burns the rate-limit
+# budget (the usual cause of a later 'ratelimited' error from scans).
+_AUTH_DEAD_MARKERS = ("invalid_auth", "token_revoked", "not_authed")
+
+
+def _auth_dead_error(e: Exception) -> bool:
+    return any(m in str(e) for m in _AUTH_DEAD_MARKERS)
+
 
 class Pipeline:
     def __init__(self):
@@ -735,6 +744,16 @@ class Pipeline:
                         f"non-driver message(s)"
                         + (f" (driver: {driver})" if driver else ""))
             except Exception as e:
+                if _auth_dead_error(e):
+                    await feed.publish(
+                        "error",
+                        f"Slack rejected the stored credentials ({e}) — "
+                        "stopping this poll cycle so we don't burn the rate "
+                        "limit on every channel. Fix: open your Slack app → "
+                        "OAuth & Permissions → Reinstall to Workspace, copy "
+                        "the fresh xoxp token, paste it in Settings → Save, "
+                        "then Test.")
+                    break
                 await feed.publish("error",
                                    f"Channel {ch.get('name') or ch['id']}: {e}")
         await feed.publish("poll", f"Poll complete — {processed} new message(s)")
@@ -795,6 +814,14 @@ class Pipeline:
                         f"#{ch.get('name') or ch['id']}: {found} driver "
                         f"message(s) found in thread replies")
             except Exception as e:
+                if _auth_dead_error(e):
+                    await feed.publish(
+                        "error",
+                        f"Slack rejected the stored credentials ({e}) — "
+                        "stopping the thread scan so we don't burn the rate "
+                        "limit. Paste a fresh token (Reinstall to Workspace → "
+                        "OAuth & Permissions → copy → Settings → Save).")
+                    break
                 await feed.publish("error",
                                    f"Thread scan {ch.get('name') or ch['id']}: {e}")
         if processed:

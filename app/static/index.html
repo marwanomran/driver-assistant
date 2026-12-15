@@ -782,7 +782,7 @@ async function scanChannels(apply = false) {
   } catch (e) {
     if (btn) { btn.disabled = false; btn.textContent = 'Scan for driver channels'; }
     return alert(e.name === 'AbortError'
-      ? 'The scan timed out — Slack did not answer in time. Check the Slack token (Settings → Test) and try again.'
+      ? 'Slack did not answer in time — it may be rate limiting. Wait about 30 seconds and try once. (Your token is fine; this is just a pause.)'
       : 'Scan failed: ' + (e.message || e));
   }
   if (btn) { btn.disabled = false; btn.textContent = 'Scan for driver channels'; }
@@ -814,7 +814,7 @@ async function listAllChannels() {
   } catch (e) {
     if (btn) { btn.disabled = false; btn.textContent = 'List all channels'; }
     return alert(e.name === 'AbortError'
-      ? 'The channel list timed out — Slack did not answer in time. Check the Slack token (Settings → Test) and try again.'
+      ? 'Slack did not answer in time — it may be rate limiting. Wait about 30 seconds and try once. (Your token is fine; this is just a pause.)'
       : 'List failed: ' + (e.message || e));
   }
   if (btn) { btn.disabled = false; btn.textContent = 'List all channels'; }
@@ -1067,8 +1067,14 @@ async function testSlack() {
   const j = await r.json();
   let msg = j.ok ? `OK — ${j.user} @ ${j.team}\nScopes: ${(j.scopes||[]).join(', ')}`
              : 'Failed: ' + (j.error || '?');
+  if (j.ok && j.token_invalid)
+    msg += '\n\n⚠ Your stored token was REJECTED by Slack (invalid_auth) — '
+         + 'this OK came from your browser session fallback, not the token.\n'
+         + 'Fix: open your Slack app → OAuth & Permissions → "Reinstall to '
+         + 'Workspace", copy the fresh xoxp token, paste it in Settings → '
+         + 'Slack token → Save, then press Test again.';
   if (j.ok && j.write_scopes_present) msg += '\n⚠ write scopes present!';
-  if (j.ok && !j.list_scopes_present)
+  if (j.ok && !j.token_invalid && !j.list_scopes_present)
     msg += '\n⚠ No channels:read/groups:read — the "Scan for driver channels" button will fail. Reinstall the Slack app and copy the fresh token.';
   alert(msg);
 }

@@ -23,6 +23,19 @@ from . import db
 
 MAX_BUBBLES = 100   # keep the most recent N message bubbles
 MAX_EVENTS = 300    # keep the most recent N system events
+# A dead/half-open WebSocket client can block ws.send_text indefinitely.
+# Cap each send so one bad client never stalls the whole feed (publish/
+# update_bubble hold _lock across the sends).
+_WS_SEND_TIMEOUT = 5
+
+
+async def _send(ws: WebSocket, payload: str) -> bool:
+    """Send one frame; False means the client is dead — drop it."""
+    try:
+        await asyncio.wait_for(ws.send_text(payload), timeout=_WS_SEND_TIMEOUT)
+        return True
+    except Exception:
+        return False
 
 
 class ActivityFeed:
@@ -57,9 +70,7 @@ class ActivityFeed:
                 self._history = self._history[-self._history_size:]
             dead = []
             for ws in list(self._clients):
-                try:
-                    await ws.send_text(json.dumps(event))
-                except Exception:
+                if not await _send(ws, json.dumps(event)):
                     dead.append(ws)
             for ws in dead:
                 self._clients.discard(ws)
@@ -99,9 +110,7 @@ class ActivityFeed:
                      "bubble": dict(bubble), "ts": time.time()}
             dead = []
             for ws in list(self._clients):
-                try:
-                    await ws.send_text(json.dumps(event))
-                except Exception:
+                if not await _send(ws, json.dumps(event)):
                     dead.append(ws)
             for ws in dead:
                 self._clients.discard(ws)

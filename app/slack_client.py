@@ -70,9 +70,23 @@ def clear_session() -> None:
         pass
 
 
+# Hard deadline for ONE Slack call path (token OR session). Slack's
+# Retry-After on ratelimited is usually 30s+; honoring it (or retrying with
+# long sleeps) made scans hang for minutes. We fail fast instead so every
+# endpoint answers quickly with a clear error rather than hanging the UI.
+_CALL_PATH_TIMEOUT = 8    # seconds per auth path
+_RATE_RETRY_WAIT = 2      # seconds; single brief retry on ratelimited
+_MAX_PAGES = 15           # page cap for conversations.list pagination
+
+
 async def _call(client: httpx.AsyncClient, method: str, headers: dict,
-                params: dict, retries: int = 4) -> dict:
-    """GET a Slack API method, honoring Retry-After / ratelimited responses."""
+                params: dict, retries: int = 3) -> dict:
+    """GET a Slack API method.
+
+    Fails fast on ratelimited: Slack's Retry-After is typically 30s+, so
+    retrying with long sleeps only hangs the UI. One brief retry covers a
+    momentary burst; anything longer surfaces a clear error instead.
+    """
     for attempt in range(retries):
         r = await client.get(f"{SLACK_API}/{method}", headers=headers, params=params)
         try:
@@ -86,13 +100,28 @@ async def _call(client: httpx.AsyncClient, method: str, headers: dict,
                 f"{method} returned non-JSON HTTP {r.status_code}: {excerpt}")
         if data.get("ok"):
             return data
-        if data.get("error") == "ratelimited" and attempt < retries - 1:
-            retry_after = r.headers.get("Retry-After")
-            wait = float(retry_after) if retry_after else min(2 ** attempt * 2, 32)
-            await asyncio.sleep(wait)
+        err = data.get("error") or f"{method} failed"
+        if err == "ratelimited" and attempt == 0:
+            await asyncio.sleep(_RATE_RETRY_WAIT)
             continue
-        raise RuntimeError(data.get("error", f"{method} failed"))
+        if err == "ratelimited":
+            raise RuntimeError(
+                f"{method}: ratelimited by Slack (wait ~30s and try again)")
+        raise RuntimeError(err)
     raise RuntimeError(f"{method} failed after {retries} retries")
+
+
+async def _call_bounded(client: httpx.AsyncClient, method: str, headers: dict,
+                        params: dict) -> dict:
+    """_call with a hard deadline — never hangs, always raises."""
+    try:
+        return await asyncio.wait_for(
+            _call(client, method, headers, params),
+            timeout=_CALL_PATH_TIMEOUT)
+    except asyncio.TimeoutError:
+        raise RuntimeError(
+            f"{method} timed out after {_CALL_PATH_TIMEOUT}s "
+            "(Slack is rate limiting or not responding)")
 
 
 class SlackReadOnlyClient:
@@ -122,7 +151,7 @@ class SlackReadOnlyClient:
         """Call a read method with the token, falling back to the
         captured browser session when the token lacks scopes."""
         try:
-            return await _call(client, method, self._headers_now(), params)
+            return await _call_bounded(client, method, self._headers_now(), params)
         except RuntimeError as e:
             sess = get_session()
             if (sess and not self._use_session
@@ -130,8 +159,8 @@ class SlackReadOnlyClient:
                                    "invalid_auth", "token_revoked",
                                    "not_authed")):
                 self._use_session = True
-                return await _call(client, method,
-                                   self._headers_now(), params)
+                return await _call_bounded(client, method,
+                                           self._headers_now(), params)
             raise
 
     async def auth_test(self) -> dict:
@@ -146,10 +175,15 @@ class SlackReadOnlyClient:
                 return {"ok": False, "error": str(e)}
 
     async def list_channels(self) -> list[dict]:
-        """List all public+private channels the token can see."""
+        """List all public+private channels the token can see.
+
+        Page-capped (_MAX_PAGES) so a large workspace — or a cursor that never
+        clears — can never spin forever; each page is also deadline-capped via
+        _call_bounded. Ratelimited pages fail fast in _call.
+        """
         out, cursor = [], ""
         async with httpx.AsyncClient(timeout=20) as c:
-            while True:
+            for _page in range(_MAX_PAGES):
                 params = {"limit": 200, "types": "public_channel,private_channel",
                           "exclude_archived": True}
                 if cursor:

@@ -1073,6 +1073,16 @@ def _scan_error_msg(e: Exception) -> str:
     added (Slack freezes scopes at install time).
     """
     msg = str(e)
+    if "timed out" in msg:
+        return ("Slack did not respond in time. Wait about a minute and try "
+                "again. If it keeps happening, press Test in Settings to "
+                "confirm your token is valid.")
+    if "ratelimited" in msg:
+        return ("Slack is rate limiting channel listings — too many "
+                "'Scan' / 'List all' requests in a short window (each one "
+                "pages through every channel in the workspace). Wait about 30 "
+                "seconds, then press it once. Your token is fine; this just "
+                "needs a short pause.")
     if "invalid_auth" in msg:
         return ("Slack rejected the stored token (invalid_auth). It is a user "
                 "token (xoxp), and the scan uses your user scopes — so the "
@@ -1104,6 +1114,20 @@ def _imported_channel_fallback():
     return {"channels": chans, "via": "browser-page", "imported_at": rec.get("ts")}
 
 
+# Server-side hard cap on channel-listing operations. The UI aborts at 30s;
+# this guarantees a JSON answer (with a clear error) BEFORE that, so buttons
+# never hang silently. 20s leaves headroom under the UI's 30s abort.
+SLACK_OP_TIMEOUT = 20
+
+
+async def _bounded(coro):
+    """Run a Slack operation under SLACK_OP_TIMEOUT; convert to a clean error."""
+    try:
+        return await asyncio.wait_for(coro, timeout=SLACK_OP_TIMEOUT)
+    except asyncio.TimeoutError:
+        raise RuntimeError(f"Slack call timed out after {SLACK_OP_TIMEOUT}s")
+
+
 @app.post("/api/channels/list-all")
 async def list_all_channels():
     """List every channel the user can see.
@@ -1123,7 +1147,7 @@ async def list_all_channels():
                             status_code=400)
     try:
         client = SlackReadOnlyClient(token)
-        chans = await client.list_channels()
+        chans = await _bounded(client.list_channels())
         await feed.publish("scan", f"Listed {len(chans)} visible channel(s)")
         return {"ok": True,
                 "channels": _with_driver(
@@ -1206,7 +1230,7 @@ async def scan_channels():
                             status_code=400)
     try:
         client = SlackReadOnlyClient(token)
-        found = await client.scan_5digit_channels()
+        found = await _bounded(client.scan_5digit_channels())
         await feed.publish("scan", f"Scan found {len(found)} channel(s) starting with 5 digits")
         return {"ok": True,
                 "channels": [{"id": c["id"], "name": c["name"],
@@ -1229,7 +1253,7 @@ async def scan_apply(payload: dict):
     only = payload.get("names")  # optional filter
     try:
         client = SlackReadOnlyClient(token)
-        found = await client.scan_5digit_channels()
+        found = await _bounded(client.scan_5digit_channels())
         existing = {c["id"]: c for c in db.list_channels()}
         added = 0
         for c in found:
@@ -1264,13 +1288,20 @@ async def test_slack():
         scopes = auth.get("scopes", [])
         write_scopes = [s for s in scopes if s.startswith(("chat:", "channels:write",
                                                            "incoming"))]
+        # used_session=True means the stored token was REJECTED (invalid_auth)
+        # and this answer came from the captured browser session instead —
+        # surface that so Test doesn't silently mask a dead token.
         result = {"ok": True, "team": auth.get("team"), "user": auth.get("user"),
                   "scopes": scopes, "write_scopes_present": bool(write_scopes),
+                  "token_invalid": client.used_session,
+                  "used_session": client.used_session,
                   "list_scopes_present": any(
                       s in scopes for s in ("channels:read", "groups:read"))}
-        await feed.publish("slack-test",
-                           f"Slack auth OK ({auth.get('user')})"
-                           + (" — WARNING: write scopes present" if write_scopes else ""))
+        note = (f"Slack auth OK ({auth.get('user')}) — via browser session; "
+                "stored token was rejected" if client.used_session
+                else f"Slack auth OK ({auth.get('user')})"
+                     + (" — WARNING: write scopes present" if write_scopes else ""))
+        await feed.publish("slack-test", note)
         return result
     except Exception as e:
         await feed.publish("error", f"Slack test failed: {e}")
