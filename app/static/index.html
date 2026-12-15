@@ -210,9 +210,9 @@
   .review-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px;
                  border-bottom: 1px solid var(--border); background: var(--panel2); }
   .review-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
-  #manual-modal, #update-modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
+  #manual-modal, #update-modal, #sanitize-modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
                   align-items: center; justify-content: center; z-index: 60; }
-  #manual-modal.open, #update-modal.open { display: flex; }
+  #manual-modal.open, #update-modal.open, #sanitize-modal.open { display: flex; }
   #manual-text, #update-notes { width: 100%; resize: vertical; }
   /* knowledge vault tab */
   .k-card { border: 1px solid var(--border); border-radius: 10px; background: var(--panel2);
@@ -262,6 +262,7 @@
       <button data-tab="alerts" onclick="tab('alerts')">Alerts <span id="alert-badge" class="badge alert-n" style="display:none;margin-left:4px;font-size:10px">0</span></button>
       <button data-tab="history" onclick="tab('history')">History</button>
       <button data-tab="knowledge" onclick="tab('knowledge')">Knowledge</button>
+      <button data-tab="hub" onclick="tab('hub')">Hub</button>
     </div>
 
     <div class="tabpane active" id="pane-channels">
@@ -389,17 +390,21 @@
       <div class="hint">Go-live requires morning approval. Once live, alerts post to your alert channel &mdash; or stay sound-only if <b>Post alerts to Slack</b> is off.</div>
 
       <h2 style="font-size:13px;margin-top:16px">Knowledge Vault &amp; sync<button class="hlp" onclick="openHelp('knowledge')" title="Knowledge Vault & sync">?</button></h2>
-      <div class="hint">Your name appears in the change log when you create or update knowledge cards. The sync domain is where knowledge cards are shared from (future centralized hub).</div>
+      <div class="hint">Your name appears in the change log when you create or update knowledge cards. To share cards with your home hub: add a machine on the hub (Hub tab &rarr; Admin), paste the token it shows <b>once</b> below, set the hub's address, then tick sync. Press <b>Sync now</b> on the Knowledge tab to push/pull manually.</div>
       <div class="row">
         <input id="user-name" class="grow" placeholder="Your name (for change logs)">
         <button class="small" onclick="saveUserName()">Save</button>
       </div>
       <div class="row" style="margin-top:8px">
-        <input id="sync-domain" class="grow" placeholder="Sync domain (e.g. https://knowledge.example.com)">
+        <input id="sync-domain" class="grow" placeholder="Hub address (e.g. http://192.168.1.20:8321)">
         <button class="small" onclick="saveSyncDomain()">Save</button>
       </div>
       <div class="row" style="margin-top:8px">
-        <label><input type="checkbox" id="sync-enabled" onchange="saveSyncEnabled()"> Enable sync — share knowledge cards with the domain above</label>
+        <input id="sync-token" class="grow" type="password" placeholder="Sync token (paste the token your hub issued — shown once)">
+        <button class="small" onclick="saveSyncToken()">Save</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label><input type="checkbox" id="sync-enabled" onchange="saveSyncEnabled()"> Enable sync — share knowledge cards with the hub above</label>
       </div>
       <div class="hint" id="sync-status">Sync is OFF — cards stay local only.</div>
 
@@ -487,6 +492,80 @@
       <h2 style="font-size:13px;margin-top:16px">Change log<button class="hlp" onclick="loadChangelog()" title="Refresh the change log">?</button></h2>
       <div class="hint">Who created, updated or deleted knowledge cards on this machine. Set your name in Settings so changes are attributed.</div>
       <div id="k-changelog"></div>
+      <h2 style="font-size:13px;margin-top:16px">Sync with the hub<button class="hlp" onclick="openHelp('hub')" title="How hub sync works">?</button></h2>
+      <div class="hint">Push your approved cards to your home hub, then pull the approved set back. Runs only when you press the button &mdash; never automatically. Needs sync ON + hub address + sync token in Settings.</div>
+      <div class="row" style="margin-top:6px">
+        <button class="small" id="k-sync-btn" onclick="syncNow()">Sync now</button>
+        <span id="k-sync-status" class="hint grow"></span>
+      </div>
+    </div>
+
+    <div class="tabpane" id="pane-hub">
+      <div class="row">
+        <span class="hint grow" id="hub-status-line">Loading hub status&hellip;</span>
+        <button class="small" onclick="loadHubStatus()" title="Refresh hub status">Refresh</button>
+        <button class="small ghost" id="hub-logout" style="display:none" onclick="hubLogout()">Log out</button>
+      </div>
+
+      <div id="hub-auth" style="display:none;margin-top:10px">
+        <div class="hint" id="hub-auth-hint"></div>
+        <div class="row" style="margin-top:6px">
+          <input id="hub-user" class="grow" placeholder="Username">
+          <input id="hub-pass" type="password" placeholder="Password" onkeydown="if (event.key === 'Enter') hubAuthSubmit()">
+        </div>
+        <div class="row" style="margin-top:6px">
+          <button class="primary small" id="hub-auth-btn" data-mode="login" onclick="hubAuthSubmit()">Log in</button>
+          <span id="hub-auth-status" class="hint grow"></span>
+        </div>
+      </div>
+
+      <div id="hub-main" style="display:none">
+        <h2 style="font-size:13px;margin-top:12px">Inbox &mdash; submissions from your machines<button class="hlp" onclick="openHelp('hub')" title="How the hub works">?</button></h2>
+        <div class="hint">Cards pushed from your machines land here. Nothing joins the hub vault until someone approves it. When two machines changed the same card, both versions are kept side by side &mdash; nothing is merged silently; you pick the version to keep.</div>
+        <div class="row">
+          <span id="hub-inbox-count" class="hint"></span>
+          <button class="small" onclick="loadHubInbox()">Refresh</button>
+        </div>
+        <div id="hub-inbox"></div>
+
+        <h2 style="font-size:13px;margin-top:16px">Duplicates &amp; sanitize<button class="hlp" onclick="openHelp('hub')" title="How sanitize works">?</button></h2>
+        <div class="hint">Find cards that teach substantially the same thing, then let the AI propose one merged card. <b>The AI never saves anything on its own</b> &mdash; you see a preview and press Apply to confirm. Merged-away originals are backed up under the vault's <code>trash</code> folder.</div>
+        <div class="row">
+          <button class="small" onclick="loadDuplicates()">Find duplicates</button>
+          <span class="hint grow">A single card can be sanitized too &mdash; use the Sanitize button on any card below.</span>
+        </div>
+        <div id="hub-dups"></div>
+
+        <h2 style="font-size:13px;margin-top:16px">Activity</h2>
+        <div class="hint">Everything that happened on the hub &mdash; card changes and inbox decisions, newest first.</div>
+        <div class="row">
+          <span id="hub-activity-count" class="hint"></span>
+          <button class="small" onclick="loadHubActivity()">Refresh</button>
+        </div>
+        <div id="hub-activity"></div>
+
+        <div id="hub-admin" style="display:none">
+          <h2 style="font-size:13px;margin-top:16px">Admin &mdash; accounts &amp; machines</h2>
+          <div class="hint">Accounts: <b>Viewer</b> reads activity; <b>Approver</b> also reviews the inbox and sanitize; <b>Admin</b> also manages accounts and machine tokens. A machine token is shown <b>once</b> &mdash; paste it into that machine's Settings &rarr; Knowledge Vault &amp; sync.</div>
+          <div class="row" style="margin-top:6px">
+            <input id="hub-new-user" placeholder="new username">
+            <input id="hub-new-pass" type="password" placeholder="password (6+ chars)">
+            <select id="hub-new-role" title="Role">
+              <option value="viewer">Viewer</option>
+              <option value="approver">Approver</option>
+              <option value="admin">Admin</option>
+            </select>
+            <button class="small" onclick="createHubUser()">Add account</button>
+          </div>
+          <div id="hub-users" style="margin-top:6px"></div>
+          <div class="row" style="margin-top:10px">
+            <input id="hub-new-machine" class="grow" placeholder="machine name (e.g. kitchen-pc)">
+            <button class="small" onclick="createHubMachine()">Add machine</button>
+          </div>
+          <div id="hub-machines" style="margin-top:6px"></div>
+          <div id="hub-admin-status" class="hint" style="margin-top:6px"></div>
+        </div>
+      </div>
     </div>
   </section>
 </main>
@@ -571,6 +650,25 @@
   </div>
 </div>
 
+<div id="sanitize-modal" onclick="if (event.target === this) closeSanitize()">
+  <div id="sanitize-box" class="review-box">
+    <div class="review-head">
+      <b>&#10024; Sanitize preview</b>
+      <span class="hint grow">Nothing is saved until you press Apply.</span>
+      <button class="small ghost" onclick="closeSanitize()">X close</button>
+    </div>
+    <div class="review-body">
+      <div id="sanitize-before" class="hint" style="margin-bottom:8px"></div>
+      <div id="sanitize-after"></div>
+      <div class="row">
+        <button class="primary small" id="sanitize-apply" onclick="applySanitize()">Apply &amp; merge away</button>
+        <button class="small ghost" onclick="closeSanitize()">Cancel</button>
+        <span id="sanitize-status" class="hint grow"></span>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script src="/vendor/cytoscape.min.js" defer></script>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -587,6 +685,7 @@ function tab(name) {
   if (name === 'prompt') loadPrompt();
   if (name === 'alerts') refreshAlerts();
   if (name === 'knowledge') loadKnowledge();
+  if (name === 'hub') loadHubStatus();
 }
 
 // ---------- activity feed (newest first: the top of the list is the latest) ----------
@@ -1099,6 +1198,7 @@ async function loadSettings() {
   $('user-name').value = s.user_name || '';
   $('sync-domain').value = s.sync_domain || '';
   $('sync-enabled').checked = s.sync_enabled === true;
+  _syncTokenSet = s.sync_token_set === true;
   updateSyncStatus(s.sync_enabled === true, s.sync_domain || '');
   refreshUpdateStatus(false);
 
@@ -1290,15 +1390,50 @@ async function saveSyncEnabled() {
   updateSyncStatus(enabled, $('sync-domain').value);
 }
 
+async function saveSyncToken() {
+  const token = ($('sync-token').value || '').trim();
+  const r = await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({sync_token: token})});
+  const j = await r.json();
+  if (!j.ok) return alert('Save failed: ' + (j.error || '?'));
+  $('sync-token').value = '';
+  _syncTokenSet = !!token;
+  updateSyncStatus($('sync-enabled').checked, $('sync-domain').value);
+}
+
+let _syncTokenSet = false;
+
 function updateSyncStatus(enabled, domain) {
   const el = $('sync-status');
   if (!el) return;
+  const tokenPart = _syncTokenSet ? 'token set' : 'NO TOKEN — paste the one your hub issued';
   if (enabled && domain) {
-    el.textContent = `Sync is ON — sharing with ${domain}`;
+    el.textContent = `Sync is ON — sharing with ${domain} (${tokenPart})`;
   } else if (enabled && !domain) {
-    el.textContent = 'Sync is ON but no domain set — cards stay local until you add a domain.';
+    el.textContent = 'Sync is ON but no hub address set — cards stay local until you add one.';
   } else {
-    el.textContent = 'Sync is OFF — cards stay local only.';
+    el.textContent = `Sync is OFF — cards stay local only. (${tokenPart})`;
+  }
+}
+
+async function syncNow() {
+  const el = $('k-sync-status');
+  const btn = $('k-sync-btn');
+  if (btn) btn.disabled = true;
+  el.textContent = 'Syncing…';
+  try {
+    const r = await fetch('/api/knowledge/sync', {method: 'POST'});
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'sync failed');
+    const p = j.push || {};
+    el.textContent = `Synced — pushed: ${p.queued || 0} new, ${p.updated || 0} updated, ` +
+      `${p.conflict || 0} conflicts, ${p.skipped || 0} unchanged · pulled ${j.pulled} card(s)` +
+      (j.skipped ? ` (${j.skipped} skipped — local copy newer)` : '');
+    loadKnowledge();
+  } catch (e) {
+    el.textContent = 'Sync failed: ' + e.message;
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -1733,6 +1868,7 @@ function renderKnowledgeList() {
         <span class="hint">${escapeHtml(c.updated || '')}</span>
         <button class="small ghost" onclick="toggleCard('${escapeHtml(c.id)}')">View</button>
         <button class="small ghost" onclick="openUpdate('${escapeHtml(c.id)}')">Update</button>
+        ${_hubCanSanitize ? `<button class="small ghost" onclick="sanitizePreview({card_id: '${escapeHtml(c.id)}'})" title="AI proposes a cleaner/merged version — preview first, nothing saves without confirmation">Sanitize</button>` : ''}
         <button class="small ghost" onclick="deleteCard('${escapeHtml(c.id)}')">Delete</button>
       </div>
       <div class="k-lessons">${lessons}</div>
@@ -1840,6 +1976,482 @@ async function loadKnowledgeGraph() {
     const cardEl = document.getElementById('kcard-' + id);
     if (cardEl) { cardEl.scrollIntoView({behavior: 'smooth', block: 'center'}); toggleCard(id); }
   });
+}
+
+// ---------- knowledge hub ----------
+// The SAME app on the home machine (DA_HUB_MODE=1) centralizes knowledge:
+// machines push approved cards, an approver/admin reviews them in the Hub
+// tab, machines pull the approved set back with "Sync now". Session tokens
+// live in localStorage so a refresh keeps you logged in (sessions last 7 days).
+let _hubSession = localStorage.getItem('hub_session') || '';
+let _hubUser = null;          // {username, role} or null
+let _hubMode = false;
+let _hubCanSanitize = false;  // logged in with approver+ on this machine
+let _sanitizeProposal = null; // {card_id, drop_ids, card} pending Apply
+
+function _hubFetch(path, opts = {}) {
+  const headers = Object.assign({}, opts.headers || {});
+  if (_hubSession) headers['X-Hub-Session'] = _hubSession;
+  if (opts.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+  return fetch(path, Object.assign({}, opts, {headers}));
+}
+
+async function refreshHubIdentity() {
+  // Lightweight: only who am I / am I allowed to sanitize. Run at startup so
+  // the Sanitize button on Knowledge cards appears without opening the Hub tab.
+  try {
+    const r = await _hubFetch('/api/hub/status');
+    const j = await r.json();
+    _hubMode = !!j.hub_mode;
+    _hubUser = j.session || null;
+    if (!_hubUser && _hubSession) {
+      _hubSession = '';
+      localStorage.removeItem('hub_session');
+    }
+    _hubCanSanitize = !!_hubUser &&
+      ['approver', 'admin'].includes(String(_hubUser.role || ''));
+  } catch (e) { /* offline — stay unknown */ }
+}
+
+async function loadHubStatus() {
+  const line = $('hub-status-line');
+  try {
+    const r = await _hubFetch('/api/hub/status');
+    const j = await r.json();
+    _hubMode = !!j.hub_mode;
+    _hubUser = j.session || null;
+    if (!_hubUser && _hubSession) {
+      _hubSession = '';
+      localStorage.removeItem('hub_session');
+    }
+    _hubCanSanitize = !!_hubUser &&
+      ['approver', 'admin'].includes(String(_hubUser.role || ''));
+
+    const sync = j.sync || {};
+    const parts = [_hubMode ? 'Hub mode — this machine IS the hub.'
+                            : 'Client machine.'];
+    parts.push(sync.enabled
+      ? `sync ON${sync.domain_set ? '' : ' (no hub address yet)'}` +
+        (sync.token_set ? ' · token set' : ' · NO TOKEN')
+      : 'sync off');
+    if (sync.last_sync) parts.push(`last sync ${sync.last_sync}`);
+    line.textContent = parts.join(' · ');
+
+    if (_hubUser) {
+      $('hub-auth').style.display = 'none';
+      $('hub-main').style.display = 'block';
+      $('hub-logout').style.display = '';
+      const isAdmin = _hubUser.role === 'admin';
+      $('hub-admin').style.display = isAdmin ? 'block' : 'none';
+      loadHubInbox();
+      loadHubActivity();
+      if (isAdmin) { loadHubUsers(); loadHubMachines(); }
+    } else {
+      $('hub-main').style.display = 'none';
+      $('hub-logout').style.display = 'none';
+      $('hub-auth').style.display = 'block';
+      const btn = $('hub-auth-btn');
+      if (j.setup_needed) {
+        btn.dataset.mode = 'setup';
+        btn.textContent = 'Create admin account';
+        $('hub-auth-hint').innerHTML =
+          'First run on a hub machine: create the <b>admin</b> account ' +
+          '(username + password of at least 6 characters). You can add more ' +
+          'accounts and machines later from the Admin section.';
+      } else {
+        btn.dataset.mode = 'login';
+        btn.textContent = 'Log in';
+        $('hub-auth-hint').innerHTML = _hubMode
+          ? 'Log in to review submissions and manage the hub.'
+          : 'This machine is not in hub mode. Log in here only if you keep a ' +
+            'local hub account for Sanitize on this machine.';
+      }
+      $('hub-auth-status').textContent = '';
+    }
+  } catch (e) {
+    line.textContent = 'Hub status unavailable: ' + e.message;
+  }
+}
+
+async function hubAuthSubmit() {
+  const btn = $('hub-auth-btn');
+  const status = $('hub-auth-status');
+  const username = ($('hub-user').value || '').trim();
+  const password = $('hub-pass').value || '';
+  if (!username || !password) { status.textContent = 'Enter username and password.'; return; }
+  btn.disabled = true;
+  status.textContent = btn.dataset.mode === 'setup' ? 'Creating admin…' : 'Logging in…';
+  try {
+    const r = await fetch(btn.dataset.mode === 'setup' ? '/api/hub/setup' : '/api/hub/login',
+      {method: 'POST', headers: {'Content-Type': 'application/json'},
+       body: JSON.stringify({username, password})});
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'login failed');
+    _hubSession = j.session;
+    localStorage.setItem('hub_session', _hubSession);
+    $('hub-pass').value = '';
+    status.textContent = '';
+    loadHubStatus();
+  } catch (e) {
+    status.textContent = 'Error: ' + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function hubLogout() {
+  try { await _hubFetch('/api/hub/logout', {method: 'POST'}); } catch (e) { /* fine */ }
+  _hubSession = '';
+  _hubUser = null;
+  _hubCanSanitize = false;
+  localStorage.removeItem('hub_session');
+  loadHubStatus();
+}
+
+// ---- inbox ----
+
+async function loadHubInbox() {
+  const el = $('hub-inbox');
+  if (!el) return;
+  try {
+    const r = await _hubFetch('/api/hub/inbox?status=pending');
+    if (r.status === 403) {
+      el.innerHTML = '<div class="hint" style="padding:6px">Your role (Viewer) cannot review the inbox — ask an admin for Approver.</div>';
+      $('hub-inbox-count').textContent = '';
+      return;
+    }
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'inbox failed');
+    const entries = j.entries || [];
+    $('hub-inbox-count').textContent = entries.length
+      ? `${entries.length} pending submission${entries.length === 1 ? '' : 's'}`
+      : 'Inbox is empty — cards pushed from your machines appear here.';
+    if (!entries.length) { el.innerHTML = ''; return; }
+    el.innerHTML = entries.map(renderInboxEntry).join('');
+  } catch (e) {
+    el.innerHTML = `<div class="hint" style="padding:6px">Inbox unavailable: ${escapeHtml(e.message)}</div>`;
+  }
+}
+
+function _revLessons(card) {
+  return (card.lessons || []).map(l => `<div>• ${escapeHtml(l)}</div>`).join('')
+    || '<i>(no lessons)</i>';
+}
+
+function renderInboxEntry(entry) {
+  const revs = entry.revisions || [];
+  const latest = revs[revs.length - 1] || {};
+  const card = latest.card || {};
+  const conflict = !!entry.conflict;
+  const chips = [
+    conflict ? '<span class="chip chip-alert">CONFLICT — pick a version</span>' : '',
+    entry.conflict_with_approved
+      ? '<span class="chip chip-alert">changed an approved card</span>' : '',
+  ].join('');
+  const revBtns = revs.map((rv, i) =>
+    `<button class="small ${i === revs.length - 1 ? 'primary' : 'ghost'}" ` +
+    `onclick="approveRevision('${escapeHtml(entry.card_id)}', ${i})" ` +
+    `title="Approve this version — the others stay in the inbox">Approve v${i + 1}</button>`
+  ).join(' ');
+  const sideBySide = conflict ? `
+    <details style="margin-top:8px">
+      <summary class="hint" style="cursor:pointer">Compare ${revs.length} versions side by side</summary>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:8px">
+        ${revs.map((rv, i) => `
+          <div style="flex:1;min-width:240px;border:1px solid var(--border);border-radius:8px;padding:8px">
+            <div class="hint" style="margin-bottom:4px">v${i + 1} · ${escapeHtml(rv.machine || '?')} · ${escapeHtml(rv.user || '?')} · ${escapeHtml(rv.ts || '')}</div>
+            <b>${escapeHtml((rv.card || {}).title || entry.card_id)}</b>
+            <div class="k-lessons">${_revLessons(rv.card || {})}</div>
+            ${(rv.card || {}).user_notes ? `<div class="hint" style="margin-top:4px">Notes: ${escapeHtml(rv.card.user_notes)}</div>` : ''}
+          </div>`).join('')}
+      </div>
+    </details>` : '';
+  return `<div class="k-card">
+    <div class="k-head">
+      <b>${escapeHtml(card.title || entry.card_id)}</b>
+      ${chips}
+      <span class="grow"></span>
+      <span class="hint">${escapeHtml(entry.received || '')} · from ${escapeHtml(latest.machine || '?')}${latest.user ? ' by ' + escapeHtml(latest.user) : ''}</span>
+      ${revBtns}
+      <button class="small ghost" onclick="rejectEntry('${escapeHtml(entry.card_id)}')">Reject</button>
+    </div>
+    <div class="k-lessons">${_revLessons(card)}</div>
+    ${revs.length > 1 ? `<div class="hint" style="margin-top:4px">${revs.length} versions on file — approving one keeps the others in the inbox (reversible).</div>` : ''}
+    ${sideBySide}
+  </div>`;
+}
+
+async function approveRevision(cardId, revision) {
+  if (!confirm('Approve this version into the hub vault? The other versions stay in the inbox.')) return;
+  try {
+    const r = await _hubFetch('/api/hub/inbox/' + encodeURIComponent(cardId) + '/approve',
+      {method: 'POST', body: JSON.stringify({revision})});
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'approve failed');
+    loadHubInbox();
+    loadHubActivity();
+  } catch (e) {
+    alert('Approve failed: ' + e.message);
+  }
+}
+
+async function rejectEntry(cardId) {
+  const reason = prompt('Reject this submission? (optional reason)', '');
+  if (reason === null) return;
+  try {
+    const r = await _hubFetch('/api/hub/inbox/' + encodeURIComponent(cardId) + '/reject',
+      {method: 'POST', body: JSON.stringify({reason})});
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'reject failed');
+    loadHubInbox();
+    loadHubActivity();
+  } catch (e) {
+    alert('Reject failed: ' + e.message);
+  }
+}
+
+// ---- duplicates & sanitize ----
+
+async function loadDuplicates() {
+  const el = $('hub-dups');
+  try {
+    const r = await _hubFetch('/api/hub/duplicates');
+    if (r.status === 403) {
+      el.innerHTML = '<div class="hint" style="padding:6px">Your role (Viewer) cannot use Sanitize — ask an admin for Approver.</div>';
+      return;
+    }
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'duplicates failed');
+    const clusters = j.clusters || [];
+    if (!clusters.length) {
+      el.innerHTML = '<div class="hint" style="padding:6px">No duplicate cards found — every card looks distinct.</div>';
+      return;
+    }
+    el.innerHTML = clusters.map(group => {
+      const ids = group.map(c => escapeHtml(c.id));
+      const rows = group.map(c =>
+        `<div class="row" style="padding:3px 0"><span class="chip">${escapeHtml(c.category || 'Other')}</span> ` +
+        `<b>${escapeHtml(c.title || c.id)}</b> <span class="hint">${escapeHtml(c.updated || '')}</span></div>`).join('');
+      return `<div class="k-card">
+        <div class="k-head">
+          <b>${group.length} cards that teach substantially the same thing</b>
+          <span class="grow"></span>
+          <button class="small" onclick='sanitizePreview({cluster: ${JSON.stringify(ids)}})'>Sanitize this group</button>
+        </div>
+        ${rows}
+      </div>`;
+    }).join('');
+  } catch (e) {
+    el.innerHTML = `<div class="hint" style="padding:6px">Duplicate search unavailable: ${escapeHtml(e.message)}</div>`;
+  }
+}
+
+async function sanitizePreview(payload) {
+  const status = $('sanitize-status');
+  status.textContent = '';
+  $('sanitize-after').innerHTML = '<div class="hint">The AI is proposing a merged card… (a few seconds)</div>';
+  $('sanitize-before').textContent = '';
+  $('sanitize-apply').disabled = true;
+  $('sanitize-modal').classList.add('open');
+  try {
+    const r = await _hubFetch('/api/hub/sanitize/preview',
+      {method: 'POST', body: JSON.stringify(payload)});
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'preview failed');
+    const proposed = j.proposed || {};
+    const before = j.before || [];
+    const keepId = proposed.id || '';
+    _sanitizeProposal = {
+      card_id: keepId,
+      drop_ids: before.map(b => b.id).filter(id => id && id !== keepId),
+      card: proposed,
+    };
+    $('sanitize-before').innerHTML =
+      '<b>Before:</b> ' + before.map(b => escapeHtml(b.title || b.id)).join(', ');
+    const lessons = (proposed.lessons || []).map(l => `<div>• ${escapeHtml(l)}</div>`).join('');
+    $('sanitize-after').innerHTML = `<div class="k-card">
+      <div class="k-head"><b>${escapeHtml(proposed.title || keepId)}</b>
+        <span class="chip">${escapeHtml(proposed.category || 'Other')}</span></div>
+      <div class="k-lessons">${lessons}</div>
+      ${_sanitizeProposal.drop_ids.length
+        ? `<div class="hint" style="margin-top:6px">Applying merges away: ${_sanitizeProposal.drop_ids.map(escapeHtml).join(', ')} (backed up to the vault's trash first).</div>`
+        : '<div class="hint" style="margin-top:6px">This rewrites the card in place.</div>'}
+    </div>`;
+    $('sanitize-apply').disabled = false;
+    status.textContent = j.warning || '';
+  } catch (e) {
+    $('sanitize-after').innerHTML = '';
+    status.textContent = 'Error: ' + e.message;
+  }
+}
+
+function closeSanitize() {
+  $('sanitize-modal').classList.remove('open');
+  _sanitizeProposal = null;
+}
+
+async function applySanitize() {
+  if (!_sanitizeProposal) return;
+  if (!confirm('Apply the sanitized card? The merged-away originals are backed up to the vault\'s trash folder first.')) return;
+  $('sanitize-apply').disabled = true;
+  try {
+    const r = await _hubFetch('/api/hub/sanitize/apply',
+      {method: 'POST', body: JSON.stringify(_sanitizeProposal)});
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'apply failed');
+    closeSanitize();
+    loadDuplicates();
+    loadHubActivity();
+    loadKnowledge();
+  } catch (e) {
+    $('sanitize-status').textContent = 'Error: ' + e.message;
+    $('sanitize-apply').disabled = false;
+  }
+}
+
+// ---- activity ----
+
+async function loadHubActivity() {
+  const el = $('hub-activity');
+  if (!el) return;
+  try {
+    const r = await _hubFetch('/api/hub/activity?limit=50');
+    if (r.status === 401 || r.status === 403) {
+      el.innerHTML = '';
+      $('hub-activity-count').textContent = '';
+      return;
+    }
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'activity failed');
+    const events = j.events || [];
+    $('hub-activity-count').textContent = events.length ? `${events.length} event(s)` : '';
+    if (!events.length) {
+      el.innerHTML = '<div class="hint" style="padding:6px">Nothing yet — approvals, pushes and card changes show up here.</div>';
+      return;
+    }
+    const icons = {created: '&#10133;', updated: '&#9998;', deleted: '&#10006;',
+                   approved: '&#10003;', rejected: '&#10007;', merged: '&#10561;'};
+    el.innerHTML = events.map(e => {
+      const icon = icons[e.action] || '&#8226;';
+      const kind = e.kind === 'inbox' ? ' [inbox]' : '';
+      const who = e.user ? escapeHtml(e.user) : '<i>unknown</i>';
+      const detail = e.detail ? ` — ${escapeHtml(e.detail)}` : '';
+      return `<div class="row" style="padding:4px 0;border-bottom:1px solid var(--border,#333)">` +
+        `<span class="hint" style="min-width:130px">${escapeHtml(e.ts || '')}</span>` +
+        `<span>${icon} <b>${escapeHtml(e.action)}</b>${kind} ${escapeHtml(e.title || e.card_id || '')}` +
+        `<span class="hint">by ${who}${detail}</span></span></div>`;
+    }).join('');
+  } catch (e) {
+    el.innerHTML = `<div class="hint" style="padding:6px">Activity unavailable: ${escapeHtml(e.message)}</div>`;
+  }
+}
+
+// ---- admin: accounts & machines ----
+
+async function loadHubUsers() {
+  const el = $('hub-users');
+  try {
+    const r = await _hubFetch('/api/hub/users');
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'users failed');
+    el.innerHTML = (j.users || []).map(u => {
+      const self = _hubUser && u.username === _hubUser.username;
+      return `<div class="row" style="padding:3px 0"><b>${escapeHtml(u.username)}</b> ` +
+        `<span class="chip">${escapeHtml(u.role)}</span> ` +
+        `<span class="hint grow">${escapeHtml(u.created_at || '')}</span>` +
+        (self ? '<span class="hint">(you)</span>'
+              : `<button class="small ghost" onclick="deleteHubUser('${escapeHtml(u.username)}')">Remove</button>`) +
+        '</div>';
+    }).join('') || '<div class="hint">No accounts.</div>';
+  } catch (e) {
+    el.innerHTML = `<div class="hint">Users unavailable: ${escapeHtml(e.message)}</div>`;
+  }
+}
+
+async function createHubUser() {
+  const status = $('hub-admin-status');
+  const username = ($('hub-new-user').value || '').trim();
+  const password = $('hub-new-pass').value || '';
+  const role = $('hub-new-role').value;
+  if (!username || !password) { status.textContent = 'Enter a username and password.'; return; }
+  try {
+    const r = await _hubFetch('/api/hub/users',
+      {method: 'POST', body: JSON.stringify({username, password, role})});
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'create failed');
+    $('hub-new-user').value = '';
+    $('hub-new-pass').value = '';
+    status.textContent = `Created ${username} (${role}).`;
+    loadHubUsers();
+  } catch (e) {
+    status.textContent = 'Error: ' + e.message;
+  }
+}
+
+async function deleteHubUser(username) {
+  if (!confirm(`Remove the account "${username}"?`)) return;
+  const status = $('hub-admin-status');
+  try {
+    const r = await _hubFetch('/api/hub/users/' + encodeURIComponent(username), {method: 'DELETE'});
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'remove failed');
+    status.textContent = `Removed ${username}.`;
+    loadHubUsers();
+  } catch (e) {
+    status.textContent = 'Error: ' + e.message;
+  }
+}
+
+async function loadHubMachines() {
+  const el = $('hub-machines');
+  try {
+    const r = await _hubFetch('/api/hub/machines');
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'machines failed');
+    el.innerHTML = (j.machines || []).map(m =>
+      `<div class="row" style="padding:3px 0"><b>${escapeHtml(m.name)}</b> ` +
+      (m.revoked ? '<span class="chip chip-alert">revoked</span>' : '<span class="chip">active</span>') +
+      ` <span class="hint grow">${escapeHtml(m.created_at || '')}</span>` +
+      (m.revoked ? '' : `<button class="small ghost" onclick="revokeMachine('${escapeHtml(m.name)}')">Revoke</button>`) +
+      '</div>').join('') || '<div class="hint">No machines yet — add one per computer that syncs.</div>';
+  } catch (e) {
+    el.innerHTML = `<div class="hint">Machines unavailable: ${escapeHtml(e.message)}</div>`;
+  }
+}
+
+async function createHubMachine() {
+  const status = $('hub-admin-status');
+  const name = ($('hub-new-machine').value || '').trim();
+  if (!name) { status.textContent = 'Enter a machine name.'; return; }
+  try {
+    const r = await _hubFetch('/api/hub/machines',
+      {method: 'POST', body: JSON.stringify({name})});
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'create failed');
+    $('hub-new-machine').value = '';
+    const token = (j.machine || {}).token || '';
+    status.textContent = `Machine "${name}" added.`;
+    // Token is shown ONCE — make sure it is not lost.
+    alert(`Machine token for "${name}" (shown ONCE — copy it now):\n\n${token}\n\n` +
+          'Paste it into that machine\'s Settings → Knowledge Vault & sync → Sync token.');
+    loadHubMachines();
+  } catch (e) {
+    status.textContent = 'Error: ' + e.message;
+  }
+}
+
+async function revokeMachine(name) {
+  if (!confirm(`Revoke the token for "${name}"? That machine will no longer be able to sync.`)) return;
+  const status = $('hub-admin-status');
+  try {
+    const r = await _hubFetch('/api/hub/machines/' + encodeURIComponent(name) + '/revoke', {method: 'POST'});
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'revoke failed');
+    status.textContent = `Revoked ${name}. Add it again with the same name for a fresh token.`;
+    loadHubMachines();
+  } catch (e) {
+    status.textContent = 'Error: ' + e.message;
+  }
 }
 
 // ---------- alert sound ----------
@@ -2009,6 +2621,7 @@ const HELP_TOPICS = [
   ['prompts', 'Prompts & questions'],
   ['reply', 'Suggest reply'],
   ['knowledge', 'Knowledge Vault'],
+  ['hub', 'Knowledge Hub (sync)'],
   ['activity', 'Live activity feed'],
   ['updates', 'Updating the app'],
 ];
@@ -2225,6 +2838,26 @@ reply: { title: 'Suggest reply (Alerts tab)', html: `
   <li>The suggestion wording is editable in Settings &rarr; Prompts &rarr; <b>Reply-suggestion prompt</b> (a knowledge base can be added there later).</li>
 </ul>` },
 
+hub: { title: 'Knowledge Hub (sync)', html: `
+<p>The <b>Hub</b> is the same Driver Assistant app running on your home machine, switched into hub mode. It centralizes the knowledge vault: your other computers push their cards to the hub, a person approves what joins the shared vault, and every machine pulls the approved set back. Everything is stored as plain JSON on the hub machine &mdash; no third-party service, no cloud.</p>
+<h2>Setting up the hub machine</h2>
+<ul>
+  <li>On the home machine, start the app with the environment variable <code>DA_HUB_MODE=1</code> (e.g. add <code>set DA_HUB_MODE=1</code> to the start .bat). Same app, same update process &mdash; nothing else changes.</li>
+  <li>Open the <b>Hub</b> tab. On first run it asks you to <b>create the admin account</b> (username + password of at least 6 characters).</li>
+  <li>Accounts have roles: <b>Viewer</b> reads the activity; <b>Approver</b> also reviews the inbox and uses Sanitize; <b>Admin</b> also adds/removes accounts and machine tokens. You create accounts yourself in the Admin section &mdash; there are no default passwords.</li>
+</ul>
+<h2>Connecting a second machine</h2>
+<ul>
+  <li>On the hub: Hub tab &rarr; Admin &rarr; add a <b>machine</b> (give it a name like <code>kitchen-pc</code>). The hub shows a sync token <b>once</b> &mdash; copy it immediately.</li>
+  <li>On that machine: Settings &rarr; Knowledge Vault &amp; sync &rarr; paste the token, set the hub's address (e.g. <code>http://192.168.1.20:8321</code>), tick sync ON.</li>
+  <li>Press <b>Sync now</b> on the Knowledge tab. That's it &mdash; sync is <b>always manual</b>, never automatic. You can revoke a machine's token anytime (it stops syncing immediately).</li>
+</ul>
+<h2>Approvals &amp; conflicts</h2>
+<p>Pushed cards land in the hub <b>Inbox</b> and nothing joins the vault until approved. When two machines changed the same card, both versions are kept side by side &mdash; nothing is merged silently; you pick the version to keep. Rejected or merged-away versions stay in the inbox, so decisions are reversible.</p>
+<h2>Sanitize</h2>
+<p>Duplicates &amp; sanitize finds cards teaching substantially the same thing and lets the AI propose one merged card. <b>The AI never saves anything on its own</b> &mdash; you see a before/after preview and press Apply. Merged-away originals are backed up to the vault's <code>trash</code> folder first, so it is reversible.</p>
+` },
+
 knowledge: { title: 'Knowledge Vault', html: `
 <p>The Knowledge Vault is a case-by-case knowledge base that <b>you</b> build from messages you reviewed. Each card captures one situation and what to learn from it. The AI folds a card's <b>lessons</b> into future classification and reply suggestions automatically.</p>
 <h2>Creating a card</h2>
@@ -2380,7 +3013,7 @@ $('chat-input').addEventListener('keydown', (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') { closeHelp(); closeChat(); closeReview(); closeManual(); closeUpdate(); }
+  if (e.key === 'Escape') { closeHelp(); closeChat(); closeReview(); closeManual(); closeUpdate(); closeSanitize(); }
 });
 
 connectWS();
@@ -2388,6 +3021,7 @@ loadChannels();
 loadSettings();
 refreshSessionStatus();
 refreshAlerts();
+refreshHubIdentity();
 </script>
 </body>
 </html>
