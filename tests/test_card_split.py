@@ -202,6 +202,57 @@ async def _main():
             assert len(stub.calls) == 2
             assert knowledge.read_card(card7["id"])["title"] == "Detention clock"
             assert knowledge.list_trash() == []
+
+            # ---- H: changelog records the AI reply shape + raw response;
+            # list strips the heavy field, the response endpoint serves it.
+            _fresh_vault()
+            card8 = _make_card("Weigh station rule")
+            batch_reply = json.dumps({"cards": [
+                {"title": "Weigh station A", "category": "Dispatch",
+                 "tags": [], "lessons": ["Note station A times"]},
+                {"title": "Weigh station B", "category": "Dispatch",
+                 "tags": [], "lessons": ["Note station B times"]}]})
+            server.chat = StubChat([batch_reply])
+            r = await _update(client, card8["id"], "Split into two station cards.")
+            assert r.status_code == 200 and r.json()["split"]
+            entries = knowledge.read_changelog()
+            ai_entries = [e for e in entries if isinstance(e.get("ai"), dict)]
+            assert ai_entries and all(
+                e["ai"]["shape"] == "batch" and e["ai"]["repaired"] is False
+                for e in ai_entries)
+            # the raw reply is stored on disk (truncated cap applies)
+            assert all(e["ai"]["response"] == batch_reply for e in ai_entries)
+            # list endpoint: shape stays, heavy response stripped
+            lr = await client.get("/api/knowledge/changelog")
+            lj = lr.json()
+            assert lr.status_code == 200
+            listed = [e for e in lj["entries"] if isinstance(e.get("ai"), dict)]
+            assert listed and all("response" not in e["ai"] for e in listed)
+            # per-entry response endpoint: full reply behind the button
+            entry_id = ai_entries[0]["id"]
+            rr = await client.get(f"/api/knowledge/changelog/{entry_id}/response")
+            rj = rr.json()
+            assert rr.status_code == 200 and rj["ok"]
+            assert rj["shape"] == "batch" and rj["response"] == batch_reply
+            # unknown id -> clean 404
+            r404 = await client.get("/api/knowledge/changelog/nope123/response")
+            assert r404.status_code == 404
+
+            # ---- I: repair retry marks the entry repaired + logs the reply
+            # that actually produced the cards.
+            _fresh_vault()
+            card9 = _make_card("Tire pressure log")
+            good = json.dumps({"title": "Tire pressure before departure",
+                              "category": "Maintenance", "tags": [],
+                              "lessons": ["Log tire pressure before departure"]})
+            server.chat = StubChat(["not json", good])
+            r = await _update(client, card9["id"], "Clarify the wording.")
+            assert r.status_code == 200 and r.json()["ok"]
+            entries = knowledge.read_changelog()
+            upd = [e for e in entries if e["action"] == "updated"]
+            assert upd and upd[0]["ai"]["repaired"] is True
+            assert upd[0]["ai"]["shape"] == "single"
+            assert upd[0]["ai"]["response"] == good  # logged the reply that saved
     finally:
         pipeline.provider_cfg = _real_cfg
         pipeline.provider_fallback_enabled = _real_fallback

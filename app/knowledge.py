@@ -359,14 +359,32 @@ def _changelog_path() -> str:
     return os.path.join(vault_dir(), "changelog.json")
 
 
+_MAX_LOG_RESPONSE = 6000
+
+
+def ai_log_meta(raw: str, shape: str, repaired: bool = False) -> dict:
+    """Changelog metadata for an AI card-writing reply: the reply SHAPE
+    (single | batch | raw-fallback) plus the raw response (truncated), so the
+    log UI can show what the model actually returned."""
+    text = str(raw or "")
+    meta = {"shape": shape, "repaired": bool(repaired), "chars": len(text)}
+    if text:
+        meta["response"] = text[:_MAX_LOG_RESPONSE]
+    return meta
+
+
 def log_change(action: str, card_id: str, user_name: str = "",
-               detail: str = "", title: str = "") -> dict:
+               detail: str = "", title: str = "",
+               ai: dict | None = None) -> dict:
     """Append one entry to the vault change log: who did what, when.
 
     Actions: created | updated | deleted. Best-effort — a broken or missing
     log must never fail a card save. Capped at the newest 500 entries.
+    `ai` optionally carries the model reply shape + raw response (see
+    ai_log_meta) for auditing what the AI actually returned.
     """
     entry = {
+        "id": uuid.uuid4().hex[:12],
         "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
         "action": action,
         "card_id": card_id,
@@ -374,6 +392,8 @@ def log_change(action: str, card_id: str, user_name: str = "",
         "user": user_name,
         "detail": detail,
     }
+    if ai:
+        entry["ai"] = ai
     try:
         os.makedirs(vault_dir(), exist_ok=True)
         entries: list = []
@@ -414,6 +434,25 @@ def read_changelog(limit: int = 50) -> list:
         return entries[:max(1, limit)]
     except Exception:
         return []
+
+
+def find_changelog_entry(entry_id: str) -> dict | None:
+    """Locate one changelog entry by id — used by the log UI to fetch the
+    full model reply behind a 'show response' click."""
+    try:
+        path = _changelog_path()
+        if not os.path.exists(path):
+            return None
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, list):
+            return None
+        for e in data:
+            if isinstance(e, dict) and e.get("id") == entry_id:
+                return e
+    except Exception:
+        pass
+    return None
 
 
 def _id_title_map() -> dict:

@@ -1664,9 +1664,30 @@ def _current_user_name() -> str:
 
 @app.get("/api/knowledge/changelog")
 async def knowledge_changelog(limit: int = 50):
-    """Who changed what in the vault, newest first."""
+    """Who changed what in the vault, newest first. Full model replies are
+    omitted here to keep the list light — the log UI fetches them per entry
+    on demand via /api/knowledge/changelog/{id}/response."""
     entries = knowledge.read_changelog(limit=max(1, min(limit, 500)))
+    for e in entries:
+        ai = e.get("ai")
+        if isinstance(ai, dict) and "response" in ai:
+            e["ai"] = {k: v for k, v in ai.items() if k != "response"}
     return {"ok": True, "count": len(entries), "entries": entries}
+
+
+@app.get("/api/knowledge/changelog/{entry_id}/response")
+async def knowledge_changelog_response(entry_id: str):
+    """The raw model reply recorded on one changelog entry (the log UI's
+    'show response' button)."""
+    entry = knowledge.find_changelog_entry(entry_id)
+    if not entry:
+        return JSONResponse({"ok": False, "error": "entry not found"},
+                            status_code=404)
+    ai = entry.get("ai") or {}
+    return {"ok": True, "shape": ai.get("shape", ""),
+            "chars": ai.get("chars", 0),
+            "repaired": bool(ai.get("repaired")),
+            "response": ai.get("response", "")}
 
 
 @app.get("/api/knowledge/cards")
@@ -1917,6 +1938,7 @@ async def knowledge_manual(payload: dict):
 
     obj, err = knowledge.parse_ai_json(raw)
     raws = knowledge.manual_cards(obj) if obj is not None else []
+    repaired = False
     if not raws:
         # One repair retry, then keep the raw text instead of losing it.
         try:
@@ -1925,6 +1947,8 @@ async def knowledge_manual(payload: dict):
                               user, timeout=60)
             obj, err = knowledge.parse_ai_json(raw2)
             raws = knowledge.manual_cards(obj) if obj is not None else []
+            if raws:
+                repaired, raw = True, raw2  # log the reply that produced them
         except AIError:
             obj, err = None, "repair attempt failed"
             raws = []
@@ -1936,7 +1960,9 @@ async def knowledge_manual(payload: dict):
         knowledge.save_card(card)
         knowledge.log_change("created", card.get("id", ""), uname,
                              detail="written manually (raw text)",
-                             title=card.get("title", ""))
+                             title=card.get("title", ""),
+                             ai=knowledge.ai_log_meta(raw, "raw-fallback",
+                                                      repaired=repaired))
         preview = (card.get("title") or "")[:60]
         await feed.publish("knowledge", f"Manual knowledge saved (raw text): {preview}")
         return {"ok": True, "card": card, "raw_fallback": True,
@@ -1946,6 +1972,8 @@ async def knowledge_manual(payload: dict):
     # Server-owned fields; deterministic ids. Cards saved earlier in the same
     # batch join the link vocabulary so later cards may relate to them.
     existing_ids = {c.get("id", "") for c in existing}
+    shape = "batch" if len(raws) >= 2 else "single"
+    ai_meta = knowledge.ai_log_meta(raw, shape, repaired=repaired)
     saved = []
     for ro in raws:
         card_id = f"manual--{uuid.uuid4().hex[:12]}"
@@ -1960,7 +1988,7 @@ async def knowledge_manual(payload: dict):
         knowledge.save_card(card)
         knowledge.log_change("created", card_id, uname,
                              detail="written manually",
-                             title=card.get("title", ""))
+                             title=card.get("title", ""), ai=ai_meta)
         existing_ids.add(card_id)
         saved.append(card)
 
@@ -2041,6 +2069,7 @@ async def knowledge_card_update(card_id: str, payload: dict):
     if (isinstance(obj, dict) and isinstance(obj.get("cards"), list)
             and not knowledge.manual_cards(obj)):
         obj = None
+    repaired = False
     if obj is None:
         # One repair retry, then fail cleanly (don't overwrite with garbage).
         try:
@@ -2048,6 +2077,8 @@ async def knowledge_card_update(card_id: str, payload: dict):
                               system + "\n\n" + knowledge.REPAIR_PROMPT,
                               user, timeout=60)
             obj, err = knowledge.parse_ai_json(raw2)
+            if obj is not None:
+                repaired, raw = True, raw2
         except AIError:
             obj, err = None, "repair attempt failed"
     if obj is None:
@@ -2079,6 +2110,7 @@ async def knowledge_card_update(card_id: str, payload: dict):
             if obj2 is not None:
                 obj = obj2
                 raws = knowledge.manual_cards(obj)
+                raw, repaired = raw2, True  # log the reply that produced them
         except AIError:
             pass
         if len(raws) <= 1:
@@ -2091,6 +2123,12 @@ async def knowledge_card_update(card_id: str, payload: dict):
 
     if len(raws) == 1 and isinstance(obj.get("cards"), list):
         obj = raws[0]  # model wrapped a single card — normal update below
+
+    # Record the reply shape + raw response on the changelog entries so the
+    # log UI can show what the model actually returned (audit trail).
+    shape = "batch" if len(raws) >= 2 else "single"
+    ai_meta = knowledge.ai_log_meta(raw, shape, repaired=repaired)
+
     if len(raws) >= 2:
         link_ids = {c.get("id", "") for c in existing}
         saved = []
@@ -2109,7 +2147,8 @@ async def knowledge_card_update(card_id: str, payload: dict):
             knowledge.save_card(new_card)
             knowledge.log_change("created", new_id, uname,
                                  detail=f"split from {card_id}",
-                                 title=new_card.get("title", ""))
+                                 title=new_card.get("title", ""),
+                                 ai=ai_meta)
             link_ids.add(new_id)  # later cards may link to earlier ones
             saved.append(new_card)
         if saved:
@@ -2118,7 +2157,8 @@ async def knowledge_card_update(card_id: str, payload: dict):
             knowledge.log_change("deleted", card_id, uname,
                                  detail=f"split into {len(saved)} cards "
                                         f"(backup in trash)",
-                                 title=card.get("title", ""))
+                                 title=card.get("title", ""),
+                                 ai=ai_meta)
             await feed.publish(
                 "knowledge",
                 f"Knowledge split: {card.get('title') or card_id} -> "
@@ -2158,7 +2198,8 @@ async def knowledge_card_update(card_id: str, payload: dict):
     knowledge.save_card(card)
     knowledge.log_change("updated", card_id, uname,
                          detail="updated with new info",
-                         title=card.get("title", ""))
+                         title=card.get("title", ""),
+                         ai=ai_meta)
     await feed.publish("knowledge",
                        f"Knowledge updated: {card.get('title') or card_id}")
     return {"ok": True, "card": card}

@@ -1798,13 +1798,60 @@ async function loadChangelog() {
       const icon = icons[e.action] || '&#8226;';
       const who = e.user ? escapeHtml(e.user) : '<i>unknown user</i>';
       const detail = e.detail ? ` — ${escapeHtml(e.detail)}` : '';
+      // AI reply shape badge + "show response" button (audit trail).
+      let aiBits = '';
+      if (e.ai && e.ai.shape) {
+        const shapes = {single: '1 card', batch: 'multi-card', 'raw-fallback': 'raw text'};
+        const label = shapes[e.ai.shape] || e.ai.shape;
+        aiBits = ` <span class="hint" title="AI reply shape">[${label}${e.ai.repaired ? ', repaired' : ''}]</span>`;
+        if (e.id) {
+          aiBits += ` <button class="k-resp-btn" data-entry="${escapeHtml(e.id)}" ` +
+            `style="font-size:11px; padding:1px 7px">show response</button>` +
+            `<div class="k-resp-box" id="k-resp-${escapeHtml(e.id)}" style="display:none"></div>`;
+        }
+      }
       return `<div class="row" style="padding:4px 0; border-bottom:1px solid var(--border, #333)">` +
         `<span class="hint" style="min-width:130px">${escapeHtml(e.ts || '')}</span>` +
         `<span>${icon} <b>${escapeHtml(e.action)}</b> ${escapeHtml(e.title || e.card_id || '')}` +
-        `<span class="hint">by ${who}${detail}</span></span></div>`;
+        `<span class="hint">by ${who}${detail}${aiBits}</span></span></div>`;
     }).join('');
+    el.querySelectorAll('.k-resp-btn').forEach(btn => {
+      btn.addEventListener('click', () => toggleEntryResponse(btn));
+    });
   } catch (e) {
     el.innerHTML = `<div class="hint" style="padding:6px">Change log unavailable: ${escapeHtml(e.message)}</div>`;
+  }
+}
+
+// 'show response' — fetch and toggle the raw model reply recorded on a log entry.
+async function toggleEntryResponse(btn) {
+  const id = btn.dataset.entry;
+  const box = document.getElementById('k-resp-' + id);
+  if (!box) return;
+  if (box.style.display !== 'none') {   // already open — hide it
+    box.style.display = 'none';
+    btn.textContent = 'show response';
+    return;
+  }
+  btn.disabled = true;
+  btn.textContent = 'loading…';
+  try {
+    const r = await fetch('/api/knowledge/changelog/' + encodeURIComponent(id) + '/response');
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || ('HTTP ' + r.status));
+    const meta = `shape: ${j.shape || '?'} · ${j.chars} chars${j.repaired ? ' · repaired' : ''}`;
+    box.innerHTML = `<div class="hint" style="padding:4px 0">${meta}</div>` +
+      `<pre style="white-space:pre-wrap; word-break:break-word; margin:4px 0 0; padding:6px;` +
+      ` background:var(--bg2, #1e1e1e); border:1px solid var(--border, #333);` +
+      ` border-radius:4px; max-height:260px; overflow:auto; font-size:12px">${escapeHtml(j.response || '(empty response)')}</pre>`;
+    box.style.display = '';
+    btn.textContent = 'hide response';
+  } catch (e) {
+    box.innerHTML = `<div class="hint" style="padding:4px 0">Response unavailable: ${escapeHtml(e.message)}</div>`;
+    box.style.display = '';
+    btn.textContent = 'retry';
+  } finally {
+    btn.disabled = false;
   }
 }
 

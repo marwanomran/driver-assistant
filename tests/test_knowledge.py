@@ -359,6 +359,26 @@ def test_change_log_capped_and_failsafe():
     print("capped/failsafe log OK")
 
 
+def test_ai_log_meta_and_entry_lookup():
+    _fresh_vault()
+    meta = knowledge.ai_log_meta('{"cards": []}', "batch", repaired=True)
+    assert meta["shape"] == "batch" and meta["repaired"] is True
+    assert meta["chars"] == len('{"cards": []}')
+    assert meta["response"] == '{"cards": []}'
+    # long replies are truncated, never stored whole
+    long_meta = knowledge.ai_log_meta("x" * (knowledge._MAX_LOG_RESPONSE + 500),
+                                      "single")
+    assert len(long_meta["response"]) == knowledge._MAX_LOG_RESPONSE
+    # entries get unique ids; find_changelog_entry locates them
+    knowledge.log_change("created", "case-a--1", "Marwa", "d", "A", ai=meta)
+    entries = knowledge.read_changelog()
+    assert entries and entries[0]["id"]
+    found = knowledge.find_changelog_entry(entries[0]["id"])
+    assert found and found["ai"]["shape"] == "batch"
+    assert knowledge.find_changelog_entry("missing") is None
+    print("ai log meta + entry lookup OK")
+
+
 def main():
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):
