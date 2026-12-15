@@ -1068,9 +1068,21 @@ def _scan_error_msg(e: Exception) -> str:
     Listing channels needs the channels:read scope. A user token (xoxp) that
     lacks it cannot enumerate channels — but it CAN read channels it belongs to
     by ID, which is all monitoring needs. Surface that guidance instead of a
-    bare 'missing_scope'.
+    bare 'missing_scope'. invalid_auth on a xoxp token means the token itself
+    is rejected: almost always because it was installed before the scope was
+    added (Slack freezes scopes at install time).
     """
     msg = str(e)
+    if "invalid_auth" in msg:
+        return ("Slack rejected the stored token (invalid_auth). It is a user "
+                "token (xoxp), and the scan uses your user scopes — so the "
+                "token itself is the problem: it was almost certainly created "
+                "BEFORE the channels:read scope was added (Slack only grants "
+                "the scopes that existed when the token was installed). Fix: "
+                "open api.slack.com/apps → your app → OAuth & Permissions → "
+                "Reinstall to Workspace, copy the fresh xoxp token, paste it "
+                "in Settings → Slack token → Save, then press Test. (If Test "
+                "also fails, the token is revoked — reinstall is the fix.)")
     if "missing_scope" in msg:
         return ("This token can't list channels (missing channels:read / "
                 "groups:read scopes). Use 'Open Slack login' once — the "
@@ -1248,7 +1260,9 @@ async def test_slack():
         write_scopes = [s for s in scopes if s.startswith(("chat:", "channels:write",
                                                            "incoming"))]
         result = {"ok": True, "team": auth.get("team"), "user": auth.get("user"),
-                  "scopes": scopes, "write_scopes_present": bool(write_scopes)}
+                  "scopes": scopes, "write_scopes_present": bool(write_scopes),
+                  "list_scopes_present": any(
+                      s in scopes for s in ("channels:read", "groups:read"))}
         await feed.publish("slack-test",
                            f"Slack auth OK ({auth.get('user')})"
                            + (" — WARNING: write scopes present" if write_scopes else ""))

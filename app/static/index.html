@@ -1026,8 +1026,12 @@ async function saveBotFallback() {
 async function testSlack() {
   const r = await fetch('/api/test-slack', {method:'POST'});
   const j = await r.json();
-  alert(j.ok ? `OK — ${j.user} @ ${j.team}\nScopes: ${(j.scopes||[]).join(', ')}${j.write_scopes_present ? '\n⚠ write scopes present!' : ''}`
-             : 'Failed: ' + (j.error || '?'));
+  let msg = j.ok ? `OK — ${j.user} @ ${j.team}\nScopes: ${(j.scopes||[]).join(', ')}`
+             : 'Failed: ' + (j.error || '?');
+  if (j.ok && j.write_scopes_present) msg += '\n⚠ write scopes present!';
+  if (j.ok && !j.list_scopes_present)
+    msg += '\n⚠ No channels:read/groups:read — the "Scan for driver channels" button will fail. Reinstall the Slack app and copy the fresh token.';
+  alert(msg);
 }
 async function saveActiveProvider() {
   await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
