@@ -237,6 +237,14 @@ async def index():
                         headers={"Cache-Control": "no-store"})
 
 
+@app.get("/vendor/cytoscape.min.js")
+async def vendor_cytoscape():
+    """The vendored graph library for the Knowledge tab's graph view. Fixed
+    path only (no directory serving), cached hard — it never changes."""
+    return FileResponse(os.path.join(STATIC_DIR, "vendor", "cytoscape.min.js"),
+                        headers={"Cache-Control": "public, max-age=86400"})
+
+
 # ---------------- settings ----------------
 
 def _clamp_int(value, lo: int, hi: int, fallback: int) -> int:

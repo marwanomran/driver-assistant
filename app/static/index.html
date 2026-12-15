@@ -60,6 +60,7 @@
   .ev.warn { border-left-color: var(--warn); }
   .ev.alert { border-left-color: var(--err); }
   .ev.startup, .ev.poll, .ev.settings { border-left-color: var(--ok); }
+  .ev.knowledge { border-left-color: var(--accent); }
   /* message bubbles — ONE card per driver message, updated in place */
   .bubble { padding: 10px 12px; border-radius: 8px; background: var(--panel2);
             border: 1px solid var(--border); border-left: 3px solid var(--accent);
@@ -190,6 +191,33 @@
                  margin: 6px 0 0; }
   #chat-input-row { display: flex; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border); }
   #chat-input { flex: 1; resize: none; height: 56px; }
+  /* knowledge review modal (turn one message into a card) */
+  #review-modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
+                  align-items: center; justify-content: center; z-index: 60; }
+  #review-modal.open { display: flex; }
+  #review-box { width: min(560px, 94vw); background: var(--panel); border: 1px solid var(--border);
+                border-radius: 12px; display: flex; flex-direction: column; overflow: hidden; }
+  #review-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px;
+                 border-bottom: 1px solid var(--border); background: var(--panel2); }
+  #review-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+  #review-msg { max-height: 130px; overflow-y: auto; background: var(--panel2);
+                border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px;
+                font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #review-notes { width: 100%; resize: vertical; }
+  /* knowledge vault tab */
+  .k-card { border: 1px solid var(--border); border-radius: 10px; background: var(--panel2);
+            padding: 9px 12px; margin: 8px 0; }
+  .k-card .k-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .k-card .k-lessons { margin-top: 6px; font-size: 12.5px; color: var(--muted); }
+  .k-card .k-lessons div { margin: 2px 0; }
+  .k-detail { margin-top: 8px; border-top: 1px solid var(--border); padding-top: 8px;
+              font-size: 13px; }
+  .k-detail h3 { font-size: 13px; margin: 10px 0 4px; color: var(--accent);
+                 text-transform: none; letter-spacing: 0; }
+  .k-detail p, .k-detail li { margin: 4px 0; }
+  #k-graph { margin: 8px 0; }
+  #k-cy { width: 100%; height: 420px; border: 1px solid var(--border);
+          border-radius: 10px; background: #12182a; }
 </style>
 </head>
 <body>
@@ -223,6 +251,7 @@
       <button data-tab="prompt" onclick="tab('prompt')">Prompt</button>
       <button data-tab="alerts" onclick="tab('alerts')">Alerts <span id="alert-badge" class="badge alert-n" style="display:none;margin-left:4px;font-size:10px">0</span></button>
       <button data-tab="history" onclick="tab('history')">History</button>
+      <button data-tab="knowledge" onclick="tab('knowledge')">Knowledge</button>
     </div>
 
     <div class="tabpane active" id="pane-channels">
@@ -416,6 +445,20 @@
     <div class="tabpane" id="pane-history">
       <div id="decisions"></div>
     </div>
+
+    <div class="tabpane" id="pane-knowledge">
+      <div class="row">
+        <span class="hint grow">Knowledge Vault &mdash; case cards your AI writes from messages you mark with <b>Review</b> in Live activity. A card's lessons are automatically folded into classification and reply suggestions.</span>
+        <button class="small" onclick="loadKnowledge()">Refresh</button>
+        <button class="small ghost" onclick="toggleGraphView()" title="Show how cards relate to each other">Graph</button>
+      </div>
+      <div class="row">
+        <input id="k-search" class="grow" placeholder="Search cards (title, tags, lessons)…" oninput="renderKnowledgeList()">
+        <span id="k-count" class="hint"></span>
+      </div>
+      <div id="k-graph" style="display:none"><div id="k-cy"></div></div>
+      <div id="k-list"></div>
+    </div>
   </section>
 </main>
 
@@ -443,6 +486,26 @@
   </div>
 </div>
 
+<div id="review-modal" onclick="if (event.target === this) closeReview()">
+  <div id="review-box">
+    <div id="review-head">
+      <b>&#128209; Knowledge review</b>
+      <span class="hint grow">Your AI turns this message into a knowledge card.</span>
+      <button class="small ghost" onclick="closeReview()">X close</button>
+    </div>
+    <div id="review-body">
+      <div id="review-msg"></div>
+      <label class="hint">Your notes (optional) &mdash; what should the card remember? (how it was resolved, context, what to do next time)</label>
+      <textarea id="review-notes" rows="4" placeholder="e.g. Reefer noise was a bad bearing; dispatch arranged a fix on arrival."></textarea>
+      <div class="row">
+        <button class="primary small" id="review-send" onclick="sendReview()">Send to AI</button>
+        <span id="review-status" class="hint grow"></span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="/vendor/cytoscape.min.js" defer></script>
 <script>
 const $ = (id) => document.getElementById(id);
 let ws = null;
@@ -457,6 +520,7 @@ function tab(name) {
   if (name === 'settings') loadSettings();
   if (name === 'prompt') loadPrompt();
   if (name === 'alerts') refreshAlerts();
+  if (name === 'knowledge') loadKnowledge();
 }
 
 // ---------- activity feed (newest first: the top of the list is the latest) ----------
@@ -473,6 +537,7 @@ const BUBBLE_STATUS = {
   failed: 'Failed', dryrun: 'Dry run', done: 'Done',
 };
 const bubbleCards = new Map();  // bubble key -> DOM node (for in-place updates)
+const bubbleData = new Map();   // bubble key -> latest payload (for Review)
 
 // ---------- feed pagination ----------
 const FEED_PAGE = 10;
@@ -527,6 +592,8 @@ function bubbleHtml(b) {
     + `<span class="t">${t}</span>`
     + `<span class="b-chan">#${escapeHtml(b.channel_name || '?')}</span>`
     + `<span class="badge st-${escapeHtml(status)}">${escapeHtml(label)}</span>`
+    + `<span class="grow"></span>`
+    + `<button class="small ghost" title="Turn this message into a knowledge card" onclick="openReview('${escapeHtml(b.key || '')}')">&#128209; Review</button>`
     + (b.link ? `<a class="b-link" href="${escapeHtml(b.link)}" target="_blank" rel="noopener">open in Slack</a>` : '')
     + `</div>`;
   if (b.text) h += `<div class="b-sec b-msg">${escapeHtml(b.text)}</div>`;
@@ -575,7 +642,7 @@ function feedTrim() {
   while (feed.children.length > 401) {
     const last = feed.children[feed.children.length - 2];
     feed.removeChild(last);
-    if (last.dataset.key) bubbleCards.delete(last.dataset.key);
+    if (last.dataset.key) { bubbleCards.delete(last.dataset.key); bubbleData.delete(last.dataset.key); }
   }
 }
 
@@ -598,6 +665,7 @@ function feedInsert(node, sortKey) {
 function upsertBubble(b, ev, replay) {
   const feed = $('feed');
   const sortKey = b.created || 0;
+  if (b.key) bubbleData.set(b.key, b);  // keep payload for the Review button
   let card = bubbleCards.get(b.key);
   if (card) {
     // existing bubble -> update its content IN PLACE (position stays put)
@@ -628,6 +696,8 @@ function addEvent(ev, replay) {
   feedInsert(div, div.dataset.sort);
   if (ev.data && ev.data.sound && !replay) playAlertSound();
   if (ev.kind === 'alert') refreshAlerts();
+  if (ev.kind === 'knowledge' && !replay
+      && $('pane-knowledge').classList.contains('active')) loadKnowledge();
 }
 
 // ---------- alert sound: one-shot or looping-until-acknowledged ----------
@@ -1363,6 +1433,214 @@ async function testAlert() {
   alert(j.ok ? 'Test alert sent — check your Slack channel.' : 'Failed: ' + (j.error || '?'));
 }
 
+// ---------- knowledge vault ----------
+// Review: turn one live message into a card (the AI writes it as JSON, the
+// server validates + stores). Knowledge tab: list/search + graph of cards.
+
+let _reviewKey = '';   // bubble key (channel_id:ts) currently under review
+
+function openReview(key) {
+  const b = bubbleData.get(key);
+  if (!b) { alert('Message data is not available — it has scrolled out of the feed.'); return; }
+  _reviewKey = key;
+  $('review-msg').innerHTML =
+    `<b>${escapeHtml(b.sender || '?')}</b> · #${escapeHtml(b.channel_name || '?')}`
+    + `<div style="margin-top:4px">${escapeHtml(b.text || '')}</div>`;
+  $('review-notes').value = '';
+  $('review-status').textContent = '';
+  $('review-send').disabled = false;
+  $('review-modal').classList.add('open');
+}
+
+function closeReview() { $('review-modal').classList.remove('open'); }
+
+async function sendReview() {
+  const b = bubbleData.get(_reviewKey);
+  if (!b) { closeReview(); return; }
+  // bubble key is "channel_id:ts" — split on the FIRST colon (channel ids
+  // never contain one; Slack ts values are "seconds.micros").
+  const idx = _reviewKey.indexOf(':');
+  const channel_id = idx >= 0 ? _reviewKey.slice(0, idx) : (b.channel_id || '');
+  const ts = idx >= 0 ? _reviewKey.slice(idx + 1) : '';
+  $('review-send').disabled = true;
+  $('review-status').textContent = 'The AI is writing the card… (a few seconds)';
+  try {
+    const r = await fetch('/api/knowledge/review', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({channel_id, channel_name: b.channel_name, ts,
+                            text: b.text, sender: b.sender,
+                            result: b.result || {}, notes: $('review-notes').value})});
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'review failed');
+    $('review-status').textContent = j.warning
+      ? j.warning
+      : `Saved: ${j.card.title || j.card.id} — see the Knowledge tab.`;
+    loadKnowledge();  // refresh the tab if it's open (feed event does too)
+    setTimeout(closeReview, j.warning ? 5000 : 1400);
+  } catch (e) {
+    $('review-status').textContent = 'Error: ' + e.message;
+    $('review-send').disabled = false;
+  }
+}
+
+let _kCache = [];          // manifest cards (list endpoint)
+let _kHtml = {};           // card id -> rendered HTML fragment (fetched on view)
+let _kGraphOn = false;
+let _kCy = null;           // cytoscape instance
+
+async function loadKnowledge() {
+  try {
+    const r = await fetch('/api/knowledge/cards');
+    const j = await r.json();
+    _kCache = j.cards || [];
+    $('k-count').textContent = _kCache.length
+      ? `${_kCache.length} card${_kCache.length === 1 ? '' : 's'}`
+      : 'Vault is empty — press Review on a message in Live activity.';
+    renderKnowledgeList();
+    if (_kGraphOn) loadKnowledgeGraph();
+  } catch (e) {
+    $('k-count').textContent = 'Error: ' + e.message;
+  }
+}
+
+function renderKnowledgeList() {
+  const q = ($('k-search').value || '').toLowerCase().trim();
+  const items = _kCache.filter(c => {
+    if (!q) return true;
+    const hay = [c.title, c.category, (c.tags || []).join(' '),
+                 (c.lessons || []).join(' '), c.id].join(' ').toLowerCase();
+    return hay.includes(q);
+  });
+  const list = $('k-list');
+  if (!items.length) {
+    list.innerHTML = `<div class="hint" style="padding:10px">${
+      _kCache.length ? 'No cards match your search.'
+                     : 'No cards yet. Open a message in Live activity and press Review — the AI turns it into a card you keep.'}</div>`;
+    return;
+  }
+  list.innerHTML = items.map(c => {
+    const chips = [
+      `<span class="chip">${escapeHtml(c.category || 'Other')}</span>`,
+      ...(c.tags || []).map(t => `<span class="chip">${escapeHtml(t)}</span>`),
+      (c.status === 'pending' ? '<span class="chip chip-alert">pending</span>' : ''),
+    ].join('');
+    const lessons = (c.lessons || []).map(l => `<div>• ${escapeHtml(l)}</div>`).join('');
+    return `<div class="k-card" id="kcard-${escapeHtml(c.id)}">
+      <div class="k-head">
+        <b>${escapeHtml(c.title || c.id)}</b>
+        ${chips}
+        <span class="grow"></span>
+        <span class="hint">${escapeHtml(c.updated || '')}</span>
+        <button class="small ghost" onclick="toggleCard('${escapeHtml(c.id)}')">View</button>
+        <button class="small ghost" onclick="deleteCard('${escapeHtml(c.id)}')">Delete</button>
+      </div>
+      <div class="k-lessons">${lessons}</div>
+      <div class="k-detail" id="kdet-${escapeHtml(c.id)}" style="display:none"></div>
+    </div>`;
+  }).join('');
+}
+
+async function toggleCard(id) {
+  const det = document.getElementById('kdet-' + id);
+  if (!det) return;
+  if (det.style.display !== 'none') { det.style.display = 'none'; return; }
+  if (!_kHtml[id]) {
+    det.innerHTML = '<div class="hint">Loading…</div>';
+    det.style.display = 'block';
+    try {
+      const r = await fetch('/api/knowledge/cards/' + encodeURIComponent(id));
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.error || 'not found');
+      _kHtml[id] = j.html || '';
+    } catch (e) {
+      det.innerHTML = `<div class="hint">Error: ${escapeHtml(e.message)}</div>`;
+      return;
+    }
+  }
+  det.innerHTML = _kHtml[id];
+  det.style.display = 'block';
+}
+
+async function deleteCard(id) {
+  if (!confirm('Delete this knowledge card? It is removed from the vault and from future AI context.')) return;
+  const r = await fetch('/api/knowledge/cards/' + encodeURIComponent(id), {method: 'DELETE'});
+  const j = await r.json();
+  if (!j.ok) { alert('Delete failed: ' + (j.error || '?')); return; }
+  delete _kHtml[id];
+  loadKnowledge();
+}
+
+function toggleGraphView() {
+  _kGraphOn = !_kGraphOn;
+  $('k-graph').style.display = _kGraphOn ? 'block' : 'none';
+  if (_kGraphOn) loadKnowledgeGraph();
+  else if (_kCy) { _kCy.destroy(); _kCy = null; }
+}
+
+const K_CAT_COLORS = {
+  Dispatch: '#4f8ef7', Maintenance: '#f7a04f', ELD: '#9b6ef7',
+  'Driver Rep': '#4fc78a', Safety: '#f75f5f', Payment: '#f7d84f',
+  Scheduling: '#5fc7d8', Other: '#8a93a6',
+};
+
+async function loadKnowledgeGraph() {
+  const el = $('k-graph');
+  if (typeof cytoscape === 'undefined') {
+    el.innerHTML = '<div class="hint" style="padding:10px">Graph library did not load — refresh the page.</div>';
+    return;
+  }
+  let j;
+  try {
+    const r = await fetch('/api/knowledge/graph');
+    j = await r.json();
+  } catch (e) {
+    el.innerHTML = `<div class="hint" style="padding:10px">Graph error: ${escapeHtml(e.message)}</div>`;
+    return;
+  }
+  const nodes = j.nodes || [], edges = j.edges || [];
+  if (!nodes.length) {
+    el.innerHTML = '<div class="hint" style="padding:10px">No cards to graph yet.</div>';
+    return;
+  }
+  if (_kCy) { _kCy.destroy(); _kCy = null; }
+  el.innerHTML = '<div id="k-cy"></div>';
+  _kCy = cytoscape({
+    container: document.getElementById('k-cy'),
+    elements: [
+      ...nodes.map(n => ({data: {id: n.id, label: (n.title || n.id).slice(0, 42),
+                                 category: n.category || 'Other',
+                                 status: n.status || 'approved'}})),
+      ...edges.map(e => ({data: e})),
+    ],
+    style: [
+      {selector: 'node', style: {
+        'background-color': (nodeEl) => K_CAT_COLORS[nodeEl.data('category')] || K_CAT_COLORS.Other,
+        'label': 'data(label)', 'color': '#dfe5f1', 'font-size': 11,
+        'text-valign': 'bottom', 'text-margin-y': 4, 'width': 26, 'height': 26,
+        'text-wrap': 'wrap', 'text-max-width': 90,
+      }},
+      {selector: 'node[?status]', style: {'line-style': 'dashed'}},  // pending
+      {selector: 'edge', style: {
+        'width': 1.5, 'line-color': '#3a445c', 'target-arrow-color': '#3a445c',
+        'target-arrow-shape': 'triangle', 'curve-style': 'bezier',
+      }},
+    ],
+    layout: {name: 'breadthfirst', directed: true, padding: 30,
+             spacingFactor: 1.2, avoidOverlap: true},
+    userPanningEnabled: true, userZoomingEnabled: true,
+    boxSelectionEnabled: false,
+  });
+  // tap a node -> jump to that card in the list (graph hides again)
+  _kCy.on('tap', 'node', (evt) => {
+    const id = evt.target.data('id');
+    toggleGraphView();
+    $('k-search').value = '';
+    renderKnowledgeList();
+    const cardEl = document.getElementById('kcard-' + id);
+    if (cardEl) { cardEl.scrollIntoView({behavior: 'smooth', block: 'center'}); toggleCard(id); }
+  });
+}
+
 // ---------- alert sound ----------
 async function uploadSound() {
   const input = $('sound-file');
@@ -1529,6 +1807,7 @@ const HELP_TOPICS = [
   ['mode', 'Dry-run & go-live'],
   ['prompts', 'Prompts & questions'],
   ['reply', 'Suggest reply'],
+  ['knowledge', 'Knowledge Vault'],
   ['activity', 'Live activity feed'],
   ['updates', 'Updating the app'],
 ];
@@ -1745,6 +2024,24 @@ reply: { title: 'Suggest reply (Alerts tab)', html: `
   <li>The suggestion wording is editable in Settings &rarr; Prompts &rarr; <b>Reply-suggestion prompt</b> (a knowledge base can be added there later).</li>
 </ul>` },
 
+knowledge: { title: 'Knowledge Vault', html: `
+<p>The Knowledge Vault is a case-by-case knowledge base that <b>you</b> build from messages you reviewed. Each card captures one situation and what to learn from it. The AI folds a card's <b>lessons</b> into future classification and reply suggestions automatically.</p>
+<h2>Creating a card</h2>
+<ul>
+  <li>Find a message in <b>Live activity</b> and press its <b>Review</b> button.</li>
+  <li>Optionally add your own notes (how it was resolved, context, what to do next time), then press <b>Send to AI</b>.</li>
+  <li>Your active chat provider writes the card as structured JSON; the server validates it (title, category, tags, 1&ndash;3 lessons) and saves it. The message text is never lost &mdash; if the model's reply can't be parsed, the raw text is kept as a minimal card.</li>
+  <li>Review needs a <b>chat</b> provider (Strata, LM Studio chat, cloud chat). Decision models (Jev/OpenJev) can't write cards &mdash; pick a chat provider in Settings if Review says so.</li>
+</ul>
+<h2>Where cards live</h2>
+<p>Everything is stored as plain JSON files under <code>Documents\\DriverAssistant\\knowledge\\</code> &mdash; one file per card, plus an index and HTML views. The app never touches your settings or history when building the vault, and you can back up or move the folder freely.</p>
+<h2>Browsing cards</h2>
+<ul>
+  <li>The <b>Knowledge</b> tab lists every card with its category, tags and lessons. Use the search box to filter, <b>View</b> to see the full card, <b>Delete</b> to remove one.</li>
+  <li><b>Graph</b> shows how cards relate (edges come from the cards' own link lists). Tap a node to jump to that card.</li>
+  <li>Newly saved cards appear in the Live activity feed as knowledge events.</li>
+</ul>` },
+
 activity: { title: 'Live activity feed', html: `
 <p>Every driver message gets <b>one bubble</b> that is created the moment it is detected and then <b>updated in place</b> as its story unfolds — you never see the same message twice. Inside a bubble:</p>
 <ul>
@@ -1882,7 +2179,7 @@ $('chat-input').addEventListener('keydown', (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') { closeHelp(); closeChat(); }
+  if (e.key === 'Escape') { closeHelp(); closeChat(); closeReview(); }
 });
 
 connectWS();
