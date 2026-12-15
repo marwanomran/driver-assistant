@@ -27,7 +27,7 @@ import asyncio
 import time
 from typing import Optional
 
-from . import ai_client, db
+from . import ai_client, db, knowledge
 from .activity import feed
 from .prompt import (DEFAULT_SYSTEM_PROMPT, DEFAULT_THREAD_PROMPT,
                      DEFAULT_DECISION_QUESTIONS, DEFAULT_THREAD_DECISIONS,
@@ -217,6 +217,11 @@ async def _ai_classify(provider_cfg, system_prompt, user_text,
                                                     _decision_thresholds())
     out: dict = {}
     sp = system_prompt
+    # Knowledge Vault: lessons from user-reviewed messages inform classification
+    # (bounded block, fail-safe — an empty or broken vault simply adds nothing).
+    kctx = knowledge.knowledge_context(user_text, "classification")
+    if kctx:
+        sp += "\n\n" + kctx
     if thinking:
         sp += thinking_directive(
             "what does the driver need, which department should act "

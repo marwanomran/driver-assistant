@@ -180,6 +180,23 @@ def test_renderers_escape_html():
 
 # ---------------------------------------------------------------- retrieval
 
+def test_build_review_prompt_has_vocabulary():
+    system, user = knowledge.build_review_prompt(
+        "22933", "Tymir", "reefer noise at the customer",
+        {"query_type": "Maintenance", "requires_attention": "yes"},
+        "notes here", [{"id": "case-x--1", "title": "Reefer case"}],
+        None, None)
+    # vocabulary is substituted in, placeholders gone (literal { } in the
+    # schema example must survive untouched)
+    assert "Dispatch" in system and "Maintenance" in system
+    assert "lumper" in system
+    assert "{categories}" not in system and "{tags}" not in system
+    assert '"title"' in system                # schema example intact
+    assert "reefer noise at the customer" in user
+    assert "case-x--1" in user
+    print("review prompt OK")
+
+
 def test_retrieval_small_vault_dumps_all():
     _fresh_vault()
     for i in range(3):

@@ -623,9 +623,11 @@ def build_review_prompt(channel_name: str, sender: str, message_text: str,
     existing card list (for link decisions) — spec section 3."""
     categories = categories or CATEGORIES
     tags = tags or TAGS
-    system = REVIEW_SYSTEM_PROMPT.format(
-        categories=" | ".join(categories),
-        tags=" | ".join(tags))
+    # .replace, not .format — the prompt contains literal { } from the JSON
+    # schema example, which str.format would try to interpret as placeholders.
+    system = (REVIEW_SYSTEM_PROMPT
+              .replace("{categories}", " | ".join(categories))
+              .replace("{tags}", " | ".join(tags)))
 
     lines = ["Write the knowledge card for this reviewed message.", ""]
     lines.append(f"Channel: {channel_name or '?'}")

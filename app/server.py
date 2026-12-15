@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from . import db
 from .activity import feed
 from . import ai_client
+from . import knowledge
 from .ai_client import AIError, chat, decisions, classification_from_answers
 from .channel_names import extract_driver_name, is_driver_channel_name
 from . import config
@@ -1498,6 +1499,12 @@ async def suggest_responses(payload: dict):
                               f"(do not repeat these):\n{lines}")
         except Exception:
             pass  # fail-safe: suggestions without thread context
+    # Knowledge Vault: lessons from reviewed messages inform reply drafts
+    # (bounded block, fail-safe — empty/broken vault adds nothing).
+    kctx = knowledge.knowledge_context(
+        alert.get("body") or alert.get("title") or "", "reply")
+    if kctx:
+        user_text += "\n\n" + kctx
     system = db.get_setting("response_prompt", DEFAULT_RESPONSE_PROMPT)
     out: dict = {}
     if db.get_setting("thinking", True):
@@ -1585,6 +1592,180 @@ async def send_reply(payload: dict):
                        f"Reply sent to #{alert.get('channel_name') or alert['channel_id']} "
                        f"({where}): {preview}")
     return {"ok": True, "ts": (data.get("ts") or ""), "where": where}
+
+
+# ---------------- knowledge vault ----------------
+# A case-by-case knowledge base built from user-reviewed chat messages.
+# JSON is the source of truth; HTML views are derived. Retrieval feeds the
+# classification and reply-suggestion prompts (fail-safe everywhere).
+
+@app.get("/api/knowledge/cards")
+async def knowledge_cards():
+    """Manifest index — every card (id, title, category, tags, lessons, status)."""
+    cards = knowledge.list_cards()
+    return {"ok": True, "count": len(cards), "cards": cards}
+
+
+@app.get("/api/knowledge/graph")
+async def knowledge_graph():
+    """Nodes + edges for the graph view, derived from manifest links only
+    (never from HTML — the AI path keeps links as card ids)."""
+    m = knowledge.load_manifest()
+    cards = list(m.get("cards", {}).values())
+    ids = {c.get("id", "") for c in cards}
+    nodes = [{"id": c.get("id", ""), "title": c.get("title", ""),
+              "category": c.get("category", "Other"),
+              "tags": c.get("tags") or [], "status": c.get("status", "approved")}
+             for c in cards]
+    edges = []
+    for c in cards:
+        for t in c.get("links") or []:
+            if t in ids and t != c.get("id"):
+                edges.append({"source": c.get("id", ""), "target": t})
+    return {"ok": True, "nodes": nodes, "edges": edges}
+
+
+@app.get("/api/knowledge/cards/{card_id}")
+async def knowledge_card_get(card_id: str):
+    """One full card plus its server-rendered HTML fragment (deterministic —
+    the AI never writes markup)."""
+    card = knowledge.read_card(card_id)
+    if card is None:
+        return JSONResponse({"ok": False, "error": "card not found"},
+                            status_code=404)
+    title_of = {c.get("id", ""): c.get("title", "")
+                for c in knowledge.list_cards()}
+    return {"ok": True, "card": card,
+            "html": knowledge.render_card_fragment(card, title_of)}
+
+
+@app.post("/api/knowledge/cards")
+async def knowledge_card_save(payload: dict):
+    """Save/replace one card. The server owns id/status/origin/updated;
+    content fields are validated against the controlled vocabulary."""
+    raw = payload.get("card") if isinstance(payload.get("card"), dict) else payload
+    card_id = str(raw.get("id") or "").strip()
+    if not card_id:
+        return JSONResponse({"ok": False, "error": "card id is required"},
+                            status_code=400)
+    m = knowledge.load_manifest()
+    card = knowledge.validate_card(raw,
+                                   existing_ids=set(m.get("cards", {}).keys()))
+    card["id"] = card_id
+    card["updated"] = time.strftime("%Y-%m-%d")
+    knowledge.save_card(card)
+    await feed.publish("knowledge",
+                       f"Knowledge saved: {card.get('title') or card_id}")
+    return {"ok": True, "card": card}
+
+
+@app.delete("/api/knowledge/cards/{card_id}")
+async def knowledge_card_delete(card_id: str):
+    removed = knowledge.delete_card(card_id)
+    if not removed:
+        return JSONResponse({"ok": False, "error": "card not found"},
+                            status_code=404)
+    await feed.publish("knowledge", f"Knowledge removed: {card_id}")
+    return {"ok": True, "removed": True}
+
+
+@app.post("/api/knowledge/review")
+async def knowledge_review(payload: dict):
+    """Turn ONE user-reviewed message into a knowledge card.
+
+    Payload: {channel_id, channel_name?, ts, text, sender?, result?, notes?}
+
+    The active chat provider writes the card as pure JSON; the server validates
+    it and stores it. Decision models are refused with a clear error. Malformed
+    JSON gets ONE repair retry; if that still fails, the raw text is kept as a
+    minimal card — knowledge is never lost, and vault problems never touch the
+    classification pipeline.
+    """
+    text = str(payload.get("text") or "").strip()
+    if not text:
+        return JSONResponse({"ok": False, "error": "message text is required"},
+                            status_code=400)
+    cfg = pipeline.provider_cfg()
+    if cfg.get("kind") == "decision":
+        return JSONResponse(
+            {"ok": False,
+             "error": f"{cfg.get('label', 'active')} is a decision model — it "
+                      "cannot write knowledge cards. Pick a chat provider in "
+                      "Settings to use Review."},
+            status_code=400)
+
+    channel_id = str(payload.get("channel_id") or "")
+    channel_name = str(payload.get("channel_name") or channel_id)
+    ts = str(payload.get("ts") or "")
+    sender = str(payload.get("sender") or "")
+    notes = str(payload.get("notes") or "")
+    result = payload.get("result") if isinstance(payload.get("result"), dict) else {}
+
+    m = knowledge.load_manifest()
+    cats, tags = knowledge.vocabulary(m)
+    card_id = knowledge.case_card_id(channel_name, channel_id, ts)
+    existing = [c for cid, c in m.get("cards", {}).items() if cid != card_id]
+    system, user = knowledge.build_review_prompt(
+        channel_name, sender, text[:4000], result, notes, existing, cats, tags)
+
+    # Provider hand-over mirrors reply suggestions: with fallback ON, a failing
+    # provider hands over to the next enabled chat provider (logged in the feed).
+    attempts = [cfg]
+    if pipeline.provider_fallback_enabled():
+        attempts = [c for _n, c in pipeline.enabled_provider_chain()
+                    if c.get("kind") != "decision"] or [cfg]
+
+    raw = ""
+    out: dict = {}
+    for i, acfg in enumerate(attempts):
+        out.clear()
+        try:
+            raw = await chat(acfg, system, user, timeout=60, out=out)
+            break
+        except AIError as e:
+            if i + 1 < len(attempts):
+                await feed.publish(
+                    "error",
+                    f"{acfg.get('label') or '?'} failed ({e}) — trying the "
+                    f"next chat provider for knowledge review")
+            else:
+                await feed.publish("error", f"Knowledge review failed: {e}")
+                return JSONResponse({"ok": False, "error": str(e)},
+                                    status_code=400)
+
+    obj, err = knowledge.parse_ai_json(raw)
+    if obj is None:
+        # One repair retry, then keep the raw text instead of losing it.
+        try:
+            raw2 = await chat(attempts[0],
+                              system + "\n\n" + knowledge.REPAIR_PROMPT,
+                              user, timeout=60)
+            obj, err = knowledge.parse_ai_json(raw2)
+        except AIError:
+            obj, err = None, "repair attempt failed"
+    if obj is None:
+        card = knowledge.fallback_card(text, notes, channel_name, channel_id, ts)
+        knowledge.save_card(card)
+        preview = (card.get("title") or "")[:60]
+        await feed.publish("knowledge", f"Knowledge saved (raw text): {preview}")
+        return {"ok": True, "card": card, "raw_fallback": True,
+                "warning": "The model's reply wasn't valid JSON — the raw "
+                           "message text was saved as the card instead."}
+
+    # Server-owned fields; AI output only fills title/category/tags/lessons/
+    # sections/links. Deterministic id: same message on another instance
+    # produces the same id, so a future hub merges cleanly.
+    obj["channel"] = channel_name
+    obj["user_notes"] = notes
+    obj["status"] = "approved"
+    card = knowledge.validate_card(obj, existing_ids={c.get("id", "")
+                                                      for c in existing})
+    card["id"] = card_id
+    card["type"] = "case"
+    knowledge.save_card(card)
+    await feed.publish("knowledge",
+                       f"Knowledge saved: {card.get('title') or card_id}")
+    return {"ok": True, "card": card}
 
 
 # ---------------- activity feed ----------------
