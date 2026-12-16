@@ -340,6 +340,56 @@ def test_corrupt_hub_files_degrade_quietly():
     print("failsafe hub files OK")
 
 
+# ---------------------------------------------------------------- diff view
+
+def test_diff_cards_added_lines():
+    old = {"title": "Fuel", "lessons": ["Fill up"], "category": "Driving"}
+    new = {"title": "Fuel", "lessons": ["Fill up", "Keep receipts"],
+           "category": "Driving", "user_notes": "for tax"}
+    lines = hub.diff_cards(old, new)
+    kinds = [ln["t"] for ln in lines]
+    assert "add" in kinds and "del" not in kinds
+    assert any(ln["t"] == "add" and "receipts" in ln["text"] for ln in lines)
+    print("diff added lines OK")
+
+
+def test_diff_cards_removed_lines():
+    old = {"title": "Fuel", "lessons": ["Fill up", "Keep receipts"]}
+    new = {"title": "Fuel", "lessons": ["Fill up"]}
+    lines = hub.diff_cards(old, new)
+    assert any(ln["t"] == "del" and "receipts" in ln["text"] for ln in lines)
+    assert not any(ln["t"] == "add" for ln in lines)
+    print("diff removed lines OK")
+
+
+def test_diff_cards_word_level_mod():
+    old = {"title": "Fuel", "lessons": ["Fill up at 25 percent"]}
+    new = {"title": "Fuel", "lessons": ["Fill up at 20 percent"]}
+    lines = hub.diff_cards(old, new)
+    mods = [ln for ln in lines if ln["t"] == "mod"]
+    assert len(mods) == 1
+    wt = [w["t"] for w in mods[0]["words"]]
+    assert "del" in wt and "add" in wt          # 25 struck red, 20 green
+    assert "same" in wt                          # untouched words stay neutral
+    assert any(w["w"] == "25" and w["t"] == "del" for w in mods[0]["words"])
+    assert any(w["w"] == "20" and w["t"] == "add" for w in mods[0]["words"])
+    print("diff word-level mod OK")
+
+
+def test_diff_cards_empty_baseline_shows_all_added():
+    new = {"title": "Fuel", "lessons": ["Fill up"]}
+    lines = hub.diff_cards(None, new)
+    assert lines and all(ln["t"] == "add" for ln in lines)
+    print("diff empty baseline OK")
+
+
+def test_diff_cards_identical_all_same():
+    card = {"title": "Fuel", "lessons": ["Fill up"], "category": "Driving"}
+    lines = hub.diff_cards(card, dict(card))
+    assert lines and all(ln["t"] == "same" for ln in lines)
+    print("diff identical OK")
+
+
 def main():
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

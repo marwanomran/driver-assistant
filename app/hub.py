@@ -20,6 +20,7 @@ Design rules (mirroring the vault):
   pushed from two machines lands in ONE inbox entry with two revisions —
   that IS the conflict, and a human resolves it.
 """
+import difflib
 import hashlib
 import json
 import os
@@ -387,6 +388,81 @@ def pending_updates(card_ids: list) -> list:
                             "machine": rev.get("machine", ""),
                             "user": rev.get("user", ""),
                             "card": rc})
+    return out
+
+
+# ---------------------------------------------------------------- diff view
+
+def _card_diff_lines(card) -> list:
+    """Flatten a card into comparable lines (title, category, lessons,
+    notes, sections). None/empty card -> no lines, so a diff against an
+    empty baseline shows everything as added."""
+    if not isinstance(card, dict) or not card:
+        return []
+    lines = [f"Title: {card.get('title') or '(untitled)'}"]
+    if card.get("category"):
+        lines.append(f"Category: {card.get('category')}")
+    for lesson in card.get("lessons") or []:
+        lines.append(f"- {str(lesson).strip()}")
+    if card.get("user_notes"):
+        lines.append(f"Notes: {str(card.get('user_notes')).strip()}")
+    for sec in card.get("sections") or []:
+        if not isinstance(sec, dict):
+            continue
+        head = sec.get("heading") or "(section)"
+        stype = sec.get("type")
+        if stype == "paragraph":
+            lines.append(f"[{head}] {str(sec.get('content') or '').strip()}")
+        elif stype == "list":
+            lines.append(f"[{head}] " + "; ".join(
+                str(x).strip() for x in (sec.get("items") or [])))
+        elif stype == "table":
+            lines.append(f"[{head}] table ({len(sec.get('rows') or [])} rows)")
+        elif stype == "links":
+            lines.append(f"[{head}] links")
+    return lines
+
+
+def diff_cards(old, new) -> list:
+    """Unified diff between two card dicts for the hub's 'what changed' view.
+
+    Line-level structure with WORD-level detail inside replaced lines, so
+    the UI can paint added words green and deleted words red in one view.
+    Returns [{"t": "same"|"del"|"add", "text": str}, ...] plus
+    {"t": "mod", "old", "new", "words": [{"t", "w"}, ...]} for modified
+    lines. Pure function — no I/O."""
+    a_lines = _card_diff_lines(old)
+    b_lines = _card_diff_lines(new)
+    sm = difflib.SequenceMatcher(None, a_lines, b_lines, autojunk=False)
+    out = []
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            out.extend({"t": "same", "text": ln} for ln in a_lines[i1:i2])
+        elif tag == "delete":
+            out.extend({"t": "del", "text": ln} for ln in a_lines[i1:i2])
+        elif tag == "insert":
+            out.extend({"t": "add", "text": ln} for ln in b_lines[j1:j2])
+        else:  # replace: pair lines up and go word-level inside each pair
+            olds, news = a_lines[i1:i2], b_lines[j1:j2]
+            pairs = min(len(olds), len(news))
+            for k in range(pairs):
+                ow, nw = olds[k].split(), news[k].split()
+                wsm = difflib.SequenceMatcher(None, ow, nw, autojunk=False)
+                words = []
+                for wtag, x1, x2, y1, y2 in wsm.get_opcodes():
+                    if wtag == "equal":
+                        words.append({"t": "same", "w": " ".join(ow[x1:x2])})
+                    elif wtag == "delete":
+                        words.append({"t": "del", "w": " ".join(ow[x1:x2])})
+                    elif wtag == "insert":
+                        words.append({"t": "add", "w": " ".join(nw[y1:y2])})
+                    else:
+                        words.append({"t": "del", "w": " ".join(ow[x1:x2])})
+                        words.append({"t": "add", "w": " ".join(nw[y1:y2])})
+                out.append({"t": "mod", "old": olds[k], "new": news[k],
+                            "words": words})
+            out.extend({"t": "del", "text": ln} for ln in olds[pairs:])
+            out.extend({"t": "add", "text": ln} for ln in news[pairs:])
     return out
 
 

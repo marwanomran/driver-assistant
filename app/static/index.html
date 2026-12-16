@@ -223,9 +223,19 @@
   .review-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px;
                  border-bottom: 1px solid var(--border); background: var(--panel2); }
   .review-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
-  #manual-modal, #update-modal, #sanitize-modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
+  #manual-modal, #update-modal, #sanitize-modal, #diff-modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
                   align-items: center; justify-content: center; z-index: 60; }
-  #manual-modal.open, #update-modal.open, #sanitize-modal.open { display: flex; }
+  #manual-modal.open, #update-modal.open, #sanitize-modal.open, #diff-modal.open { display: flex; }
+  /* unified diff view: green = added, red = removed, in ONE view */
+  .diff-view { max-height: 58vh; overflow: auto; border: 1px solid var(--border); border-radius: 8px;
+               padding: 8px 10px; background: var(--bg2, #14161a); font-size: 12.5px; line-height: 1.6; }
+  .diff-view div { white-space: pre-wrap; overflow-wrap: anywhere; padding: 0 2px; }
+  .diff-view .dl-del { color: #f85149; }
+  .diff-view .dl-add { color: #3fb950; }
+  .diff-view .dl-mod { color: #d2a8ff; }
+  .diff-view .wd-del { background: rgba(248,81,73,.30); color: #ffb3ab; border-radius: 3px;
+                       text-decoration: line-through; padding: 0 2px; }
+  .diff-view .wd-add { background: rgba(46,160,67,.32); color: #7ee787; border-radius: 3px; padding: 0 2px; }
   #manual-text, #update-notes { width: 100%; resize: vertical; }
   /* knowledge vault tab */
   .k-card { border: 1px solid var(--border); border-radius: 10px; background: var(--panel2);
@@ -714,6 +724,26 @@
         <button class="small ghost" onclick="closeSanitize()">Cancel</button>
         <span id="sanitize-status" class="hint grow"></span>
       </div>
+    </div>
+  </div>
+</div>
+
+<div id="diff-modal" onclick="if (event.target === this) closeDiff()">
+  <div id="diff-box" class="review-box" style="width:min(760px,94vw)">
+    <div class="review-head">
+      <b>&#8644; What changed</b>
+      <span class="hint grow">green = added · red = removed</span>
+      <button class="small ghost" onclick="closeDiff()">X close</button>
+    </div>
+    <div class="review-body">
+      <div id="diff-meta" class="hint"></div>
+      <div class="row" style="align-items:center;gap:6px">
+        <span class="hint">Compare</span>
+        <select id="diff-a" class="small" onchange="refreshDiff()"></select>
+        <span class="hint">→</span>
+        <select id="diff-b" class="small" onchange="refreshDiff()"></select>
+      </div>
+      <div id="diff-view" class="diff-view"></div>
     </div>
   </div>
 </div>
@@ -2452,6 +2482,8 @@ function renderInboxEntry(entry) {
       <span class="grow"></span>
       <span class="hint">${escapeHtml(entry.received || '')} · from ${escapeHtml(latest.machine || '?')}${latest.user ? ' by ' + escapeHtml(latest.user) : ''}</span>
       ${revBtns}
+      <button class="small" title="See exactly what changed — added words green, removed red, in one view"
+        onclick="openDiff('${escapeHtml(entry.card_id)}', ${revs.length}, ${entry.conflict_with_approved ? 'true' : 'false'})">&#8644; What changed</button>
       <button class="small ghost" onclick="rejectEntry('${escapeHtml(entry.card_id)}')">Reject</button>
     </div>
     <div class="k-lessons">${_revLessons(card)}</div>
@@ -2487,6 +2519,64 @@ async function rejectEntry(cardId) {
   } catch (e) {
     alert('Reject failed: ' + e.message);
   }
+}
+
+// ---- "what changed" diff view ----
+
+let _diffState = { cardId: '', revCount: 0, hasVault: false };
+
+function openDiff(cardId, revCount, hasVault) {
+  _diffState = { cardId, revCount, hasVault };
+  const aSel = $('diff-a'), bSel = $('diff-b');
+  let opts = '';
+  if (hasVault) opts += `<option value="vault">approved vault card</option>`;
+  opts += `<option value="empty">nothing (fresh card)</option>`;
+  for (let i = 0; i < revCount; i++) opts += `<option value="${i}">v${i + 1}</option>`;
+  aSel.innerHTML = opts;
+  let bopts = '';
+  for (let i = 0; i < revCount; i++) bopts += `<option value="${i}">v${i + 1}</option>`;
+  bSel.innerHTML = bopts;
+  if (revCount) bSel.value = String(revCount - 1);
+  $('diff-modal').classList.add('open');
+  refreshDiff();
+}
+
+function closeDiff() { $('diff-modal').classList.remove('open'); }
+
+async function refreshDiff() {
+  const { cardId, revCount, hasVault } = _diffState;
+  if (!cardId) return;
+  const view = $('diff-view'), meta = $('diff-meta');
+  const a = $('diff-a').value, b = $('diff-b').value;
+  view.innerHTML = '<div class="hint">Loading…</div>';
+  meta.textContent = '';
+  try {
+    const r = await _hubFetch(`/api/hub/inbox/${encodeURIComponent(cardId)}/diff?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`);
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'diff failed');
+    meta.textContent = `${j.a_label}  →  ${j.b_label}`;
+    const lines = j.lines || [];
+    if (!lines.length) {
+      view.innerHTML = '<div class="hint">(nothing to compare)</div>';
+      return;
+    }
+    view.innerHTML = lines.map(renderDiffLine).join('');
+  } catch (e) {
+    view.innerHTML = `<div class="hint">Diff unavailable: ${escapeHtml(e.message)}</div>`;
+  }
+}
+
+function renderDiffLine(line) {
+  if (line.t === 'same') return `<div>${escapeHtml(line.text)}</div>`;
+  if (line.t === 'del') return `<div class="dl-del">- ${escapeHtml(line.text)}</div>`;
+  if (line.t === 'add') return `<div class="dl-add">+ ${escapeHtml(line.text)}</div>`;
+  // mod: one view — removed words struck in red, added words green inline
+  const words = (line.words || []).map(w => {
+    if (w.t === 'same') return escapeHtml(w.w);
+    if (w.t === 'del') return `<span class="wd-del">${escapeHtml(w.w)}</span>`;
+    return `<span class="wd-add">${escapeHtml(w.w)}</span>`;
+  }).join(' ');
+  return `<div class="dl-mod">~ ${words}</div>`;
 }
 
 // ---- duplicates & sanitize ----

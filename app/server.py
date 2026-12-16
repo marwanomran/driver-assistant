@@ -2528,6 +2528,65 @@ async def hub_inbox(request: Request, status: str = "pending"):
     return {"ok": True, "count": len(entries), "entries": entries}
 
 
+@app.get("/api/hub/inbox/{card_id}/diff")
+async def hub_inbox_diff(request: Request, card_id: str, a: str = "", b: str = ""):
+    """Word-level diff of an inbox card for the 'what changed' view.
+
+    Baseline `a`: "vault" (the approved card, default when one exists), a
+    revision index, or "empty". Target `b`: revision index (default latest).
+    Returns one unified line list the UI paints green (added) / red (removed)."""
+    user, err = _hub_gate(request, "approver")
+    if err:
+        return err
+    entry = hub.read_inbox(card_id)
+    if entry is None:
+        return JSONResponse({"ok": False, "error": "card not in the inbox"},
+                            status_code=404)
+    revs = entry.get("revisions") or []
+    if not revs:
+        return JSONResponse({"ok": False, "error": "inbox entry has no revisions"},
+                            status_code=400)
+
+    def _idx(raw: str) -> int:
+        try:
+            i = int(raw)
+        except (TypeError, ValueError):
+            raise ValueError("must be a revision number")
+        if not (0 <= i < len(revs)):
+            raise ValueError("revision out of range")
+        return i
+
+    try:
+        bi = _idx(b) if str(b).strip() else len(revs) - 1
+    except ValueError as e:
+        return JSONResponse({"ok": False, "error": f"b: {e}"}, status_code=400)
+    b_rev = revs[bi]
+    b_label = (f"v{bi + 1} of {len(revs)} — {b_rev.get('user') or '?'}"
+               f" ({b_rev.get('machine') or '?'}) · {b_rev.get('ts') or ''}")
+
+    a_raw = str(a).strip().lower()
+    if a_raw in ("", "vault"):
+        vault = knowledge.read_card(card_id)
+        if vault:
+            old, a_label = vault, "approved vault card"
+        else:
+            old, a_label = None, "no approved card yet (everything is new)"
+    elif a_raw == "empty":
+        old, a_label = None, "empty (everything is new)"
+    else:
+        try:
+            ai = _idx(a_raw)
+        except ValueError as e:
+            return JSONResponse({"ok": False, "error": f"a: {e}"}, status_code=400)
+        a_rev = revs[ai]
+        old = a_rev.get("card") or {}
+        a_label = (f"v{ai + 1} — {a_rev.get('user') or '?'}"
+                   f" ({a_rev.get('machine') or '?'})")
+
+    return {"ok": True, "card_id": card_id, "a_label": a_label,
+            "b_label": b_label, "lines": hub.diff_cards(old, b_rev.get("card"))}
+
+
 @app.post("/api/hub/inbox/{card_id}/approve")
 async def hub_inbox_approve(request: Request, card_id: str, payload: dict):
     """Approve a submission: pick one revision, or supply a merged card.
