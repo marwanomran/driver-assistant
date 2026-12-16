@@ -40,6 +40,8 @@
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   button.ghost { background: transparent; }
   button.small { padding: 4px 10px; font-size: 12px; }
+  /* amber "on-hold" state — used by the pause-polling toggle next to Poll now */
+  button.warn-btn { background: #3a2f14; border-color: var(--warn); color: var(--warn); }
   .row { display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; align-items: center; }
   .grow { flex: 1; }
   /* greyed-out token display */
@@ -259,6 +261,8 @@
     <h2>Live activity<button class="hlp" onclick="openHelp('activity')" title="How to read the feed">?</button></h2>
     <div class="row">
       <button class="small" onclick="pollNow()">Poll now</button>
+      <button class="small" id="pause-poll-btn" onclick="togglePausePollBtn()"
+              title="Hold all Slack scanning and thread re-checks until resumed">⏸ Pause polling</button>
       <span class="hint grow">Pipeline runs automatically on the intervals set in Settings &rarr; Timing. One bubble per driver message; newest at the top. The 10 newest items are shown — "Show more" reveals older ones.</span>
     </div>
     <div id="feed"><button id="show-more" class="small" data-sort="-Infinity" style="display:none" onclick="showMoreItems()">Show more</button></div>
@@ -1240,6 +1244,7 @@ async function loadSettings() {
   $('thread-scan').checked = s.thread_scan_enabled !== false;
   $('thread-scan-interval').value = s.thread_scan_interval_seconds ?? 60;
   $('polling-paused').checked = s.polling_paused === true;
+  renderPauseBtn(s.polling_paused === true);
   $('provider-fallback').checked = s.provider_fallback === true;
   $('user-name').value = s.user_name || '';
   $('sync-domain').value = s.sync_domain || '';
@@ -1491,6 +1496,7 @@ async function savePollingPaused() {
   const paused = $('polling-paused').checked;
   await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({polling_paused: paused})});
+  renderPauseBtn(paused);
   alert(paused
     ? 'Polling paused — Slack scans and thread re-checks are on hold. Uncheck to resume; anything posted while paused is picked up by the first scan after resuming.'
     : 'Polling resumed — scanning continues from the saved cursors.');
@@ -2918,6 +2924,29 @@ async function pollNow() {
   if (j.ok) addEvent({kind:'poll', message: j.paused
     ? 'Manual poll skipped — polling is paused (Settings → Timing & limits)'
     : `Manual poll done — ${j.processed} processed`, ts: Date.now()/1000});
+}
+
+// Pause/resume toggle next to "Poll now" — same setting and endpoint as the
+// Settings → Timing & limits checkbox, which stays the source of truth so the
+// two controls can never disagree. No alert here (the feed line is enough);
+// the Settings checkbox keeps its confirm-style alert.
+function renderPauseBtn(paused) {
+  const b = $('pause-poll-btn');
+  b.textContent = paused ? '▶ Resume polling' : '⏸ Pause polling';
+  b.classList.toggle('warn-btn', paused);
+  b.title = paused
+    ? 'Resume Slack scans and thread re-checks'
+    : 'Hold all Slack scanning and thread re-checks until resumed';
+}
+async function togglePausePollBtn() {
+  const next = !$('polling-paused').checked;
+  await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({polling_paused: next})});
+  $('polling-paused').checked = next;
+  renderPauseBtn(next);
+  addEvent({kind:'poll', message: next
+    ? 'Polling paused — Slack scans and thread re-checks on hold until resumed'
+    : 'Polling resumed — scanning continues from the saved cursors', ts: Date.now()/1000});
 }
 
 // ---------- help & tutorials ----------
