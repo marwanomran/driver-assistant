@@ -755,7 +755,8 @@ def test_thinking_context_and_prompts():
     assert "full Slack thread" in sp         # thread context is promised
     assert "ALREADY been answered" in sp     # handled thread => no action
     tp = P.DEFAULT_THREAD_PROMPT
-    assert "any reply" in tp.lower()          # any non-driver reply cancels
+    assert "any response" in tp.lower()       # any non-driver response cancels
+    assert "newer top-level" in tp.lower()    # re-check also scans newer channel msgs
     assert "afterhours" in tp.lower()         # holding statements excepted
     assert "not working right now" in tp.lower()  # the holding-statement example
     assert "other messages in its thread" in tp.lower()
@@ -2062,19 +2063,23 @@ def test_no_secrets_in_tracked_files():
 
 
 def test_thread_prompt_afterhours_rules_and_migration():
-    """Re-check prompt rules: ANY non-driver reply cancels the delayed alert,
-    EXCEPT afterhours department holding statements ("not working right now,
-    they'll fix it when they come") which the AI must recognise and name in
-    its reasoning — those still fire. Installs still on the previous default
-    get the new one at startup; user edits are never overwritten."""
+    """Re-check prompt rules: ANY non-driver response cancels the delayed alert
+    (thread replies AND newer top-level channel messages — people often answer
+    outside the thread), EXCEPT afterhours department holding statements
+    ("not working right now, they'll fix it when they come") which the AI must
+    recognise and name in its reasoning — those still fire. Installs still on
+    the previous defaults get the new ones at startup; user edits are never
+    overwritten."""
     from app import prompt as P
     from app.server import _migrate_thread_prompt
 
     tp = P.DEFAULT_THREAD_PROMPT
     assert "deferral" in tp.lower()           # deferrals count (relaxed rule)
     assert "[driver name]" in tp.lower()      # driver messages never count
+    assert "newer top-level" in tp.lower()    # newer channel messages scanned too
     dec = P.DEFAULT_THREAD_DECISIONS["resolved"]["instructions"].lower()
     assert "afterhours" in dec, "decision-model path must match the rules"
+    assert "newer top-level" in dec, "decision-model path must know about newer messages"
 
     db.init_db()
     db.set_setting("thread_prompt", P.LEGACY_THREAD_PROMPT)
@@ -2087,7 +2092,43 @@ def test_thread_prompt_afterhours_rules_and_migration():
     db.set_setting("thread_prompt", "my own re-check rules")
     _migrate_thread_prompt()
     assert db.get_setting("thread_prompt") == "my own re-check rules"
+    # installs still on the previous thread-only generation also migrate,
+    # for both the chat prompt and the decision-model questions
+    db.set_setting("thread_prompt", P.PREV_THREAD_PROMPT)
+    db.set_setting("thread_decisions", P.PREV_THREAD_DECISIONS)
+    _migrate_thread_prompt()
+    assert db.get_setting("thread_prompt") == P.DEFAULT_THREAD_PROMPT
+    assert db.get_setting("thread_decisions") == P.DEFAULT_THREAD_DECISIONS
     print("afterhours prompt rules + migration OK")
+
+
+def test_cash_advance_prompt_rules_and_migration():
+    """Cash-advance rule: ANY driver asking for a cash advance / paycheck
+    advance is ALWAYS an immediate alert, whether or not a manager is tagged
+    or mentioned. Installs still on the previous (lumper-fee generation)
+    defaults get the new ones at startup; user edits are never overwritten."""
+    from app import prompt as P
+    from app.server import _migrate_classification_prompts
+
+    assert "cash advance" in P.DEFAULT_SYSTEM_PROMPT.lower()
+    dq = P.DEFAULT_DECISION_QUESTIONS
+    assert "cash advance" in dq["alert_now"]["instructions"].lower()
+    assert "cash advance request" in dq["wait_10_minutes"]["instructions"].lower()
+
+    db.init_db()
+    db.set_setting("system_prompt", P.LUMPER_SYSTEM_PROMPT)
+    db.set_setting("decision_questions", P.LUMPER_DECISION_QUESTIONS)
+    _migrate_classification_prompts()
+    assert db.get_setting("system_prompt") == P.DEFAULT_SYSTEM_PROMPT
+    assert db.get_setting("decision_questions") == P.DEFAULT_DECISION_QUESTIONS
+    # idempotent
+    _migrate_classification_prompts()
+    assert db.get_setting("system_prompt") == P.DEFAULT_SYSTEM_PROMPT
+    # user edits are NEVER overwritten
+    db.set_setting("system_prompt", "my own classification rules")
+    _migrate_classification_prompts()
+    assert db.get_setting("system_prompt") == "my own classification rules"
+    print("cash-advance prompt rules + migration OK")
 
 
 def test_polling_pause():
@@ -2190,5 +2231,6 @@ if __name__ == "__main__":
     test_stuck_bubbles_recovered_on_startup()
     test_no_secrets_in_tracked_files()
     test_thread_prompt_afterhours_rules_and_migration()
+    test_cash_advance_prompt_rules_and_migration()
     test_polling_pause()
     print("\nALL TESTS PASSED")

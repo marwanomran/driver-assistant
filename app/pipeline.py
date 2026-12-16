@@ -378,10 +378,11 @@ class Pipeline:
                 out: dict = {}
                 if self.thinking_enabled():
                     sp += thinking_directive(
-                        "read the whole thread, decide whether the driver's "
-                        "issue was answered or fixed, who replied, and "
-                        "whether anything is still outstanding. Then give "
-                        "the verdict in the exact format.")
+                        "read the whole thread and any newer top-level channel "
+                        "messages, decide whether the driver's issue was "
+                        "answered or fixed, who responded, and whether anything "
+                        "is still outstanding. Then give the verdict in the "
+                        "exact format.")
                 raw = await _ai_chat(cfg, sp, user_text, out=out)
                 verdict = ai_client.parse_thread_verdict(raw)
                 if out.get("thinking"):
@@ -1215,6 +1216,26 @@ class Pipeline:
             lines.append(f"{i}. [{when}] {who}: {m.get('text', '')}"
                          + (f" [reactions: {rx}]" if rx else ""))
 
+        # People often answer as a NEW top-level message instead of in-thread,
+        # so also scan channel messages posted after the original. Failure here
+        # is non-fatal — the re-check still runs with the thread alone.
+        newer_lines: list[str] = []
+        try:
+            hist = await client.history(ch.get("id", ""), oldest=ts, limit=30)
+            seen = {m.get("ts") for m in msgs} | {ts}
+            newer = [m for m in hist
+                     if m.get("ts") not in seen and (m.get("text") or "").strip()]
+            newer.reverse()               # history is newest-first
+            for i, m in enumerate(newer, 1):
+                who = m.get("user", m.get("username", "?"))
+                try:
+                    when = time.strftime('%H:%M', time.localtime(float(m.get("ts", 0))))
+                except (TypeError, ValueError):
+                    when = "?"
+                newer_lines.append(f"{i}. [{when}] {who}: {m.get('text', '')}")
+        except Exception:
+            pass
+
         try:
             posted = time.strftime('%Y-%m-%d %H:%M', time.localtime(float(ts)))
         except (TypeError, ValueError):
@@ -1230,6 +1251,10 @@ class Pipeline:
             + (f"Reactions on the original message: {parent_rx}\n" if parent_rx else "")
             + f"\nOther messages in its thread ({len(replies)}), oldest first:\n"
             + ("\n".join(lines) if lines else "(no other messages yet)")
+            + "\n\n"
+            + f"Newer top-level messages in the channel after the original "
+              f"({len(newer_lines)}), oldest first:\n"
+            + ("\n".join(newer_lines) if newer_lines else "(none)")
         )
         try:
             return await self._verdict_with_fallback(user_text)

@@ -34,8 +34,10 @@ from .pipeline import pipeline, thinking_directive
 from .prompt import (DEFAULT_SYSTEM_PROMPT, DEFAULT_THREAD_PROMPT,
                      DEFAULT_RESPONSE_PROMPT, DEFAULT_DECISION_QUESTIONS,
                      DEFAULT_THREAD_DECISIONS, DEFAULT_THRESHOLDS,
-                     LEGACY_THREAD_PROMPT, PREV_SYSTEM_PROMPT,
-                     PREV_DECISION_QUESTIONS)
+                     LEGACY_THREAD_PROMPT, PREV_THREAD_PROMPT,
+                     PREV_THREAD_DECISIONS, PREV_SYSTEM_PROMPT,
+                     PREV_DECISION_QUESTIONS, LUMPER_SYSTEM_PROMPT,
+                     LUMPER_DECISION_QUESTIONS)
 from . import slack_client
 from .slack_client import SlackReadOnlyClient
 from . import strata_ctl
@@ -51,24 +53,30 @@ _mcp_stack: Optional[AsyncExitStack] = None
 
 
 def _migrate_thread_prompt():
-    """The thread re-check prompt gained relaxed rules: ANY non-driver reply
-    cancels the delayed alert, EXCEPT afterhours department holding statements
-    ("not working right now, they'll fix it when they come") which still fire.
-    Install the new default for installs still running the previous default —
-    user edits are never overwritten."""
-    if db.get_setting("thread_prompt") == LEGACY_THREAD_PROMPT:
+    """The thread re-check now ALSO reads newer top-level channel messages
+    (people often answer outside the thread), on top of the relaxed rules: ANY
+    non-driver response cancels the delayed alert, EXCEPT afterhours department
+    holding statements ("not working right now, they'll fix it when they come")
+    which still fire. Install the new defaults for installs still running the
+    previous ones — user edits are never overwritten."""
+    if db.get_setting("thread_prompt") in (LEGACY_THREAD_PROMPT,
+                                           PREV_THREAD_PROMPT):
         db.set_setting("thread_prompt", DEFAULT_THREAD_PROMPT)
+    if db.get_setting("thread_decisions") == PREV_THREAD_DECISIONS:
+        db.set_setting("thread_decisions", DEFAULT_THREAD_DECISIONS)
 
 
 def _migrate_classification_prompts():
-    """The classification defaults gained lumper-fee rules: payment for getting
-    the vehicle loaded/unloaded ("payment for unloading", lumper pay) is a
-    MAINTENANCE matter with the 10-minute wait — not driver-rep payroll, never
-    an immediate alert. Install the new defaults for installs still running the
-    previous ones — user edits are never overwritten."""
-    if db.get_setting("system_prompt") == PREV_SYSTEM_PROMPT:
+    """The classification defaults gained cash-advance rules: any driver asking
+    for a cash advance / paycheck advance is ALWAYS an immediate alert, whether
+    or not a manager is tagged or mentioned. Install the new defaults for
+    installs still running the previous ones — user edits are never
+    overwritten."""
+    if db.get_setting("system_prompt") in (PREV_SYSTEM_PROMPT,
+                                           LUMPER_SYSTEM_PROMPT):
         db.set_setting("system_prompt", DEFAULT_SYSTEM_PROMPT)
-    if db.get_setting("decision_questions") == PREV_DECISION_QUESTIONS:
+    if db.get_setting("decision_questions") in (PREV_DECISION_QUESTIONS,
+                                                LUMPER_DECISION_QUESTIONS):
         db.set_setting("decision_questions", DEFAULT_DECISION_QUESTIONS)
 
 
