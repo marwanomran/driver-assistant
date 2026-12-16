@@ -2733,7 +2733,11 @@ async def hub_sanitize_preview(request: Request, payload: dict):
     cats, tags = knowledge.vocabulary(m)
     in_cluster = {c.get("id", "") for c in cards}
     existing = [c for cid, c in m.get("cards", {}).items() if cid not in in_cluster]
-    system, user_prompt = knowledge.build_sanitize_prompt(cards, existing, cats, tags)
+    # Pending inbox revisions for these cards: fold them into the proposal so
+    # sanitizing a stale vault card cannot silently drop an unapproved update.
+    pending = hub.pending_updates([c.get("id", "") for c in cards])
+    system, user_prompt = knowledge.build_sanitize_prompt(
+        cards, existing, cats, tags, pending_updates=pending)
     obj, err = await _run_sanitize_ai(system, user_prompt)
     if err:
         return JSONResponse({"ok": False, "error": err}, status_code=400)
@@ -2748,11 +2752,23 @@ async def hub_sanitize_preview(request: Request, payload: dict):
     proposed["updated_by"] = user["username"]
     title_of = {c.get("id", ""): c.get("title", "")
                 for c in m.get("cards", {}).values()}
+    warning = "Nothing is saved yet — press Apply to confirm."
+    if pending:
+        who = sorted({str(p.get("user") or p.get("machine") or "?")
+                      for p in pending})
+        warning = (f"Nothing is saved yet — press Apply to confirm. NOTE: "
+                   f"{len(pending)} pending inbox update(s) from "
+                   f"{', '.join(who)} were folded into this proposal; Apply "
+                   "also marks them merged (revisions stay in the inbox). "
+                   "Check the proposal kept their content.")
     return {"ok": True, "preview": True, "proposed": proposed,
             "html": knowledge.render_card_fragment(proposed, title_of),
             "before": [{"id": c.get("id", ""), "title": c.get("title", "")}
                        for c in cards],
-            "warning": "Nothing is saved yet — press Apply to confirm."}
+            "pending": [{"card_id": p["card_id"],
+                         "user": p.get("user", ""),
+                         "machine": p.get("machine", "")} for p in pending],
+            "warning": warning}
 
 
 @app.post("/api/hub/sanitize/apply")
@@ -2810,10 +2826,29 @@ async def hub_sanitize_apply(request: Request, payload: dict):
                              detail=f"merged into {keep_id} by sanitize",
                              title=old.get("title", ""))
         dropped.append(did)
-    await feed.publish("hub",
-                       f"Sanitize applied: {card.get('title') or keep_id} "
-                       f"({len(dropped)} merged away)")
-    return {"ok": True, "card": card, "dropped": dropped}
+
+    # Pending inbox updates for the merged-away cards are superseded by the
+    # sanitized proposal: resolve them so they stop sitting as conflicts.
+    # The revisions stay on file in each entry (reversible) and the
+    # resolution note records who folded them in.
+    superseded = []
+    for cid in [keep_id] + drop_ids:
+        entry = hub.read_inbox(cid)
+        if entry is None or entry.get("status") != "pending":
+            continue
+        hub.set_inbox_status(cid, "merged", by=user["username"],
+                             note=(f"superseded by sanitize into "
+                                   f"{card.get('title') or keep_id} — "
+                                   "revisions kept in the inbox"))
+        superseded.append(cid)
+
+    msg = (f"Sanitize applied: {card.get('title') or keep_id} "
+           f"({len(dropped)} merged away)")
+    if superseded:
+        msg += f"; {len(superseded)} pending inbox update(s) marked merged"
+    await feed.publish("hub", msg)
+    return {"ok": True, "card": card, "dropped": dropped,
+            "superseded": superseded}
 
 
 # ---- sync: machine-token push / pull ----

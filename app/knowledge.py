@@ -1095,20 +1095,22 @@ Rules:
 
 
 def build_sanitize_prompt(cards: list, existing_cards: list = None,
-                          categories=None, tags=None) -> tuple:
+                          categories=None, tags=None,
+                          pending_updates: list = None) -> tuple:
     """(system, user) prompts for sanitize/merge: fold 2+ cards that teach the
     same thing into one clean card. The server previews the proposal before
-    saving — nothing here is applied automatically."""
+    saving — nothing here is applied automatically. `pending_updates` (list
+    of {card_id, machine, user, card} from hub.pending_updates) are inbox
+    revisions that were never approved; they are listed as content to fold in
+    so sanitizing a stale vault card cannot silently drop them."""
     categories = categories or CATEGORIES
     tags = tags or TAGS
     system = (SANITIZE_SYSTEM_PROMPT
               .replace("{categories}", " | ".join(categories))
               .replace("{tags}", " | ".join(tags)))
 
-    lines = ["Merge these knowledge cards into ONE clean card.", ""]
-    for i, c in enumerate(cards or [], 1):
-        lines.append(f"--- Card {i}: {c.get('title') or '(untitled)'} "
-                     f"[{c.get('category') or 'Other'}] ---")
+    def card_lines(c: dict) -> list:
+        lines = []
         if c.get("lessons"):
             lines.append("Lessons:")
             for lesson in c.get("lessons") or []:
@@ -1128,6 +1130,24 @@ def build_sanitize_prompt(cards: list, existing_cards: list = None,
                              f"({len(sec.get('rows') or [])} rows)")
             elif sec.get("type") == "links":
                 lines.append(f"- [{sec.get('heading')}] links")
+        return lines
+
+    lines = ["Merge these knowledge cards into ONE clean card.", ""]
+    for i, c in enumerate(cards or [], 1):
+        lines.append(f"--- Card {i}: {c.get('title') or '(untitled)'} "
+                     f"[{c.get('category') or 'Other'}] ---")
+        lines.extend(card_lines(c))
+    pending = pending_updates or []
+    if pending:
+        lines.append("\nPending updates (pushed but NOT yet approved — fold "
+                     "their content into the merged card so it is not lost):")
+        for i, p in enumerate(pending, 1):
+            c = p.get("card") or {}
+            who = p.get("user") or p.get("machine") or "unknown"
+            lines.append(f"--- Pending update {i} for card "
+                         f"{p.get('card_id') or '(unknown)'} (by {who}) ---")
+            lines.append(f"Title: {c.get('title') or '(untitled)'}")
+            lines.extend(card_lines(c))
     pool = existing_cards or []
     if pool:
         lines.append("\nExisting cards (ids you may link to):")

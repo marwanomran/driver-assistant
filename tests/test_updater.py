@@ -141,6 +141,10 @@ def test_dirty_tree_and_diverged_blocked():
         _write(os.path.join(work, "a.txt"), "dirty\n")
         gates = updater.update_gates()
         assert gates["ok"] is False and "clean" in gates["reason"], gates
+        # The reason must name WHICH folder is dirty and WHICH files changed,
+        # so the user can act on it instead of staring at a dead-end message.
+        assert work.replace("\\", "/") in gates["reason"], gates
+        assert "a.txt" in gates["reason"], gates
         _git(_GIT_FLAGS + ["checkout", "--", "a.txt"], work)
 
         # Local commit + remote commit: diverged -> blocked, not fast-forwardable.

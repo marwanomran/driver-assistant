@@ -177,8 +177,15 @@ def update_gates() -> dict:
     if code != 0:
         return {"ok": False, "reason": f"git status failed: {err or 'exit ' + str(code)}"}
     if porcelain:
-        return {"ok": False, "reason": "Working tree is not clean — commit or "
-                "stash your local changes before updating."}
+        # Name the folder AND the dirty files: "working tree is not clean"
+        # alone is a dead end — the user can't tell WHICH copy is dirty.
+        lines = [l.strip() for l in porcelain.splitlines() if l.strip()]
+        shown = "; ".join(lines[:10])
+        if len(lines) > 10:
+            shown += f"; … and {len(lines) - 10} more"
+        return {"ok": False, "reason": f"Working tree is not clean — commit "
+                f"or stash the local changes in {root} before updating: "
+                f"{shown}"}
     behind, ahead = _behind_ahead(root)
     if ahead > 0:
         return {"ok": False, "reason": f"Local commits diverge from the remote "

@@ -197,6 +197,80 @@ def test_inbox_authors_and_list():
     print("inbox authors/list OK")
 
 
+def test_stale_repush_does_not_loop():
+    """The conflict-loop regression: once both versions are in the entry's
+    history, stale re-pushes of EITHER version must be skipped, not append a
+    fresh conflict revision on every sync."""
+    _fresh_hub()
+    old = _card("case-loop--1", lessons=["Old advice"])
+    new = _card("case-loop--1", lessons=["New advice"],
+                user="Ana", machine="pc-b")
+    assert hub.ingest("pc-a", "Marwa", old)["action"] == "queued"
+    assert hub.ingest("pc-b", "Ana", new)["action"] == "conflict"
+    # Stale machine re-pushing its old version repeatedly -> skipped.
+    for _ in range(3):
+        r = hub.ingest("pc-a", "Marwa", old)
+        assert r["action"] == "skipped", r
+    # Same for the other machine's version.
+    for _ in range(3):
+        r = hub.ingest("pc-b", "Ana", new)
+        assert r["action"] == "skipped", r
+    entry = hub.read_inbox("case-loop--1")
+    assert len(entry["revisions"]) == 2      # no unbounded accumulation
+    assert entry["conflict"] and entry["conflict_with_approved"] is False
+
+
+def test_same_machine_revert_still_lands():
+    """Exception to the history dedupe: the same machine moving its own
+    unconflicted card BACK to an earlier version is a real update."""
+    _fresh_hub()
+    v1 = _card("case-rev--1", lessons=["Version 1"])
+    v2 = _card("case-rev--1", lessons=["Version 2"])
+    assert hub.ingest("pc-a", "Marwa", v1)["action"] == "queued"
+    assert hub.ingest("pc-a", "Marwa", v2)["action"] == "updated"
+    r = hub.ingest("pc-a", "Marwa", v1)
+    assert r["action"] == "updated", r
+    entry = hub.read_inbox("case-rev--1")
+    assert len(entry["revisions"]) == 3
+    assert not entry["conflict"]
+    # But a DIFFERENT machine re-pushing v1 is still a stale re-push -> skipped.
+    r = hub.ingest("pc-b", "Ana",
+                   _card("case-rev--1", lessons=["Version 1"],
+                         user="Ana", machine="pc-b"))
+    assert r["action"] == "skipped", r
+
+
+def test_vault_match_is_skipped():
+    """A push identical to the currently approved vault card is not new
+    information — skip instead of re-conflicting a resolved entry."""
+    _fresh_hub()
+    _fresh_vault()
+    card = _card("case-vault--1")
+    knowledge.save_card(card)
+    r = hub.ingest("Hub", "Hub", dict(card))
+    assert r["action"] == "skipped", r
+    assert hub.read_inbox("case-vault--1") is None
+    print("ingest dedupe + vault match OK")
+
+
+def test_pending_updates():
+    """Sanitize's safety net: pending inbox revisions for a card are exposed
+    so the AI proposal can fold them in; resolved entries are excluded."""
+    _fresh_hub()
+    hub.ingest("pc-a", "Marwa", _card("case-pu--1"))
+    hub.ingest("pc-b", "Ana", _card("case-pu--1", lessons=["Other"],
+                                    user="Ana", machine="pc-b"))
+    hub.ingest("pc-a", "Marwa", _card("case-pu--2"))
+    hub.set_inbox_status("case-pu--2", "approved", by="Marwa", note="ok")
+    pending = hub.pending_updates(["case-pu--1", "case-pu--2", "missing"])
+    # Only the pending entry's revisions come back.
+    assert [p["card_id"] for p in pending] == ["case-pu--1", "case-pu--1"]
+    assert any(p["user"] == "Ana" and p["machine"] == "pc-b" for p in pending)
+    assert all(isinstance(p["card"], dict) for p in pending)
+    assert hub.pending_updates([]) == []
+    print("pending updates OK")
+
+
 # ---------------------------------------------------------------- duplicates
 
 def test_find_duplicates_clusters():

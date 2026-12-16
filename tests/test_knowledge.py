@@ -379,6 +379,26 @@ def test_ai_log_meta_and_entry_lookup():
     print("ai log meta + entry lookup OK")
 
 
+def test_sanitize_prompt_folds_pending_updates():
+    """Sanitize must see unapproved inbox revisions, so rewriting a stale
+    vault card cannot silently drop a pending update."""
+    system, user = knowledge.build_sanitize_prompt(
+        [{"id": "a", "title": "Old card",
+          "lessons": ["Old lesson"], "user_notes": "stale notes"}],
+        pending_updates=[
+            {"card_id": "a", "machine": "pc-b", "user": "Ana",
+             "card": {"title": "Old card", "lessons": ["Fuel price update"]}}])
+    assert "Pending update" in user
+    assert "Fuel price update" in user          # pending content folded in
+    assert "Old lesson" in user                 # vault card still present
+    assert "Ana" in user                        # credited to its author
+    # Without pending updates the prompt is unchanged in shape.
+    _s2, u2 = knowledge.build_sanitize_prompt(
+        [{"id": "a", "title": "Old card", "lessons": ["Old lesson"]}])
+    assert "Pending update" not in u2
+    print("sanitize prompt pending-fold OK")
+
+
 def main():
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

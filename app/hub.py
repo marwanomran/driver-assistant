@@ -298,6 +298,26 @@ def ingest(machine_name: str, user_name: str, card: dict) -> dict:
     latest = revisions[-1] if revisions else None
     if latest and latest.get("hash") == h:
         return {"action": "skipped", "card_id": card_id}
+    # A version already ANYWHERE in this entry's history is not new
+    # information. Comparing only against the latest revision used to loop:
+    # a stale machine re-pushing an old approved version, interleaved with
+    # another machine's newer one, looked like a fresh conflict on every
+    # sync and added another revision forever. Exception: the same machine
+    # editing its own unconflicted card may legitimately move BACK to an
+    # earlier version — that is a real update, so it still lands.
+    if any(r.get("hash") == h for r in revisions):
+        same_chain_revert = (not entry.get("conflict")
+                             and latest is not None
+                             and latest.get("machine") == machine_name)
+        if not same_chain_revert:
+            return {"action": "skipped", "card_id": card_id}
+    else:
+        # Identical to the currently approved vault card: nothing to review
+        # (the hub machine re-pushing its own vault would otherwise keep
+        # re-conflicting resolved entries).
+        vault = knowledge.read_card(card_id)
+        if vault and content_hash(vault) == h:
+            return {"action": "skipped", "card_id": card_id}
     revisions.append({"machine": machine_name, "user": user_name, "ts": ts,
                       "hash": h, "card": card})
     entry["revisions"] = revisions
@@ -349,6 +369,25 @@ def inbox_authors(card_id: str) -> list:
         if who not in seen:
             seen.append(who)
     return seen
+
+
+def pending_updates(card_ids: list) -> list:
+    """Pending inbox revisions for the given card ids — updates that landed
+    in the inbox but were never approved. Sanitize folds these into the AI
+    proposal so rewriting a stale vault card doesn't silently drop them."""
+    out = []
+    for cid in card_ids:
+        entry = read_inbox(str(cid or ""))
+        if not entry or entry.get("status") != "pending":
+            continue
+        for rev in (entry.get("revisions") or []):
+            rc = rev.get("card")
+            if isinstance(rc, dict):
+                out.append({"card_id": entry.get("card_id", ""),
+                            "machine": rev.get("machine", ""),
+                            "user": rev.get("user", ""),
+                            "card": rc})
+    return out
 
 
 # ---------------------------------------------------------------- duplicates
