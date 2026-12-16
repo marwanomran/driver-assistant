@@ -39,6 +39,12 @@ TITLE = "Driver Assistant"
 HELPER_SCRIPT = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "slack_login_helper.py")
 
+# App root: where start_hub.bat lives (source runs) / next to the exe
+# (frozen builds). Used by the hub auto-start below.
+APP_DIR = (os.path.dirname(os.path.abspath(sys.executable))
+           if getattr(sys, "frozen", False)
+           else os.path.dirname(os.path.abspath(__file__)))
+
 
 def _helper_command(url: str) -> list:
     """Command line that launches the Slack-login helper process.
@@ -132,6 +138,43 @@ def start_server_thread() -> None:
     threading.Thread(target=run, name="server", daemon=True).start()
 
 
+def _hub_autostart() -> None:
+    """Auto-start the Knowledge Hub when this machine IS the hub host.
+
+    The hub website configured in Settings (sync_domain) is resolved; if its
+    IP is one of this machine's own (any adapter, or the public egress IP —
+    the NAT case), the hub belongs here and start_hub.bat is run, exactly
+    like the manual launcher. Best-effort: never blocks or crashes the app.
+    """
+    try:
+        from app import hub_host
+        with urllib.request.urlopen(f"{URL}/api/settings", timeout=8) as r:
+            domain = json.loads(r.read()).get("sync_domain") or ""
+        if not domain:
+            return
+        matches, reason = hub_host.is_hub_host(domain)
+        print(f"[hub-autostart] {reason}", flush=True)
+        if not matches:
+            return
+        if hub_host.hub_listening():
+            print("[hub-autostart] Knowledge Hub already running on 8411",
+                  flush=True)
+            return
+        bat = os.path.join(APP_DIR, "start_hub.bat")
+        if not os.path.exists(bat):
+            print("[hub-autostart] start_hub.bat not found next to the app "
+                  "- skipping", flush=True)
+            return
+        env = dict(os.environ, DA_AUTO_HUB="1")
+        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        subprocess.Popen(["cmd", "/c", bat], cwd=APP_DIR, env=env,
+                         creationflags=flags)
+        print("[hub-autostart] starting Knowledge Hub - this machine is the "
+              "hub host", flush=True)
+    except Exception as e:
+        print(f"[hub-autostart] check failed: {e}", flush=True)
+
+
 def main() -> int:
     owned_server = False
     if not _server_up():
@@ -148,6 +191,12 @@ def main() -> int:
     else:
         print(f"[startup] server already running at {URL} — opening window only",
               flush=True)
+
+    # This machine may BE the hub host: check the configured hub domain by IP
+    # and, if it points here, start the hub like start_hub.bat does. Runs in
+    # the background — never delays the window or the app itself.
+    threading.Thread(target=_hub_autostart, name="hub-autostart",
+                     daemon=True).start()
 
     try:
         import webview

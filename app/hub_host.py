@@ -1,0 +1,116 @@
+"""Is THIS machine the knowledge-hub host? Decided purely by IP.
+
+The hub website configured in Settings (sync_domain, default
+https://knowledge.homelab.sarl) is resolved to its IP addresses; if any of
+them is one of this machine's own addresses — any network adapter, or the
+machine's public egress IP (the NAT case: the domain points at the home WAN
+IP, which equals the egress IP of the machine behind that router) — then
+this machine hosts the hub and the desktop launcher may auto-start it.
+
+Best-effort everywhere: a DNS failure, an offline network or a missing
+PowerShell simply means "not the hub host" — startup is never blocked.
+"""
+import os
+import re
+import socket
+import subprocess
+import urllib.request
+
+HUB_PORT = 8411
+_IP_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
+
+
+def _resolve(host: str) -> list:
+    """DNS seam (overridable in tests): getaddrinfo for the hub host."""
+    return socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
+
+
+def domain_addresses(domain: str) -> set:
+    """IPv4 addresses the hub domain resolves to (empty on any failure)."""
+    host = re.sub(r"^https?://", "", domain or "", flags=re.IGNORECASE)
+    host = host.split("/", 1)[0].split(":", 1)[0]
+    if not host:
+        return set()
+    try:
+        infos = _resolve(host)
+    except Exception:
+        return set()
+    return {info[4][0] for info in infos
+            if info[0] == socket.AF_INET and _IP_RE.match(info[4][0])}
+
+
+def local_ipv4_addresses() -> set:
+    """All IPv4 addresses configured on this machine (every adapter).
+
+    PowerShell's Get-NetIPAddress enumerates all interfaces reliably; the
+    hostname lookup is the no-PowerShell fallback (primary adapters only).
+    """
+    ips = set()
+    if os.name == "nt":
+        try:
+            flags = subprocess.CREATE_NO_WINDOW
+        except AttributeError:
+            flags = 0
+        try:
+            out = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "(Get-NetIPAddress -AddressFamily IPv4).IPAddress"],
+                capture_output=True, text=True, timeout=20,
+                creationflags=flags)
+            for line in (out.stdout or "").splitlines():
+                ip = line.strip()
+                if _IP_RE.match(ip):
+                    ips.add(ip)
+        except Exception:
+            pass
+    try:
+        _, _, host_ips = socket.gethostbyname_ex(socket.gethostname())
+        ips.update(ip for ip in host_ips if _IP_RE.match(ip))
+    except Exception:
+        pass
+    return ips
+
+
+def public_ipv4_address(timeout: float = 8.0):
+    """The machine's public egress IP (what the internet sees), or None."""
+    try:
+        with urllib.request.urlopen("https://api.ipify.org",
+                                    timeout=timeout) as r:
+            ip = r.read().decode().strip()
+            return ip if _IP_RE.match(ip) else None
+    except Exception:
+        return None
+
+
+def hub_host_match(domain_ips: set, local_ips: set, public_ip) -> bool:
+    """Pure decision: is any domain address one of the machine's own?"""
+    return bool(domain_ips & local_ips) or bool(public_ip in domain_ips)
+
+
+def is_hub_host(domain: str):
+    """(matches, human-readable reason for the startup log)."""
+    ips = domain_addresses(domain)
+    if not ips:
+        return False, f"hub domain {domain or '(none)'} did not resolve"
+    local = local_ipv4_addresses()
+    shared = ips & local
+    if shared:
+        return True, (f"{domain} resolves to a local address "
+                      f"({', '.join(sorted(shared))}) - "
+                      f"this machine is the hub host")
+    public = public_ipv4_address()
+    if public and public in ips:
+        return True, (f"{domain} resolves to this machine's public IP "
+                      f"({public}) - this machine is the hub host")
+    return False, (f"{domain} -> {', '.join(sorted(ips))}; this machine: "
+                   f"local {', '.join(sorted(local)) or 'none'}, "
+                   f"public {public or 'unknown'} - not the hub host")
+
+
+def hub_listening(port: int = HUB_PORT) -> bool:
+    """True if something is already serving the hub port locally."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1.5):
+            return True
+    except Exception:
+        return False

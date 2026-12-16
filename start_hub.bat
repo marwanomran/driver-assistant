@@ -11,6 +11,10 @@ REM  Accounts, machine tokens and the inbox live in this folder and
 REM  are never touched by app updates. A console window opens with
 REM  the server log - closing that window stops the hub, or run
 REM  stop_hub.bat from anywhere.
+REM
+REM  The desktop app also runs this automatically when its IP check
+REM  says this machine is the hub host (it sets DA_AUTO_HUB=1, which
+REM  suppresses the keypress prompts below - nothing hangs unattended).
 REM ============================================================
 
 set "DA_DATA_DIR=C:\Users\Marwa\DriverAssistantHub"
@@ -22,7 +26,7 @@ netstat -aon | findstr "LISTENING" | findstr ":8411 " >nul 2>nul
 if not errorlevel 1 (
   echo [info] Knowledge Hub is already running on port 8411.
   echo         Open http://127.0.0.1:8411 - nothing else to do.
-  pause
+  if not "%DA_AUTO_HUB%"=="1" pause
   exit /b 0
 )
 
@@ -33,7 +37,7 @@ if errorlevel 1 (
   python -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul
   if errorlevel 1 (
     echo [error] Python 3.10+ is required but was not found.
-    pause
+    if not "%DA_AUTO_HUB%"=="1" pause
     exit /b 1
   )
   set "PYCMD=python"
@@ -47,7 +51,7 @@ if not exist "%APP_DIR%\app\hub.py" set "APP_DIR=F:\driver-assistant"
 if not exist "%APP_DIR%\app\server.py" (
   echo [error] Driver Assistant app not found - looked in:
   echo         %APP_DIR%
-  pause
+  if not "%DA_AUTO_HUB%"=="1" pause
   exit /b 1
 )
 
