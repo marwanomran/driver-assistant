@@ -262,8 +262,9 @@ class Pipeline:
         self._tasks: list[asyncio.Task] = []
         self.last_poll: Optional[float] = None
         self.last_error: Optional[str] = None
-        # Workspace URL cache for permalinks, keyed by token (never hardcoded).
-        self._domain_cache: dict[str, str] = {}
+        # Workspace info cache (URL + team ID) for permalinks and slack://
+        # deep links, keyed by token (never hardcoded).
+        self._workspace_cache: dict[str, dict] = {}
         # Polling pause: while paused the loops stay alive but idle (wake every
         # _pause_wake seconds), so checking/unchecking in Settings applies
         # immediately without a restart. _pause_announced de-dupes the feed
@@ -555,33 +556,44 @@ class Pipeline:
     def alert_channel() -> str:
         return db.get_setting("alert_channel", "") or ""
 
-    async def _workspace_domain(self, client: SlackReadOnlyClient) -> str:
-        """Workspace URL (e.g. https://myteam.slack.com) from auth.test, cached
-        per token. Returns "" if unknown — permalinks are then omitted."""
+    async def _workspace_info(self, client: SlackReadOnlyClient) -> dict:
+        """Workspace URL + team ID from auth.test, cached per token.
+        Returns {"domain": "", "team_id": ""} when unknown — permalinks are
+        then omitted and Slack deep links fall back gracefully."""
         token = self.slack_token()
-        if token in self._domain_cache:
-            return self._domain_cache[token]
-        domain = ""
+        if token in self._workspace_cache:
+            return self._workspace_cache[token]
+        info = {"domain": "", "team_id": ""}
         try:
-            info = await client.auth_test()
-            url = (info.get("url") or "").strip()
+            auth = await client.auth_test()
+            url = (auth.get("url") or "").strip()
             if url.startswith("http"):
-                domain = url.rstrip("/")
-            elif info.get("team_domain"):
-                domain = f"https://{info['team_domain']}.slack.com"
+                info["domain"] = url.rstrip("/")
+            elif auth.get("team_domain"):
+                info["domain"] = f"https://{auth['team_domain']}.slack.com"
+            info["team_id"] = (auth.get("team_id") or "").strip()
         except Exception:
             pass
-        if not domain:
+        if not info["domain"]:
             # Session-captured workspaces know their own domain — use it so
             # permalinks work immediately after a session capture.
             sess = get_session()
             if sess and sess.get("domain"):
-                domain = sess["domain"].rstrip("/")
-        if domain:
-            # Never cache an empty domain: it would stick forever under the
+                info["domain"] = sess["domain"].rstrip("/")
+        if info["domain"] or info["team_id"]:
+            # Never cache an empty result: it would stick forever under the
             # empty-token key and break permalinks until restart.
-            self._domain_cache[token] = domain
-        return domain
+            self._workspace_cache[token] = info
+        return info
+
+    async def _workspace_domain(self, client: SlackReadOnlyClient) -> str:
+        """Workspace URL (e.g. https://myteam.slack.com) from auth.test, cached
+        per token. Returns "" if unknown — permalinks are then omitted."""
+        return (await self._workspace_info(client)).get("domain", "")
+
+    async def _workspace_team_id(self, client: SlackReadOnlyClient) -> str:
+        """Slack team ID (T…) for slack:// deep links. "" if unknown."""
+        return (await self._workspace_info(client)).get("team_id", "")
 
     async def send_alert(self, text: str) -> tuple:
         """Post an alert to the configured channel. Only called when NOT dry-run.

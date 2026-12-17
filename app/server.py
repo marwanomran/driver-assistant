@@ -1399,19 +1399,22 @@ async def delete_slack_session():
 
 @app.get("/api/slack/workspace")
 async def slack_workspace():
-    """Workspace URL from auth.test (cached) — used to locate the session
-    page when capturing browser-session credentials."""
+    """Workspace URL + team ID from auth.test (cached) — used to locate the
+    session page when capturing browser-session credentials, and by the UI
+    to build slack:// deep links. A captured session alone is enough."""
     token = pipeline.slack_token()
-    if not token:
+    if not token and not slack_client.get_session():
         return JSONResponse({"ok": False, "error": "No Slack token configured"},
                             status_code=400)
     client = SlackReadOnlyClient(token)
-    domain = await pipeline._workspace_domain(client)
-    if not domain:
+    info = await pipeline._workspace_info(client)
+    domain = info.get("domain", "")
+    team_id = info.get("team_id", "")
+    if not domain and not team_id:
         return JSONResponse({"ok": False,
-                            "error": "Could not determine workspace domain"},
+                            "error": "Could not determine workspace info"},
                             status_code=400)
-    return {"ok": True, "domain": domain}
+    return {"ok": True, "domain": domain, "team_id": team_id}
 
 
 @app.post("/api/channels/scan")

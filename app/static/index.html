@@ -1192,6 +1192,53 @@ async function refreshSessionStatus() {
       : 'Browser session: not captured';
   } catch (e) { /* server unreachable */ }
 }
+// Slack team ID (T…) for slack:// deep links — from /api/slack/workspace
+// (auth.test). Deep links need the team ID; subdomains/channel names do not
+// work in Slack's URI scheme, so clicks refuse to open a browser tab
+// without it.
+let _slackTeamId = '';
+async function refreshWorkspaceInfo() {
+  try {
+    const j = await (await fetch('/api/slack/workspace')).json();
+    if (j.ok && j.team_id) _slackTeamId = j.team_id;
+  } catch (e) { /* server unreachable */ }
+}
+// "open in Slack" anchors point at the https permalink. Rewrite the href to
+// a slack:// deep link AT CLICK TIME so the OS routes the click to the Slack
+// desktop app (registered protocol handler) instead of a browser tab. The
+// permalink stays as the visible/copiable link; only the click uses the
+// deep link. Works in the desktop window (pywebview hands custom schemes to
+// the OS) and in plain browsers.
+document.addEventListener('click', (e) => {
+  const a = (e.target && e.target.closest)
+    ? e.target.closest('a[target="_blank"]') : null;
+  if (!a) return;
+  const m = /^https?:\/\/[^\/]+\/archives\/([A-Z][A-Z0-9]+)\/p(\d{15,20})/
+    .exec(a.href || '');
+  if (!m) return;
+  if (!_slackTeamId) {
+    // Team ID unknown: never fall back to a browser tab — fetch it once and
+    // replay the click; if still unknown, tell the user what to do.
+    e.preventDefault();
+    (async () => {
+      await refreshWorkspaceInfo();
+      if (_slackTeamId) a.click();
+      else alert('Slack workspace info is not loaded yet. Go to Settings and press "Test Slack" (or capture the browser session), then try again.');
+    })();
+    return;
+  }
+  // The permalink stores the ts digits without the dot (p1787607596072349);
+  // Slack's message param wants the classic 10.6 form. If the param is not
+  // honoured the channel still opens — in the desktop app either way.
+  const digits = m[2];
+  const ts = digits.length === 16
+    ? digits.slice(0, 10) + '.' + digits.slice(10)
+    : digits;
+  a.href = 'slack://channel?team=' + encodeURIComponent(_slackTeamId)
+         + '&id=' + encodeURIComponent(m[1])
+         + '&message=' + encodeURIComponent(ts);
+  // The default action (target="_blank") proceeds with the rewritten href.
+});
 function desktopApi() {
   return (window.pywebview && window.pywebview.api) ? window.pywebview.api : null;
 }
@@ -1219,6 +1266,7 @@ async function openSlackLogin() {
         clearInterval(_importWatch); _importWatch = null;
         await listAllChannels();   // renders the filtered channel list
         await loadChannels();      // shows the auto-added driver channels
+        refreshWorkspaceInfo();    // session captured — refresh team ID
         const box = $('scan-results');
         if (box) box.insertAdjacentHTML('afterbegin',
           '<div class="hint" style="color:#2e7d32">✓ Channel list imported automatically from your Slack page — driver channels were added with their parsed driver names. See the Channels list below.</div>');
@@ -3454,6 +3502,7 @@ connectWS();
 loadChannels();
 loadSettings();
 refreshSessionStatus();
+refreshWorkspaceInfo();
 refreshAlerts();
 refreshHubIdentity();
 </script>
