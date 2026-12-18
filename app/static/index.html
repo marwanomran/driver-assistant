@@ -217,11 +217,11 @@
                 border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px;
                 font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
   #review-notes { width: 100%; resize: vertical; }
-  /* live step log inside the review modal (chat-window style) */
-  #review-log { max-height: 230px; overflow-y: auto; background: var(--bg);
-                border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px;
-                display: none; flex-direction: column; gap: 5px; }
-  #review-log.open { display: flex; }
+  /* live step log inside the knowledge modals (chat-window style) */
+  .step-log { max-height: 230px; overflow-y: auto; background: var(--bg);
+              border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px;
+              display: none; flex-direction: column; gap: 5px; }
+  .step-log.open { display: flex; }
   .rstep { font-size: 12.5px; line-height: 1.5; white-space: pre-wrap;
            overflow-wrap: anywhere; display: flex; gap: 7px; }
   .rstep .ric { flex: none; }
@@ -680,7 +680,7 @@
     </div>
     <div id="review-body">
       <div id="review-msg"></div>
-      <div id="review-log"></div>
+      <div id="review-log" class="step-log"></div>
       <label class="hint">Your notes (optional) &mdash; what should the card remember? (how it was resolved, context, what to do next time)</label>
       <textarea id="review-notes" rows="4" placeholder="e.g. Reefer noise was a bad bearing; dispatch arranged a fix on arrival."></textarea>
       <div class="row">
@@ -705,6 +705,7 @@
         <div id="manual-cards" style="max-height:180px; overflow-y:auto; border:1px solid var(--border); border-radius:8px; padding:4px;"></div>
         <label class="hint" style="margin-top:6px">What should the AI know? (situation, rule, lesson, context &mdash; several distinct facts become several cards)</label>
         <textarea id="manual-text" rows="5" placeholder="e.g. When a driver reports a reefer temp climbing, always have them hold at the dock for 10 minutes while dispatch checks the unit before moving the trailer."></textarea>
+        <div id="manual-log" class="step-log"></div>
         <div class="row">
           <button class="primary small" id="manual-send" onclick="sendManual()">Send to AI</button>
           <span id="manual-status" class="hint grow"></span>
@@ -717,6 +718,7 @@
         </div>
         <label class="hint">What&rsquo;s new, or what should change? (ask to &ldquo;split&rdquo; to turn this card into several cards &mdash; the original goes to trash, recoverable)</label>
         <textarea id="manual-notes" rows="5" placeholder="e.g. The hold time is now 15 minutes, and dispatch must also log the setpoint before release."></textarea>
+        <div id="manual-update-log" class="step-log"></div>
         <div class="row">
           <button class="primary small" id="manual-update-send" onclick="sendManualUpdate()">Send update to AI</button>
           <span id="manual-update-status" class="hint grow"></span>
@@ -737,6 +739,7 @@
       <div id="update-card-preview" class="hint" style="margin-bottom:8px"></div>
       <label class="hint">What's new? (correction, update, additional context)</label>
       <textarea id="update-notes" rows="4" placeholder="e.g. This was actually a bad compressor, not a bearing. The fix required replacing the entire unit. Or: &ldquo;Split this into separate cards for the diagnosis and the fix.&rdquo;"></textarea>
+      <div id="update-log" class="step-log"></div>
       <div class="row">
         <button class="primary small" id="update-send" onclick="sendUpdate()">Send to AI</button>
         <span id="update-status" class="hint grow"></span>
@@ -969,14 +972,13 @@ function upsertBubble(b, ev, replay) {
 
 function addEvent(ev, replay) {
   if (ev.kind === 'bubble') { upsertBubble(ev.bubble || {}, ev, replay); return; }
-  // Live knowledge-review steps: route ONLY to the open review popup whose
-  // review_id matches — never into the main feed (they are transient anyway).
+  // Live knowledge steps (review / manual-add / update): route ONLY to the
+  // modal whose step log owns this review_id — never into the main feed
+  // (they are transient anyway).
   if (ev.kind === 'review-step') {
     const d = ev.data || {};
-    if (!replay && d.review_id && d.review_id === _reviewId
-        && $('review-modal').classList.contains('open')) {
-      addReviewStep(d.step || {});
-    }
+    const log = d.review_id && _stepTargets[d.review_id];
+    if (!replay && log) addStepTo(log, d.step || {});
     return;
   }
   const div = document.createElement('div');
@@ -1936,15 +1938,31 @@ async function testAlert() {
 // Review: turn one live message into a card (the AI writes it as JSON, the
 // server validates + stores). Knowledge tab: list/search + graph of cards.
 
-let _reviewKey = '';   // bubble key (channel_id:ts) currently under review
-let _reviewId = '';    // live step-log id of the running review ('' = none)
+let _reviewKey = '';    // bubble key (channel_id:ts) currently under review
+let _stepTargets = {};  // review_id -> step-log element (which popup owns steps)
 
-// One agent step -> (icon, text). Steps arrive as transient "review-step"
-// WebSocket events tagged with the review_id sent by sendReview().
+// One id per AI run; steps arrive tagged with it and only render in the
+// log registered for it (review popup, manual-add pane, update modal…).
+function stepId(prefix) {
+  return prefix + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+}
+
+function beginStepLog(id, log) {
+  for (const k of Object.keys(_stepTargets))
+    if (_stepTargets[k] === log) delete _stepTargets[k];
+  log.innerHTML = '';
+  log.classList.add('open');
+  _stepTargets[id] = log;
+}
+
+// One step -> (icon, text). Steps arrive as transient "review-step"
+// WebSocket events tagged with the review_id sent by the AI run that owns
+// the log (review / manual-add / update).
 function reviewStepHtml(step) {
   const t = (step && step.type) || '';
   const d = String((step && (step.detail || step.text)) || '');
   if (t === 'start') return ['▶️', d || 'Review started…'];
+  if (t === 'ask') return ['📨', d || 'Asking the AI…'];
   if (t === 'thinking') return ['💭', 'Thinking — ' + (d || '…')];
   if (t === 'tool') return ['🔧', 'Using ' + (step.tool || 'tool') + (d ? ' ' + d : '')];
   if (t === 'result') {
@@ -1967,8 +1985,7 @@ function reviewStepClass(step) {
   return 'tool';
 }
 
-function addReviewStep(step) {
-  const log = $('review-log');
+function addStepTo(log, step) {
   const [ic, msg] = reviewStepHtml(step || {});
   const div = document.createElement('div');
   div.className = 'rstep ' + reviewStepClass(step);
@@ -1981,7 +1998,6 @@ function openReview(key) {
   const b = bubbleData.get(key);
   if (!b) { alert('Message data is not available — it has scrolled out of the feed.'); return; }
   _reviewKey = key;
-  _reviewId = '';
   $('review-msg').innerHTML =
     `<b>${escapeHtml(b.sender || '?')}</b> · #${escapeHtml(b.channel_name || '?')}`
     + `<div style="margin-top:4px">${escapeHtml(b.text || '')}</div>`;
@@ -2004,31 +2020,30 @@ async function sendReview() {
   const idx = _reviewKey.indexOf(':');
   const channel_id = idx >= 0 ? _reviewKey.slice(0, idx) : (b.channel_id || '');
   const ts = idx >= 0 ? _reviewKey.slice(idx + 1) : '';
-  _reviewId = 'rv-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+  const rid = stepId('rv');
   $('review-send').disabled = true;
   $('review-status').textContent = 'The AI is searching the vault and writing the card… (a few seconds)';
   const log = $('review-log');
-  log.innerHTML = '';
-  log.classList.add('open');
-  addReviewStep({ type: 'start' });
+  beginStepLog(rid, log);
+  addStepTo(log, { type: 'start' });
   try {
     const r = await fetch('/api/knowledge/review', {method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({channel_id, channel_name: b.channel_name, ts,
                             text: b.text, sender: b.sender,
                             result: b.result || {}, notes: $('review-notes').value,
-                            review_id: _reviewId})});
+                            review_id: rid})});
     const j = await r.json();
     if (!j.ok) throw new Error(j.error || 'review failed');
     const done = `${j.updated ? 'Updated' : 'Saved'}: ${j.card.title || j.card.id}`
       + (j.warning ? ` — ${j.warning}` : ' — see the Knowledge tab.');
     $('review-status').textContent = done;
-    addReviewStep({ type: 'final', text: done });
+    addStepTo(log, { type: 'final', text: done });
     loadKnowledge();  // refresh the tab if it's open (feed event does too)
     // the modal STAYS OPEN with the full step log — the user closes it.
   } catch (e) {
     $('review-status').textContent = 'Error: ' + e.message;
-    addReviewStep({ type: 'error', text: 'Error: ' + e.message });
+    addStepTo(log, { type: 'error', text: 'Error: ' + e.message });
     $('review-send').disabled = false;
   }
 }
@@ -2138,6 +2153,11 @@ function openManual() {
   $('manual-notes').value = '';
   $('manual-update-status').textContent = '';
   $('manual-update-send').disabled = false;
+  for (const id of ['manual-log', 'manual-update-log']) {
+    const el = $(id);
+    el.innerHTML = '';
+    el.classList.remove('open');
+  }
   _manualUpdateId = '';
   $('manual-new-pane').style.display = '';
   $('manual-update-pane').style.display = 'none';
@@ -2187,6 +2207,9 @@ function manualUpdate(id) {
   $('manual-notes').value = '';
   $('manual-update-status').textContent = '';
   $('manual-update-send').disabled = false;
+  const log = $('manual-update-log');
+  log.innerHTML = '';
+  log.classList.remove('open');
   $('manual-new-pane').style.display = 'none';
   $('manual-update-pane').style.display = '';
   $('manual-notes').focus();
@@ -2202,22 +2225,29 @@ async function sendManualUpdate() {
   if (!notes) { $('manual-update-status').textContent = 'Please describe what\'s new or what to update.'; return; }
   $('manual-update-send').disabled = true;
   $('manual-update-status').textContent = 'The AI is updating the card… (a few seconds)';
+  const rid = stepId('mu');
+  const log = $('manual-update-log');
+  beginStepLog(rid, log);
+  addStepTo(log, { type: 'start', text: 'Card update started…' });
   try {
     const r = await fetch('/api/knowledge/cards/' + encodeURIComponent(_manualUpdateId) + '/update', {method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({notes})});
+      body: JSON.stringify({notes, review_id: rid})});
     const j = await r.json();
     if (!j.ok) throw new Error(j.error || 'update failed');
-    $('manual-update-status').textContent = j.warning
+    const done = j.warning
       ? j.warning
       : (j.split
           ? `Split into ${j.count} cards — the original is in trash (recoverable).`
           : `Updated: ${j.card.title || j.card.id}`);
+    $('manual-update-status').textContent = done;
+    addStepTo(log, { type: 'final', text: done });
     delete _kHtml[_manualUpdateId];  // clear cached HTML
     loadKnowledge();
-    setTimeout(closeManual, j.warning ? 5000 : 1400);
+    // the modal STAYS OPEN with the full step log — the user closes it.
   } catch (e) {
     $('manual-update-status').textContent = 'Error: ' + e.message;
+    addStepTo(log, { type: 'error', text: 'Error: ' + e.message });
     $('manual-update-send').disabled = false;
   }
 }
@@ -2227,22 +2257,29 @@ async function sendManual() {
   if (!text) { $('manual-status').textContent = 'Please describe what the AI should know.'; return; }
   $('manual-send').disabled = true;
   $('manual-status').textContent = 'The AI is writing the card(s)… (a few seconds)';
+  const rid = stepId('mn');
+  const log = $('manual-log');
+  beginStepLog(rid, log);
+  addStepTo(log, { type: 'start', text: 'Manual creation started…' });
   try {
     const r = await fetch('/api/knowledge/manual', {method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({text})});
+      body: JSON.stringify({text, review_id: rid})});
     const j = await r.json();
     if (!j.ok) throw new Error(j.error || 'manual creation failed');
     const n = j.count || 1;
-    $('manual-status').textContent = j.warning
+    const done = j.warning
       ? j.warning
       : (n > 1
           ? `Saved ${n} cards — see the list below.`
           : `Saved: ${(j.card && (j.card.title || j.card.id)) || ''} — see the list below.`);
+    $('manual-status').textContent = done;
+    addStepTo(log, { type: 'final', text: done });
     loadKnowledge();
-    setTimeout(closeManual, j.warning ? 5000 : 1400);
+    // the modal STAYS OPEN with the full step log — the user closes it.
   } catch (e) {
     $('manual-status').textContent = 'Error: ' + e.message;
+    addStepTo(log, { type: 'error', text: 'Error: ' + e.message });
     $('manual-send').disabled = false;
   }
 }
@@ -2258,6 +2295,9 @@ function openUpdate(id) {
   $('update-notes').value = '';
   $('update-status').textContent = '';
   $('update-send').disabled = false;
+  const log = $('update-log');
+  log.innerHTML = '';
+  log.classList.remove('open');
   $('update-modal').classList.add('open');
 }
 
@@ -2268,22 +2308,29 @@ async function sendUpdate() {
   if (!notes) { $('update-status').textContent = 'Please describe what\'s new or what to update.'; return; }
   $('update-send').disabled = true;
   $('update-status').textContent = 'The AI is updating the card… (a few seconds)';
+  const rid = stepId('up');
+  const log = $('update-log');
+  beginStepLog(rid, log);
+  addStepTo(log, { type: 'start', text: 'Card update started…' });
   try {
     const r = await fetch('/api/knowledge/cards/' + encodeURIComponent(_updateCardId) + '/update', {method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({notes})});
+      body: JSON.stringify({notes, review_id: rid})});
     const j = await r.json();
     if (!j.ok) throw new Error(j.error || 'update failed');
-    $('update-status').textContent = j.warning
+    const done = j.warning
       ? j.warning
       : (j.split
           ? `Split into ${j.count} cards — the original is in trash (recoverable).`
           : `Updated: ${j.card.title || j.card.id}`);
+    $('update-status').textContent = done;
+    addStepTo(log, { type: 'final', text: done });
     delete _kHtml[_updateCardId];  // clear cached HTML
     loadKnowledge();
-    setTimeout(closeUpdate, j.warning ? 5000 : 1400);
+    // the modal STAYS OPEN with the full step log — the user closes it.
   } catch (e) {
     $('update-status').textContent = 'Error: ' + e.message;
+    addStepTo(log, { type: 'error', text: 'Error: ' + e.message });
     $('update-send').disabled = false;
   }
 }

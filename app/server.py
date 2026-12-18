@@ -2035,16 +2035,36 @@ async def knowledge_review(payload: dict):
 async def knowledge_manual(payload: dict):
     """Create one or more knowledge cards from a user-provided description.
 
-    Payload: {text}
+    Payload: {text, review_id?}
 
     The active chat provider writes the card(s) as pure JSON (a single card,
     or {"cards": [...]} for several distinct facts); the server validates and
     stores each. Decision models are refused with a clear error.
+
+    When the client sends a review_id, every step is broadcast live over the
+    WebSocket as transient "review-step" events tagged with it (same mechanism
+    as the review popup); nothing is persisted.
     """
     text = str(payload.get("text") or "").strip()
     if not text:
         return JSONResponse({"ok": False, "error": "description is required"},
                             status_code=400)
+
+    # Live step log (same mechanism as the review popup): best-effort, never
+    # fails the request; no-op when the client did not send a review_id.
+    rid = str(payload.get("review_id") or "").strip()
+
+    async def step(step_type: str, detail: str) -> None:
+        if not rid:
+            return
+        try:
+            await feed.publish_transient(
+                "review-step", "",
+                {"review_id": rid, "step": {"type": step_type,
+                                            "detail": detail}})
+        except Exception:
+            pass
+
     cfg = pipeline.provider_cfg()
     if cfg.get("kind") == "decision":
         return JSONResponse(
@@ -2070,12 +2090,16 @@ async def knowledge_manual(payload: dict):
     out: dict = {}
     for i, acfg in enumerate(attempts):
         out.clear()
+        await step("ask", f"Asking {acfg.get('label') or '?'} to write "
+                          f"the card(s)…")
         try:
             raw = await chat(acfg, system, user, timeout=60, out=out,
                              purpose="knowledge-manual")
             break
         except AIError as e:
             if i + 1 < len(attempts):
+                await step("error", f"{acfg.get('label') or '?'} failed "
+                                    f"({e}) — trying the next chat provider")
                 await feed.publish(
                     "error",
                     f"{acfg.get('label') or '?'} failed ({e}) — trying the "
@@ -2085,11 +2109,14 @@ async def knowledge_manual(payload: dict):
                 return JSONResponse({"ok": False, "error": str(e)},
                                     status_code=400)
 
+    if out.get("thinking"):
+        await step("thinking", str(out["thinking"])[:300])
     obj, err = knowledge.parse_ai_json(raw)
     raws = knowledge.manual_cards(obj) if obj is not None else []
     repaired = False
     if not raws:
         # One repair retry, then keep the raw text instead of losing it.
+        await step("nudge", "The reply wasn't valid JSON — asking once more.")
         try:
             raw2 = await chat(attempts[0],
                               system + "\n\n" + knowledge.REPAIR_PROMPT,
@@ -2103,6 +2130,8 @@ async def knowledge_manual(payload: dict):
             raws = []
     uname = _current_user_name()
     if not raws:
+        await step("nudge", "The model's reply wasn't valid JSON — saving "
+                            "your raw text as the card instead.")
         card = knowledge.fallback_card(text, "", "manual", "manual", "")
         card["created_by"] = uname
         card["updated_by"] = uname
@@ -2156,7 +2185,7 @@ async def knowledge_manual(payload: dict):
 async def knowledge_card_update(card_id: str, payload: dict):
     """Update an existing knowledge card with new information.
 
-    Payload: {notes}
+    Payload: {notes, review_id?}
 
     The active chat provider updates the card as pure JSON; the server validates
     it and stores it. Decision models are refused with a clear error.
@@ -2164,11 +2193,31 @@ async def knowledge_card_update(card_id: str, payload: dict):
     Split: when the notes ask to split the card (or the new info holds several
     distinct facts), the model may return {"cards": [...]}. Those are saved as
     new cards and the original moves to trash — backup kept, recoverable.
+
+    When the client sends a review_id, every step is broadcast live over the
+    WebSocket as transient "review-step" events tagged with it (same mechanism
+    as the review popup); nothing is persisted.
     """
     notes = str(payload.get("notes") or "").strip()
     if not notes:
         return JSONResponse({"ok": False, "error": "notes are required"},
                             status_code=400)
+
+    # Live step log (same mechanism as the review popup): best-effort, never
+    # fails the request; no-op when the client did not send a review_id.
+    rid = str(payload.get("review_id") or "").strip()
+
+    async def step(step_type: str, detail: str) -> None:
+        if not rid:
+            return
+        try:
+            await feed.publish_transient(
+                "review-step", "",
+                {"review_id": rid, "step": {"type": step_type,
+                                            "detail": detail}})
+        except Exception:
+            pass
+
     cfg = pipeline.provider_cfg()
     if cfg.get("kind") == "decision":
         return JSONResponse(
@@ -2198,12 +2247,16 @@ async def knowledge_card_update(card_id: str, payload: dict):
     out: dict = {}
     for i, acfg in enumerate(attempts):
         out.clear()
+        await step("ask", f"Asking {acfg.get('label') or '?'} to update "
+                          f"the card…")
         try:
             raw = await chat(acfg, system, user, timeout=60, out=out,
                              purpose="knowledge-update")
             break
         except AIError as e:
             if i + 1 < len(attempts):
+                await step("error", f"{acfg.get('label') or '?'} failed "
+                                    f"({e}) — trying the next chat provider")
                 await feed.publish(
                     "error",
                     f"{acfg.get('label') or '?'} failed ({e}) — trying the "
@@ -2213,6 +2266,8 @@ async def knowledge_card_update(card_id: str, payload: dict):
                 return JSONResponse({"ok": False, "error": str(e)},
                                     status_code=400)
 
+    if out.get("thinking"):
+        await step("thinking", str(out["thinking"])[:300])
     obj, err = knowledge.parse_ai_json(raw)
     # A "cards" batch with nothing usable in it is a failed reply — same as
     # invalid JSON: give the model one repair chance instead of saving junk.
@@ -2222,6 +2277,7 @@ async def knowledge_card_update(card_id: str, payload: dict):
     repaired = False
     if obj is None:
         # One repair retry, then fail cleanly (don't overwrite with garbage).
+        await step("nudge", "The reply wasn't valid JSON — asking once more.")
         try:
             raw2 = await chat(attempts[0],
                               system + "\n\n" + knowledge.REPAIR_PROMPT,
@@ -2248,6 +2304,8 @@ async def knowledge_card_update(card_id: str, payload: dict):
     # models follow recency). If it still returns a single card, fail cleanly
     # — never silently rewrite the card instead of splitting it.
     if knowledge.has_split_intent(notes) and len(raws) <= 1:
+        await step("nudge", "The model didn't split the card — asking once "
+                            "more with a reminder.")
         try:
             raw2 = await chat(attempts[0],
                               system + "\n\n" + knowledge.REPAIR_PROMPT

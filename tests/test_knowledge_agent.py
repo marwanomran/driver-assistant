@@ -17,6 +17,7 @@ Scenarios:
   J: live step log — a throwing listener cannot fail the review
   K: endpoint — review steps broadcast tagged with the client review_id
   L: publish_transient reaches clients without persisting
+  M: manual-add + update endpoints broadcast tagged steps; nothing persisted
 
 Run: python -m pytest tests/test_knowledge_agent.py -q  (or: python tests/test_knowledge_agent.py)
 """
@@ -405,6 +406,54 @@ async def _main():
             print("L ok: transient publish reached the client without persisting")
         finally:
             server.feed._clients.discard(ws)
+
+        # ---- M: the manual-add and update endpoints broadcast tagged steps
+        _fresh_vault()
+        captured = []
+        real_pt = server.feed.publish_transient
+
+        async def pt(kind, message, data):
+            captured.append((kind, data))
+
+        server.feed.publish_transient = pt
+        real_chat2 = server.chat
+
+        async def thinking_chat(acfg, system, user, timeout=None, out=None, **kw):
+            if out is not None:
+                out["thinking"] = "considering the vault"
+            return ('{"title": "Manual card", "category": "Dispatch", '
+                    '"tags": [], "lessons": ["L"]}')
+
+        server.chat = thinking_chat
+        try:
+            r = await client.post("/api/knowledge/manual",
+                                  json={"text": "some fact",
+                                        "review_id": "mn-test-1"})
+            j = r.json()
+            assert r.status_code == 200 and j.get("ok"), j
+            assert captured, "manual endpoint published no steps"
+            assert all(d.get("review_id") == "mn-test-1" for _, d in captured)
+            types = [d["step"]["type"] for _, d in captured]
+            assert "ask" in types and "thinking" in types, types
+            captured.clear()
+            old = _make_card("Old card")
+            r = await client.post("/api/knowledge/cards/" + old["id"]
+                                  + "/update",
+                                  json={"notes": "new info",
+                                        "review_id": "up-test-1"})
+            j = r.json()
+            assert r.status_code == 200 and j.get("ok"), j
+            assert captured, "update endpoint published no steps"
+            assert all(d.get("review_id") == "up-test-1" for _, d in captured)
+            types = [d["step"]["type"] for _, d in captured]
+            assert "ask" in types and "thinking" in types, types
+            # transient frames must NOT land in the persisted feed history
+            kinds = {e["kind"] for e in db.load_feed_events(500)}
+            assert "review-step" not in kinds, kinds
+            print("M ok: manual + update broadcast tagged steps; nothing persisted")
+        finally:
+            server.feed.publish_transient = real_pt
+            server.chat = real_chat2
 
     pipeline.provider_cfg = _real_cfg
     pipeline.provider_fallback_enabled = _real_fallback
