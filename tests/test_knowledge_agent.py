@@ -12,6 +12,11 @@ Scenarios:
   E: nudge — model ends without writing, nudge round makes it write
   F: endpoint — agent ignores tools, final text is card JSON (legacy save)
   G: endpoint — agent and legacy both fail -> raw-text fallback card
+  H: live step log — on_step emits thinking/tool/result/final in order
+  I: live step log — nudge step reported before the recovery round
+  J: live step log — a throwing listener cannot fail the review
+  K: endpoint — review steps broadcast tagged with the client review_id
+  L: publish_transient reaches clients without persisting
 
 Run: python -m pytest tests/test_knowledge_agent.py -q  (or: python tests/test_knowledge_agent.py)
 """
@@ -260,6 +265,146 @@ async def _main():
         assert j.get("raw_fallback") is True, j
         assert "detention" in json.dumps(j["card"]).lower(), j
         print("G ok: raw-text fallback preserved the message")
+
+        # ---- H: live step log — on_step sees thinking/tool/result/final,
+        #        in order, with no duplicated thinking across rounds
+        _fresh_vault()
+
+        class ThinkingStub(StubTools):
+            """Scripted stub that also reports provider thinking via out."""
+            async def __call__(self, acfg, messages, tools, temperature=0.0,
+                               timeout=None, tool_choice="auto", out=None,
+                               **kw):
+                if out is not None:
+                    out["thinking"] = "weighing the driver's note"
+                return await super().__call__(acfg, messages, tools,
+                                              temperature=temperature,
+                                              timeout=timeout,
+                                              tool_choice=tool_choice,
+                                              out=out, **kw)
+
+        steps = []
+
+        async def record(step):
+            steps.append(step)
+
+        knowledge_agent.chat_tools = ThinkingStub([
+            {"content": "", "tool_calls": [_tc("search_cards",
+                                              {"query": "fee"}, "c1")]},
+            {"content": "", "tool_calls": [_tc("create_card", {
+                "card": {"title": "Fee card", "category": "Dispatch",
+                         "tags": [], "lessons": ["L"]}}, "c2")]},
+            _text_turn("Saved."),
+        ])
+        result = await knowledge_agent.run_review(
+            {"kind": "chat"}, "ops", "driver", "msg", {}, "", "tester",
+            out={}, on_step=record)
+        types = [s["type"] for s in steps]
+        assert "thinking" in types and "tool" in types and "result" in types
+        assert types[-1] == "final", types
+        think_texts = [s["text"] for s in steps if s["type"] == "thinking"]
+        assert len(think_texts) == len(set(think_texts)), think_texts
+        tools_seen = {s["tool"] for s in steps if s["type"] == "tool"}
+        assert tools_seen == {"search_cards", "create_card"}, tools_seen
+        assert len(result["writes"]) == 1, result["writes"]
+        print("H ok: on_step emitted thinking/tool/result/final in order")
+
+        # ---- I: nudge step reported when the model wrote nothing first
+        _fresh_vault()
+        steps = []
+        knowledge_agent.chat_tools = StubTools([
+            _text_turn("Nothing to save."),
+            {"content": "", "tool_calls": [_tc("create_card", {
+                "card": {"title": "Nudged", "category": "Dispatch",
+                         "tags": [], "lessons": ["L"]}}, "c2")]},
+            _text_turn("Saved after nudge."),
+        ])
+        result = await knowledge_agent.run_review(
+            {"kind": "chat"}, "ops", "driver", "msg", {}, "", "tester",
+            on_step=record)
+        types = [s["type"] for s in steps]
+        assert "nudge" in types, types
+        assert types.index("nudge") < types.index("final"), types
+        print("I ok: nudge step reported before the recovery round")
+
+        # ---- J: a throwing on_step listener must not fail the review
+        _fresh_vault()
+
+        async def boom(step):
+            raise RuntimeError("listener down")
+
+        knowledge_agent.chat_tools = StubTools([
+            {"content": "", "tool_calls": [_tc("create_card", {
+                "card": {"title": "Safe", "category": "Dispatch",
+                         "tags": [], "lessons": ["L"]}}, "c1")]},
+            _text_turn("Saved."),
+        ])
+        result = await knowledge_agent.run_review(
+            {"kind": "chat"}, "ops", "driver", "msg", {}, "", "tester",
+            on_step=boom)
+        assert len(result["writes"]) == 1, result["writes"]
+        print("J ok: broken listener did not break the review")
+
+        # ---- K: the endpoint broadcasts review-step frames tagged with the
+        #        client's review_id (transient — nothing persisted)
+        _fresh_vault()
+        captured = []
+        real_pt = server.feed.publish_transient
+
+        async def pt(kind, message, data):
+            captured.append((kind, data))
+
+        server.feed.publish_transient = pt
+        try:
+            knowledge_agent.chat_tools = StubTools([
+                {"content": "", "tool_calls": [_tc("create_card", {
+                    "card": {"title": "Endpoint card", "category": "Dispatch",
+                             "tags": [], "lessons": ["L"]}}, "c1")]},
+                _text_turn("Saved."),
+            ])
+            r = await client.post("/api/knowledge/review",
+                                  json={"channel_id": "C123",
+                                        "channel_name": "ops",
+                                        "ts": "1734500000.000900",
+                                        "text": "endpoint check",
+                                        "sender": "marwa", "notes": "",
+                                        "result": {},
+                                        "review_id": "rv-test-1"})
+            j = r.json()
+            assert r.status_code == 200 and j.get("ok"), j
+            assert captured, "no review-step frames were published"
+            assert all(k == "review-step" for k, _ in captured), captured
+            assert all(d.get("review_id") == "rv-test-1" for _, d in captured)
+            assert any(d["step"]["type"] == "tool" for _, d in captured)
+            # transient frames must NOT land in the persisted feed history
+            kinds = {e["kind"] for e in db.load_feed_events(500)}
+            assert "review-step" not in kinds, kinds
+            print("K ok: steps broadcast live with review_id; nothing persisted")
+        finally:
+            server.feed.publish_transient = real_pt
+
+        # ---- L: publish_transient itself sends to connected clients only
+        class FakeWS:
+            def __init__(self):
+                self.sent = []
+
+            async def send_text(self, payload):
+                self.sent.append(payload)
+
+        ws = FakeWS()
+        server.feed._clients.add(ws)
+        try:
+            await server.feed.publish_transient("review-step", "",
+                                                {"review_id": "x",
+                                                 "step": {"type": "tool"}})
+            assert len(ws.sent) == 1, ws.sent
+            frame = json.loads(ws.sent[0])
+            assert frame["kind"] == "review-step", frame
+            kinds = {e["kind"] for e in db.load_feed_events(500)}
+            assert "review-step" not in kinds, kinds
+            print("L ok: transient publish reached the client without persisting")
+        finally:
+            server.feed._clients.discard(ws)
 
     pipeline.provider_cfg = _real_cfg
     pipeline.provider_fallback_enabled = _real_fallback

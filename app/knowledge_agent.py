@@ -338,18 +338,83 @@ def _short(text: str, cap: int) -> str:
     return text if len(text) <= cap else text[:cap] + "…"
 
 
+_STEP_DETAIL_CAP = 160      # per-step detail text shown in the live log
+_THINKING_CAP = 300         # reasoning excerpt shown in the live log
+
+
+def _step_detail(name: str, args) -> str:
+    """One-line, human-readable summary of a tool call's arguments."""
+    args = args if isinstance(args, dict) else {}
+    try:
+        if name == "search_cards":
+            return f'"{_short(str(args.get("query") or ""), 80)}"'
+        if name == "read_card":
+            return str(args.get("card_id") or "?")
+        if name == "list_cards":
+            bits = [str(args[k]) for k in ("category", "tag") if args.get(k)]
+            return ", ".join(bits) or "all cards"
+        if name in WRITE_TOOLS:
+            card = args.get("card") or {}
+            title = _short(str(card.get("title") or ""), 60)
+            cid = str(args.get("card_id") or "")
+            return f"{title} ({cid})" if cid else title
+    except Exception:
+        pass
+    return ""
+
+
+def _result_detail(name: str, result: dict) -> str:
+    """One-line summary of a tool RESULT for the live log."""
+    if not isinstance(result, dict):
+        return ""
+    if not result.get("ok"):
+        return _short(str(result.get("error") or "failed"), _STEP_DETAIL_CAP)
+    try:
+        if name == "search_cards":
+            n = int(result.get("count") or 0)
+            return f"{n} match{'es' if n != 1 else ''}"
+        if name == "read_card":
+            return f"card {_short(str((result.get('card') or {}).get('title') or ''), 60)}"
+        if name == "list_cards":
+            return f"{result.get('returned', 0)} of {result.get('count', 0)} cards"
+        if name in WRITE_TOOLS:
+            return _short(str(result.get("note") or result.get("id") or "saved"),
+                          _STEP_DETAIL_CAP)
+    except Exception:
+        pass
+    return ""
+
+
+async def _emit_step(on_step, step: dict) -> None:
+    """Fire one step to the live listener. A broken/slow listener must never
+    break (or stall) the review — all exceptions are swallowed."""
+    if on_step is None:
+        return
+    try:
+        await on_step(step)
+    except Exception:
+        pass
+
+
 # ---------------------------------------------------------------- the loop
 
 async def _run_loop(cfg, messages, writes, transcript, user_name,
-                    max_rounds, max_writes, out) -> tuple:
+                    max_rounds, max_writes, out, on_step=None) -> tuple:
     """Model <-> tools until the model replies without tool calls (or the
     round cap is hit). Returns (final message dict, rounds used)."""
     rounds = 0
     msg = {"content": "", "tool_calls": []}
+    last_thinking = ""
     while rounds < max_rounds:
         rounds += 1
         msg = await chat_tools(cfg, messages, TOOLS, timeout=120, out=out,
                                purpose="agent-cards")
+        thinking = str((out or {}).get("thinking") or "")
+        if thinking and thinking != last_thinking:
+            last_thinking = thinking
+            await _emit_step(on_step,
+                             {"type": "thinking",
+                              "text": _short(thinking, _THINKING_CAP)})
         tool_calls = msg.get("tool_calls") or []
         if not tool_calls:
             return msg, rounds
@@ -361,9 +426,16 @@ async def _run_loop(cfg, messages, writes, transcript, user_name,
             raw_args = ((tc.get("function") or {}).get("arguments"))
             transcript.append(f"[round {rounds}] model -> tool {name or '?'} "
                               f"{_short(raw_args if isinstance(raw_args, str) else json.dumps(raw_args), 400)}")
+            await _emit_step(on_step, {"type": "tool", "tool": name or "?",
+                                       "detail": _step_detail(name, args)})
             result = _run_tool(name, args, user_name, writes, max_writes)
             result_text = json.dumps(result, ensure_ascii=False)
             transcript.append(f"  result: {_short(result_text, _MAX_TRANSCRIPT_LINE)}")
+            await _emit_step(on_step,
+                             {"type": "result", "tool": name or "?",
+                              "ok": bool(isinstance(result, dict)
+                                         and result.get("ok")),
+                              "detail": _result_detail(name, result)})
             messages.append({"role": "tool",
                              "tool_call_id": str(tc.get("id") or ""),
                              "content": result_text[:_MAX_TOOL_RESULT_CHARS]})
@@ -374,8 +446,12 @@ async def run_review(cfg, channel_name: str, sender: str, message_text: str,
                      result: dict, notes: str, user_name: str,
                      categories=None, tags=None,
                      max_rounds: int = 8, max_writes: int = 4,
-                     out: dict | None = None) -> dict:
+                     out: dict | None = None, on_step=None) -> dict:
     """Run the knowledge agent over ONE reviewed message.
+
+    `on_step` is an optional async callback receiving one dict per visible
+    step (thinking / tool / result / nudge / final) for live UI display; it
+    is fully fail-safe.
 
     Returns {"final": str, "writes": [{"action","id","card"}], "transcript":
     str, "rounds": int, "thinking": str}. Writes are already saved and
@@ -391,7 +467,8 @@ async def run_review(cfg, channel_name: str, sender: str, message_text: str,
     writes: list = []
 
     msg, rounds = await _run_loop(cfg, messages, writes, transcript,
-                                  user_name, max_rounds, max_writes, out)
+                                  user_name, max_rounds, max_writes, out,
+                                  on_step)
 
     # No writes yet? One nudge, then a short second loop — knowledge must
     # not be lost silently.
@@ -399,14 +476,21 @@ async def run_review(cfg, channel_name: str, sender: str, message_text: str,
         if msg.get("content"):
             transcript.append(f"[round {rounds}] model (no writes): "
                               f"{_short(msg['content'], _MAX_TRANSCRIPT_LINE)}")
+        await _emit_step(on_step, {"type": "nudge",
+                                   "text": "No card written yet — asking the "
+                                           "model to write one."})
         messages.append({"role": "user", "content": NUDGE_TEXT})
         msg2, rounds2 = await _run_loop(cfg, messages, writes, transcript,
-                                        user_name, 3, max_writes, out)
+                                        user_name, 3, max_writes, out,
+                                        on_step)
         rounds += rounds2
         if msg2.get("tool_calls") or not msg2.get("content"):
             msg = msg2 or msg
 
     transcript.append(f"[final] {_short(msg.get('content') or '(no reply)', _MAX_TRANSCRIPT_LINE)}")
+    await _emit_step(on_step, {"type": "final",
+                               "text": _short(msg.get("content") or "(no reply)",
+                                              _STEP_DETAIL_CAP)})
 
     # Audit trail: one changelog entry per write, carrying the agent
     # transcript (shape "agent" — the log UI shows it behind 'show response').

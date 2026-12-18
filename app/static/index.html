@@ -217,6 +217,21 @@
                 border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px;
                 font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
   #review-notes { width: 100%; resize: vertical; }
+  /* live step log inside the review modal (chat-window style) */
+  #review-log { max-height: 230px; overflow-y: auto; background: var(--bg);
+                border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px;
+                display: none; flex-direction: column; gap: 5px; }
+  #review-log.open { display: flex; }
+  .rstep { font-size: 12.5px; line-height: 1.5; white-space: pre-wrap;
+           overflow-wrap: anywhere; display: flex; gap: 7px; }
+  .rstep .ric { flex: none; }
+  .rstep.think { color: var(--muted); font-style: italic; }
+  .rstep.tool { color: var(--text); }
+  .rstep.res-ok { color: var(--ok); }
+  .rstep.res-bad { color: var(--err); }
+  .rstep.nudge { color: var(--warn); }
+  .rstep.final { border-top: 1px solid var(--border); margin-top: 3px;
+                 padding-top: 6px; color: var(--text); }
   /* manual + update modals (same layout as review) */
   .review-box { width: min(560px, 94vw); background: var(--panel); border: 1px solid var(--border);
                 border-radius: 12px; display: flex; flex-direction: column; overflow: hidden; }
@@ -665,6 +680,7 @@
     </div>
     <div id="review-body">
       <div id="review-msg"></div>
+      <div id="review-log"></div>
       <label class="hint">Your notes (optional) &mdash; what should the card remember? (how it was resolved, context, what to do next time)</label>
       <textarea id="review-notes" rows="4" placeholder="e.g. Reefer noise was a bad bearing; dispatch arranged a fix on arrival."></textarea>
       <div class="row">
@@ -953,6 +969,16 @@ function upsertBubble(b, ev, replay) {
 
 function addEvent(ev, replay) {
   if (ev.kind === 'bubble') { upsertBubble(ev.bubble || {}, ev, replay); return; }
+  // Live knowledge-review steps: route ONLY to the open review popup whose
+  // review_id matches — never into the main feed (they are transient anyway).
+  if (ev.kind === 'review-step') {
+    const d = ev.data || {};
+    if (!replay && d.review_id && d.review_id === _reviewId
+        && $('review-modal').classList.contains('open')) {
+      addReviewStep(d.step || {});
+    }
+    return;
+  }
   const div = document.createElement('div');
   div.className = 'ev ' + (ev.kind || '');
   const t = new Date((ev.ts || Date.now() / 1000) * 1000).toLocaleTimeString();
@@ -1911,17 +1937,60 @@ async function testAlert() {
 // server validates + stores). Knowledge tab: list/search + graph of cards.
 
 let _reviewKey = '';   // bubble key (channel_id:ts) currently under review
+let _reviewId = '';    // live step-log id of the running review ('' = none)
+
+// One agent step -> (icon, text). Steps arrive as transient "review-step"
+// WebSocket events tagged with the review_id sent by sendReview().
+function reviewStepHtml(step) {
+  const t = (step && step.type) || '';
+  const d = String((step && (step.detail || step.text)) || '');
+  if (t === 'start') return ['▶️', d || 'Review started…'];
+  if (t === 'thinking') return ['💭', 'Thinking — ' + (d || '…')];
+  if (t === 'tool') return ['🔧', 'Using ' + (step.tool || 'tool') + (d ? ' ' + d : '')];
+  if (t === 'result') {
+    return [step.ok ? '✅' : '❌',
+            (step.tool || 'tool') + (d ? ' — ' + d : (step.ok ? ' — done' : ' — failed'))];
+  }
+  if (t === 'nudge') return ['📝', d || 'Nudging the model to write a card.'];
+  if (t === 'final') return ['🏁', d || 'Done.'];
+  if (t === 'error') return ['❌', d || 'Failed.'];
+  return ['•', d || t];
+}
+
+function reviewStepClass(step) {
+  const t = (step && step.type) || '';
+  if (t === 'thinking') return 'think';
+  if (t === 'result') return step.ok ? 'res-ok' : 'res-bad';
+  if (t === 'error') return 'res-bad';
+  if (t === 'nudge') return 'nudge';
+  if (t === 'final') return 'final';
+  return 'tool';
+}
+
+function addReviewStep(step) {
+  const log = $('review-log');
+  const [ic, msg] = reviewStepHtml(step || {});
+  const div = document.createElement('div');
+  div.className = 'rstep ' + reviewStepClass(step);
+  div.innerHTML = `<span class="ric">${ic}</span><span>${escapeHtml(msg)}</span>`;
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;   // keep the latest step in view
+}
 
 function openReview(key) {
   const b = bubbleData.get(key);
   if (!b) { alert('Message data is not available — it has scrolled out of the feed.'); return; }
   _reviewKey = key;
+  _reviewId = '';
   $('review-msg').innerHTML =
     `<b>${escapeHtml(b.sender || '?')}</b> · #${escapeHtml(b.channel_name || '?')}`
     + `<div style="margin-top:4px">${escapeHtml(b.text || '')}</div>`;
   $('review-notes').value = '';
   $('review-status').textContent = '';
   $('review-send').disabled = false;
+  const log = $('review-log');
+  log.innerHTML = '';
+  log.classList.remove('open');
   $('review-modal').classList.add('open');
 }
 
@@ -1935,23 +2004,31 @@ async function sendReview() {
   const idx = _reviewKey.indexOf(':');
   const channel_id = idx >= 0 ? _reviewKey.slice(0, idx) : (b.channel_id || '');
   const ts = idx >= 0 ? _reviewKey.slice(idx + 1) : '';
+  _reviewId = 'rv-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
   $('review-send').disabled = true;
   $('review-status').textContent = 'The AI is searching the vault and writing the card… (a few seconds)';
+  const log = $('review-log');
+  log.innerHTML = '';
+  log.classList.add('open');
+  addReviewStep({ type: 'start' });
   try {
     const r = await fetch('/api/knowledge/review', {method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({channel_id, channel_name: b.channel_name, ts,
                             text: b.text, sender: b.sender,
-                            result: b.result || {}, notes: $('review-notes').value})});
+                            result: b.result || {}, notes: $('review-notes').value,
+                            review_id: _reviewId})});
     const j = await r.json();
     if (!j.ok) throw new Error(j.error || 'review failed');
-    $('review-status').textContent = j.warning
-      ? j.warning
-      : `${j.updated ? 'Updated' : 'Saved'}: ${j.card.title || j.card.id} — see the Knowledge tab.`;
+    const done = `${j.updated ? 'Updated' : 'Saved'}: ${j.card.title || j.card.id}`
+      + (j.warning ? ` — ${j.warning}` : ' — see the Knowledge tab.');
+    $('review-status').textContent = done;
+    addReviewStep({ type: 'final', text: done });
     loadKnowledge();  // refresh the tab if it's open (feed event does too)
-    setTimeout(closeReview, j.warning ? 5000 : 1400);
+    // the modal STAYS OPEN with the full step log — the user closes it.
   } catch (e) {
     $('review-status').textContent = 'Error: ' + e.message;
+    addReviewStep({ type: 'error', text: 'Error: ' + e.message });
     $('review-send').disabled = false;
   }
 }

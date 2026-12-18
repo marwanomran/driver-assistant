@@ -80,6 +80,23 @@ class ActivityFeed:
             except Exception:
                 pass
 
+    async def publish_transient(self, kind: str, message: str,
+                                data: Optional[dict] = None) -> None:
+        """Broadcast like publish() but WITHOUT persisting or remembering.
+
+        Used for ephemeral, client-targeted streams (e.g. the knowledge
+        review step log) — a disconnected client simply misses the frames;
+        nothing is replayed after reconnect or restart."""
+        event = {"kind": kind, "message": message, "data": data or {},
+                 "ts": time.time()}
+        async with self._lock:
+            dead = []
+            for ws in list(self._clients):
+                if not await _send(ws, json.dumps(event)):
+                    dead.append(ws)
+            for ws in dead:
+                self._clients.discard(ws)
+
     async def update_bubble(self, key: str, *, created: Optional[float] = None,
                             sound: bool = False, **fields) -> dict:
         """Create-or-update one message bubble and broadcast a full snapshot.

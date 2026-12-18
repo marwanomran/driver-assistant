@@ -1869,7 +1869,12 @@ async def knowledge_card_delete(card_id: str):
 async def knowledge_review(payload: dict):
     """Turn ONE user-reviewed message into a knowledge card.
 
-    Payload: {channel_id, channel_name?, ts, text, sender?, result?, notes?}
+    Payload: {channel_id, channel_name?, ts, text, sender?, result?, notes?,
+              review_id?}
+
+    When the client sends a review_id, every agent step is broadcast live
+    over the WebSocket as transient "review-step" events tagged with it, so
+    the review popup shows the AI's work round by round.
 
     The active chat provider runs as a TOOL-USE agent over the vault
     (knowledge_agent): it searches and reads existing cards first, then
@@ -1901,6 +1906,17 @@ async def knowledge_review(payload: dict):
     notes = str(payload.get("notes") or "")
     result = payload.get("result") if isinstance(payload.get("result"), dict) else {}
 
+    # Live step log: every agent step is broadcast over the WebSocket as a
+    # transient "review-step" event tagged with this review_id, so the open
+    # review popup can show what the AI is doing round by round. Nothing is
+    # persisted — the audit transcript on the changelog is the permanent
+    # record.
+    rid = str(payload.get("review_id") or "").strip() or uuid.uuid4().hex
+
+    async def on_step(step):
+        await feed.publish_transient(
+            "review-step", "", {"review_id": rid, "step": step})
+
     m = knowledge.load_manifest()
     cats, tags = knowledge.vocabulary(m)
     card_id = knowledge.case_card_id(channel_name, channel_id, ts)
@@ -1923,7 +1939,7 @@ async def knowledge_review(payload: dict):
         try:
             agent = await knowledge_agent.run_review(
                 acfg, channel_name, sender, text[:4000], result, notes,
-                uname, cats, tags)
+                uname, cats, tags, on_step=on_step)
             break
         except AIError as e:
             agent_err = e
