@@ -203,7 +203,8 @@ def thinking_directive(task: str, effort=None) -> str:
 
 
 async def _ai_classify(provider_cfg, system_prompt, user_text,
-                       thinking: bool = False) -> dict:
+                       thinking: bool = False,
+                       message_ts: Optional[str] = None) -> dict:
     """Classify one message. Decision providers (kind='decision') answer typed
     questions with probabilities; chat providers follow the line contract.
     Both return the same classification dict shape. When `thinking` is on, a
@@ -212,7 +213,8 @@ async def _ai_classify(provider_cfg, system_prompt, user_text,
     if provider_cfg.get("kind") == "decision":
         answers = await _ai_decisions(provider_cfg, user_text,
                                       _decision_questions("decision_questions",
-                                                           DEFAULT_DECISION_QUESTIONS))
+                                                           DEFAULT_DECISION_QUESTIONS),
+                                      purpose="classify", message_ts=message_ts)
         return ai_client.classification_from_answers(answers, user_text,
                                                     _decision_thresholds())
     out: dict = {}
@@ -227,7 +229,8 @@ async def _ai_classify(provider_cfg, system_prompt, user_text,
             "what does the driver need, which department should act "
             "(Dispatch, Maintenance, ELD, Driver rep), and how urgent is it? "
             "Then give the final answer in the exact format.")
-    raw = await _ai_chat(provider_cfg, sp, user_text, out=out)
+    raw = await _ai_chat(provider_cfg, sp, user_text, out=out,
+                         purpose="classify", message_ts=message_ts)
     cls = ai_client.parse_classification(raw)
     if out.get("thinking"):
         cls["thinking"] = out["thinking"]
@@ -329,7 +332,8 @@ class Pipeline:
                 chain.append((name, cfg))
         return chain
 
-    async def _classify_with_fallback(self, user_text: str) -> dict:
+    async def _classify_with_fallback(self, user_text: str,
+                                      message_ts: Optional[str] = None) -> dict:
         """Classify with opt-in auto-fallback. OFF (default): only the
         selected provider is used, exactly as before. ON: when a provider
         raises AIError, the next enabled provider is tried (each hand-over
@@ -345,7 +349,8 @@ class Pipeline:
             try:
                 return await _ai_classify(cfg, self.system_prompt(),
                                           user_text,
-                                          thinking=self.thinking_enabled())
+                                          thinking=self.thinking_enabled(),
+                                          message_ts=message_ts)
             except ai_client.AIError as e:
                 last = e
                 if i + 1 < len(chain):
@@ -356,7 +361,8 @@ class Pipeline:
                         f"{nxt.get('label') or chain[i + 1][0]}")
         raise last
 
-    async def _verdict_with_fallback(self, user_text: str) -> dict:
+    async def _verdict_with_fallback(self, user_text: str,
+                                     message_ts: Optional[str] = None) -> dict:
         """Thread re-check verdict with the same opt-in auto-fallback rules
         as _classify_with_fallback: decision providers answer typed
         questions, chat providers follow the verdict contract."""
@@ -372,7 +378,8 @@ class Pipeline:
                     answers = await _ai_decisions(
                         cfg, user_text,
                         _decision_questions("thread_decisions",
-                                            DEFAULT_THREAD_DECISIONS))
+                                            DEFAULT_THREAD_DECISIONS),
+                        purpose="recheck", message_ts=message_ts)
                     return ai_client.verdict_from_answers(
                         answers, _decision_thresholds())
                 sp = self.thread_prompt()
@@ -384,7 +391,8 @@ class Pipeline:
                         "answered or fixed, who responded, and whether anything "
                         "is still outstanding. Then give the verdict in the "
                         "exact format.")
-                raw = await _ai_chat(cfg, sp, user_text, out=out)
+                raw = await _ai_chat(cfg, sp, user_text, out=out,
+                                     purpose="recheck", message_ts=message_ts)
                 verdict = ai_client.parse_thread_verdict(raw)
                 if out.get("thinking"):
                     verdict["thinking"] = out["thinking"]
@@ -937,7 +945,7 @@ class Pipeline:
             + (f"Reactions on this message: {reactions}\n" if reactions else "")
             + thread_block + context_block)
         try:
-            cls = await self._classify_with_fallback(user_text)
+            cls = await self._classify_with_fallback(user_text, message_ts=ts)
         except ai_client.AIError as e:
             await feed.update_bubble(key, status="failed",
                                      error=f"AI classification failed: {e}")
@@ -1269,7 +1277,7 @@ class Pipeline:
             + ("\n".join(newer_lines) if newer_lines else "(none)")
         )
         try:
-            return await self._verdict_with_fallback(user_text)
+            return await self._verdict_with_fallback(user_text, message_ts=ts)
         except ai_client.AIError as e:
             await feed.update_bubble(_bubble_key(ch, ts),
                                      **_bubble_base(payload, ts),

@@ -1,0 +1,56 @@
+"""DeepSeek pricing for the Metrics tab (USD per 1M tokens).
+
+Rates verified against api-docs.deepseek.com (Dec 2026):
+
+                       deepseek-flash        deepseek-v4-pro
+  input (cache hit)    $0.003 / $0.006       $0.022 / $0.044
+  input (cache miss)   $0.15  / $0.30        $0.66  / $1.32
+  output               $0.60  / $1.20        $1.98  / $3.96
+                       (off-peak / peak)
+
+Peak hours are 01:00–04:00 and 06:00–10:00 UTC, Monday through Friday
+(excluding Chinese public holidays — not modelled here). Everything else
+is off-peak at half rate. Legacy names (deepseek-v4-flash,
+deepseek-v4-flash-vision-exp) are billed at the Flash rates.
+
+The active provider may be local (free), so these numbers are a hypothetical
+"what this traffic would cost on DeepSeek" estimate, computed at query time
+from logged token counts — never stored.
+"""
+from datetime import datetime, timezone
+
+# (off-peak, peak) USD per 1M tokens
+RATES = {
+    "flash": {"hit": (0.003, 0.006), "miss": (0.15, 0.30), "out": (0.60, 1.20)},
+    "pro":   {"hit": (0.022, 0.044), "miss": (0.66, 1.32), "out": (1.98, 3.96)},
+}
+DEFAULT_FAMILY = "flash"
+PEAK_HOURS_UTC = frozenset({1, 2, 3, 6, 7, 8, 9})
+
+
+def is_peak(epoch: float) -> bool:
+    """True when `epoch` falls in a DeepSeek peak window (UTC)."""
+    dt = datetime.fromtimestamp(epoch, timezone.utc)
+    return dt.weekday() < 5 and dt.hour in PEAK_HOURS_UTC
+
+
+def family_for(model: str) -> str:
+    """Map a model name to a pricing family. Unknown names bill as Flash
+    (DeepSeek's default/budget tier); legacy flash names bill as Flash too."""
+    m = str(model or "").lower()
+    if "pro" in m:
+        return "pro"
+    return DEFAULT_FAMILY
+
+
+def call_cost_usd(model: str, prompt_tokens: int, completion_tokens: int,
+                  cached_tokens: int, epoch: float) -> float:
+    """Expected USD cost of ONE call made at `epoch` (its own peak/off-peak
+    window determines the rates). `prompt_tokens` includes cached tokens
+    (OpenAI convention), so the miss count is prompt - cached."""
+    r = RATES[family_for(model)]
+    i = 1 if is_peak(epoch) else 0
+    cached = max(0, min(int(cached_tokens or 0), int(prompt_tokens or 0)))
+    miss = max(0, int(prompt_tokens or 0) - cached)
+    return (cached * r["hit"][i] + miss * r["miss"][i]
+            + int(completion_tokens or 0) * r["out"][i]) / 1_000_000

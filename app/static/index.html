@@ -286,6 +286,7 @@
       <button data-tab="prompt" onclick="tab('prompt')">Prompt</button>
       <button data-tab="alerts" onclick="tab('alerts')">Alerts <span id="alert-badge" class="badge alert-n" style="display:none;margin-left:4px;font-size:10px">0</span></button>
       <button data-tab="history" onclick="tab('history')">History</button>
+      <button data-tab="metrics" onclick="tab('metrics')">Metrics</button>
       <button data-tab="knowledge" onclick="tab('knowledge')">Knowledge</button>
       <button data-tab="hub" onclick="tab('hub')">Hub</button>
     </div>
@@ -503,6 +504,25 @@
 
     <div class="tabpane" id="pane-history">
       <div id="decisions"></div>
+    </div>
+
+    <div class="tabpane" id="pane-metrics">
+      <div class="row">
+        <span class="hint grow">AI usage &mdash; how many driver messages were sent to the AI, the tokens each call logged, and what the traffic <i>would</i> cost on DeepSeek (rates vary by time of day). Counts start when this feature ships; older traffic has no token log.</span>
+        <select id="m-period" onchange="loadMetrics()">
+          <option value="today">Today</option>
+          <option value="7d">Last 7 days</option>
+          <option value="30d">Last 30 days</option>
+          <option value="month">This month</option>
+          <option value="all">All time</option>
+        </select>
+        <button class="small" onclick="loadMetrics()" title="Refresh metrics">Refresh</button>
+      </div>
+      <div id="m-stats" class="row" style="flex-wrap:wrap;gap:10px;margin-top:8px"></div>
+      <div class="hint" id="m-cost-note" style="margin-top:4px"></div>
+      <h2 style="font-size:13px;margin-top:16px">By purpose</h2>
+      <div class="hint">Classification, thread re-checks, suggestions, knowledge tools and chat are billed separately by purpose.</div>
+      <div id="m-purposes"></div>
     </div>
 
     <div class="tabpane" id="pane-knowledge">
@@ -759,6 +779,7 @@ function tab(name) {
   document.querySelectorAll('.tabpane').forEach(p =>
     p.classList.toggle('active', p.id === 'pane-' + name));
   if (name === 'history') loadDecisions();
+  if (name === 'metrics') loadMetrics();
   if (name === 'channels') { loadChannels(); refreshSessionStatus(); }
   if (name === 'settings') loadSettings();
   if (name === 'prompt') loadPrompt();
@@ -3054,6 +3075,47 @@ async function loadDecisions() {
       ${d.link ? `<a href="${escapeHtml(d.link)}" target="_blank" style="font-size:12px">open in Slack</a>` : ''}
     </div>`;
   }).join('') : '<div class="hint">No decisions yet.</div>';
+}
+
+// ---------- metrics ----------
+// Server returns /api/metrics counts for the chosen period. The DeepSeek cost
+// is a hypothetical "what this traffic would cost" figure (the active provider
+// may be local/free) computed from logged tokens at query time.
+function fmtUsd(v) {
+  if (v === 0) return '$0.000000';
+  if (v < 0.0001) return '<$0.0001';
+  return '$' + v.toFixed(6);
+}
+function mStat(label, value, sub) {
+  const d = document.createElement('div');
+  d.style.cssText = 'padding:10px 14px;border-radius:8px;background:var(--panel2);min-width:140px';
+  d.innerHTML = `<div class="hint" style="font-size:11px">${escapeHtml(label)}</div>`
+    + `<div style="font-size:20px;font-weight:700">${escapeHtml(String(value))}</div>`
+    + (sub ? `<div class="hint" style="font-size:11px">${escapeHtml(sub)}</div>` : '');
+  return d;
+}
+async function loadMetrics() {
+  const r = await fetch('/api/metrics?period=' + encodeURIComponent($('m-period').value));
+  const j = await r.json();
+  const box = $('m-stats');
+  box.innerHTML = '';
+  box.appendChild(mStat('Driver messages sent to AI', j.messages_sent));
+  box.appendChild(mStat('AI calls', j.ai_calls,
+    j.ai_calls ? (Math.round(j.prompt_tokens / Math.max(1, j.ai_calls)) + ' in-tokens/call avg') : ''));
+  box.appendChild(mStat('Input tokens', j.prompt_tokens.toLocaleString()));
+  box.appendChild(mStat('Output tokens', j.completion_tokens.toLocaleString()));
+  box.appendChild(mStat('Cached input', j.cached_tokens.toLocaleString()));
+  box.appendChild(mStat('Expected cost (DeepSeek)', fmtUsd(j.cost_total),
+    'peak ' + fmtUsd(j.cost_peak) + ' · off-peak ' + fmtUsd(j.cost_offpeak)));
+  $('m-cost-note').textContent =
+    'DeepSeek rates (peak Mon–Fri 01:00–04:00 & 06:00–10:00 UTC, half price otherwise; '
+    + 'Chinese public holidays not modelled). Cost is split by each message\'s send time.'
+    + ' Shown even when the active provider is local/free — it is an estimate.';
+  const p = $('m-purposes');
+  p.innerHTML = (j.by_purpose || []).length ? j.by_purpose.map(x =>
+    `<div class="ev"><b>${escapeHtml(x.purpose)}</b> — ${x.calls} calls · `
+    + `${x.prompt_tokens.toLocaleString()} in / ${x.completion_tokens.toLocaleString()} out</div>`
+  ).join('') : '<div class="hint">No AI calls logged for this period yet.</div>';
 }
 
 async function pollNow() {

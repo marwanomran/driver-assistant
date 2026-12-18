@@ -67,13 +67,28 @@ def _require(provider_cfg: dict) -> tuple[str, str]:
 
 # ---------------- chat providers ----------------
 
+def _record_usage(provider_cfg: dict, model: str, purpose: str,
+                  usage: dict, message_ts: Optional[str]) -> None:
+    """Log one AI call's token usage for the Metrics tab. The db import is
+    deferred so tests that monkeypatch chat()/chat_tools() never touch it."""
+    try:
+        from . import db
+        db.log_ai_usage(provider_cfg.get("_provider_name") or "",
+                        model, purpose, usage, message_ts)
+    except Exception:
+        pass
+
+
 async def chat(provider_cfg: dict, system_prompt: str, user_text: str,
                temperature: float = 0.0, timeout: float = 60.0,
                history: Optional[list[dict]] = None,
-               out: Optional[dict] = None) -> str:
+               out: Optional[dict] = None,
+               purpose: str = "", message_ts: Optional[str] = None) -> str:
     """OpenAI-compatible chat completion. When `out` is a dict, the model's
     hidden reasoning (reasoning_content, emitted by thinking models) is
-    captured into out["thinking"] so the UI can show it."""
+    captured into out["thinking"] so the UI can show it. Token usage is also
+    copied into out["usage"] and logged to the Metrics tab when `purpose` is
+    set (empty purpose = caller opted out of metrics, e.g. test scripts)."""
     base_url, model = _require(provider_cfg)
     messages = [{"role": "system", "content": system_prompt}]
     for m in (history or []):
@@ -101,6 +116,12 @@ async def chat(provider_cfg: dict, system_prompt: str, user_text: str,
         raise AIError(f"Unexpected response shape: {json.dumps(data)[:300]}")
     if out is not None and isinstance(msg.get("reasoning_content"), str):
         out["thinking"] = msg["reasoning_content"]
+    usage = data.get("usage") if isinstance(data, dict) else None
+    if isinstance(usage, dict):
+        if out is not None:
+            out["usage"] = usage
+        if purpose:
+            _record_usage(provider_cfg, model, purpose, usage, message_ts)
     content = msg.get("content")
     if not content:
         raise AIError(f"Empty model response: {json.dumps(data)[:300]}")
@@ -110,7 +131,8 @@ async def chat(provider_cfg: dict, system_prompt: str, user_text: str,
 async def chat_tools(provider_cfg: dict, messages: list, tools: list,
                      temperature: float = 0.0, timeout: float = 120.0,
                      tool_choice: str = "auto",
-                     out: Optional[dict] = None) -> dict:
+                     out: Optional[dict] = None,
+                     purpose: str = "", message_ts: Optional[str] = None) -> dict:
     """Chat completion with OpenAI tool-calling.
 
     `messages` is the FULL conversation (system + user + prior assistant
@@ -144,6 +166,12 @@ async def chat_tools(provider_cfg: dict, messages: list, tools: list,
         raise AIError(f"Unexpected response shape: {json.dumps(data)[:300]}")
     if out is not None and isinstance(msg.get("reasoning_content"), str):
         out["thinking"] = msg["reasoning_content"]
+    usage = data.get("usage") if isinstance(data, dict) else None
+    if isinstance(usage, dict):
+        if out is not None:
+            out["usage"] = usage
+        if purpose:
+            _record_usage(provider_cfg, model, purpose, usage, message_ts)
     return {
         "content": msg.get("content") or "",
         "tool_calls": msg.get("tool_calls") or [],
@@ -156,7 +184,8 @@ VALID_QUESTION_TYPES = ("noul", "choice", "score")
 
 
 async def decisions(provider_cfg: dict, state, questions: dict,
-                    timeout: float = 120.0) -> dict:
+                    timeout: float = 120.0,
+                    purpose: str = "", message_ts: Optional[str] = None) -> dict:
     """Ask a decision model typed questions about `state`.
 
     POST {base_url}/systemone  (TypeSafe-compatible System One API, served by
@@ -192,6 +221,10 @@ async def decisions(provider_cfg: dict, state, questions: dict,
     answers = data.get("answers")
     if not isinstance(answers, dict):
         raise AIError(f"Unexpected /v1/systemone response: {json.dumps(data)[:300]}")
+    usage = data.get("usage")
+    if isinstance(usage, dict) and purpose:
+        # System One usually reports no usage — logged when a server does.
+        _record_usage(provider_cfg, model, purpose, usage, message_ts)
     return answers
 
 

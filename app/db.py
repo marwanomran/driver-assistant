@@ -12,6 +12,7 @@ import time
 from typing import Any, Optional
 
 from . import config
+from . import pricing
 
 _schema_done = False
 _lock = asyncio.Lock()
@@ -157,6 +158,18 @@ def init_db(migrate: bool = True) -> None:
             data TEXT NOT NULL,          -- JSON of the whole bubble state
             updated_at REAL NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS ai_usage (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at REAL NOT NULL,    -- when the AI call was made (epoch)
+            provider TEXT NOT NULL,
+            model TEXT NOT NULL,
+            purpose TEXT NOT NULL,       -- classify | recheck | suggestions | ...
+            prompt_tokens INTEGER NOT NULL DEFAULT 0,
+            completion_tokens INTEGER NOT NULL DEFAULT 0,
+            cached_tokens INTEGER NOT NULL DEFAULT 0,
+            message_ts TEXT              -- driver message ts that triggered it
+        );
+        CREATE INDEX IF NOT EXISTS idx_ai_usage_created ON ai_usage(created_at);
         """
     )
     # Migration: add the driver column to pre-existing databases.
@@ -321,6 +334,110 @@ def recent_decisions(limit: int = 100) -> list[dict]:
             pass
         out.append(d)
     return out
+
+
+# ---------- AI usage (Metrics tab) ----------
+
+# Actions the delayed-queue FIRE path writes when it re-logs an already
+# counted message — they are NOT new "messages sent to the AI".
+FIRE_ACTIONS = ("fired", "dry-run-fire", "cancelled-answered", "fired-sound-only")
+
+
+def log_ai_usage(provider: str, model: str, purpose: str, usage: dict,
+                 message_ts: Optional[str] = None) -> None:
+    """Record one AI call's token usage. Telemetry only — never raises into
+    the caller (a metrics hiccup must not break message processing)."""
+    try:
+        pt = int(usage.get("prompt_tokens") or 0)
+        ct = int(usage.get("completion_tokens") or 0)
+        det = usage.get("prompt_tokens_details")
+        cached = int(det.get("cached_tokens") or 0) if isinstance(det, dict) else 0
+        con = _conn()
+        con.execute(
+            "INSERT INTO ai_usage(created_at,provider,model,purpose,"
+            "prompt_tokens,completion_tokens,cached_tokens,message_ts) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (time.time(), provider or "", model or "", purpose or "",
+             pt, ct, cached, message_ts or None))
+        con.commit()
+        con.close()
+    except Exception:
+        pass
+
+
+def period_start(period: str) -> float:
+    """Epoch seconds where the named period begins (local-time buckets)."""
+    now = time.time()
+    if period == "7d":
+        return now - 7 * 86400
+    if period == "30d":
+        return now - 30 * 86400
+    if period == "month":
+        t = time.localtime(now)
+        return time.mktime((t.tm_year, t.tm_mon, 1, 0, 0, 0, 0, 0, -1))
+    if period == "all":
+        return 0.0
+    # default "today": local midnight
+    t = time.localtime(now)
+    return time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
+
+
+def metrics_summary(since: float) -> dict:
+    """Aggregates for the Metrics tab: messages sent to the AI, token totals,
+    per-purpose breakdown, and expected DeepSeek cost split by peak/off-peak.
+    Cost is computed at query time from logged tokens — never stored."""
+    con = _conn()
+    try:
+        ph = ",".join("?" for _ in FIRE_ACTIONS)
+        messages = con.execute(
+            "SELECT COUNT(*) FROM decisions WHERE created_at >= ? "
+            f"AND action NOT IN ({ph})",
+            (since, *FIRE_ACTIONS)).fetchone()[0]
+        totals = con.execute(
+            "SELECT COUNT(*), COALESCE(SUM(prompt_tokens),0), "
+            "COALESCE(SUM(completion_tokens),0), COALESCE(SUM(cached_tokens),0) "
+            "FROM ai_usage WHERE created_at >= ?", (since,)).fetchone()
+        rows = con.execute(
+            "SELECT model, prompt_tokens, completion_tokens, cached_tokens, "
+            "message_ts, created_at FROM ai_usage WHERE created_at >= ?",
+            (since,)).fetchall()
+        purposes = con.execute(
+            "SELECT purpose, COUNT(*), COALESCE(SUM(prompt_tokens),0), "
+            "COALESCE(SUM(completion_tokens),0) FROM ai_usage "
+            "WHERE created_at >= ? GROUP BY purpose ORDER BY COUNT(*) DESC",
+            (since,)).fetchall()
+    finally:
+        con.close()
+
+    peak = offpeak = 0.0
+    for r in rows:
+        # The cost window follows the MESSAGE's send time when known (the ask:
+        # split by when messages were sent); otherwise the call time.
+        try:
+            epoch = float(r["message_ts"]) if r["message_ts"] else r["created_at"]
+        except (TypeError, ValueError):
+            epoch = r["created_at"]
+        usd = pricing.call_cost_usd(r["model"], r["prompt_tokens"],
+                                    r["completion_tokens"], r["cached_tokens"],
+                                    epoch)
+        if pricing.is_peak(epoch):
+            peak += usd
+        else:
+            offpeak += usd
+
+    return {
+        "messages_sent": messages,
+        "ai_calls": totals[0],
+        "prompt_tokens": totals[1],
+        "completion_tokens": totals[2],
+        "cached_tokens": totals[3],
+        "cost_peak": round(peak, 6),
+        "cost_offpeak": round(offpeak, 6),
+        "cost_total": round(peak + offpeak, 6),
+        "by_purpose": [
+            {"purpose": p["purpose"], "calls": p[1], "prompt_tokens": p[2],
+             "completion_tokens": p[3]} for p in purposes],
+    }
 
 
 # ---------- delayed queue ----------

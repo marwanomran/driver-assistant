@@ -64,7 +64,7 @@ class StubTools:
         self.calls = []
 
     async def __call__(self, acfg, messages, tools, temperature=0.0,
-                       timeout=None, tool_choice="auto", out=None):
+                       timeout=None, tool_choice="auto", out=None, **kw):
         self.calls.append({"messages": messages, "tools": tools})
         if self.script:
             return self.script.pop(0)
@@ -78,7 +78,7 @@ class StubChat:
         self.replies = list(replies)
         self.calls = []
 
-    async def __call__(self, acfg, system, user, timeout=None, out=None):
+    async def __call__(self, acfg, system, user, timeout=None, out=None, **kw):
         self.calls.append({"system": system, "user": user})
         return self.replies.pop(0) if self.replies else "{}"
 

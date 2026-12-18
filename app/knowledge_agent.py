@@ -348,7 +348,8 @@ async def _run_loop(cfg, messages, writes, transcript, user_name,
     msg = {"content": "", "tool_calls": []}
     while rounds < max_rounds:
         rounds += 1
-        msg = await chat_tools(cfg, messages, TOOLS, timeout=120, out=out)
+        msg = await chat_tools(cfg, messages, TOOLS, timeout=120, out=out,
+                               purpose="agent-cards")
         tool_calls = msg.get("tool_calls") or []
         if not tool_calls:
             return msg, rounds

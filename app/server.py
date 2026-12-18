@@ -957,7 +957,8 @@ async def test_ai(payload: dict):
             state = ("Driver message: my trailer brakes are making a grinding noise "
                      "and I can't find a shop near Amarillo.\n"
                      "https://slack.example/archives/C1/p123")
-            answers = await decisions(cfg, state, questions, timeout=120)
+            answers = await decisions(cfg, state, questions, timeout=120,
+                                     purpose="test")
             cls = None
             try:
                 cls = classification_from_answers(answers, state, thresholds)
@@ -971,7 +972,8 @@ async def test_ai(payload: dict):
         out: dict = {}
         if db.get_setting("thinking", True):
             sp += thinking_directive("before answering.")
-        raw = await chat(cfg, sp, test_msg, timeout=45, out=out)
+        raw = await chat(cfg, sp, test_msg, timeout=45, out=out,
+                         purpose="test")
         cls = None
         try:
             from .ai_client import parse_classification
@@ -1039,7 +1041,7 @@ async def chat_test(payload: dict):
     out: dict = {}
     try:
         reply = await chat(cfg, system, text, history=history, timeout=60,
-                           out=out)
+                           out=out, purpose="chat")
     except AIError as e:
         return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
     parsed = None
@@ -1520,8 +1522,22 @@ async def test_slack():
 # ---------------- history / queue ----------------
 
 @app.get("/api/decisions")
-async def decisions(limit: int = 100):
+async def list_decisions(limit: int = 100):
+    # Named list_decisions (NOT decisions) so it never shadows the imported
+    # ai_client.decisions used by /api/test-ai's decision-provider path.
     return db.recent_decisions(limit)
+
+
+@app.get("/api/metrics")
+async def get_metrics(period: str = "today"):
+    """AI usage for the Metrics tab: messages sent to the AI, logged token
+    totals, and expected DeepSeek cost split by peak/off-peak. `period` is
+    one of today | 7d | 30d | month | all (local-time buckets)."""
+    since = db.period_start(period)
+    summary = db.metrics_summary(since)
+    summary["period"] = period
+    summary["since"] = since
+    return summary
 
 
 @app.get("/api/queue")
@@ -1652,7 +1668,8 @@ async def suggest_responses(payload: dict):
     for i, acfg in enumerate(attempts):
         out.clear()
         try:
-            raw = await chat(acfg, system, user_text, timeout=60, out=out)
+            raw = await chat(acfg, system, user_text, timeout=60, out=out,
+                             purpose="suggestions")
             break
         except AIError as e:
             if i + 1 < len(attempts):
@@ -1946,7 +1963,8 @@ async def knowledge_review(payload: dict):
             channel_name, sender, text[:4000], result, notes, existing, cats, tags)
         out: dict = {}
         try:
-            raw = await chat(attempts[0], system, user, timeout=60, out=out)
+            raw = await chat(attempts[0], system, user, timeout=60, out=out,
+                             purpose="knowledge-review")
         except AIError as e:
             await feed.publish("error", f"Knowledge review failed: {e}")
             return JSONResponse({"ok": False, "error": str(e)},
@@ -1957,7 +1975,7 @@ async def knowledge_review(payload: dict):
             try:
                 raw2 = await chat(attempts[0],
                                   system + "\n\n" + knowledge.REPAIR_PROMPT,
-                                  user, timeout=60)
+                                  user, timeout=60, purpose="knowledge-review")
                 obj, err = knowledge.parse_ai_json(raw2)
             except AIError:
                 obj, err = None, "repair attempt failed"
@@ -2037,7 +2055,8 @@ async def knowledge_manual(payload: dict):
     for i, acfg in enumerate(attempts):
         out.clear()
         try:
-            raw = await chat(acfg, system, user, timeout=60, out=out)
+            raw = await chat(acfg, system, user, timeout=60, out=out,
+                             purpose="knowledge-manual")
             break
         except AIError as e:
             if i + 1 < len(attempts):
@@ -2058,7 +2077,7 @@ async def knowledge_manual(payload: dict):
         try:
             raw2 = await chat(attempts[0],
                               system + "\n\n" + knowledge.REPAIR_PROMPT,
-                              user, timeout=60)
+                              user, timeout=60, purpose="knowledge-manual")
             obj, err = knowledge.parse_ai_json(raw2)
             raws = knowledge.manual_cards(obj) if obj is not None else []
             if raws:
@@ -2164,7 +2183,8 @@ async def knowledge_card_update(card_id: str, payload: dict):
     for i, acfg in enumerate(attempts):
         out.clear()
         try:
-            raw = await chat(acfg, system, user, timeout=60, out=out)
+            raw = await chat(acfg, system, user, timeout=60, out=out,
+                             purpose="knowledge-update")
             break
         except AIError as e:
             if i + 1 < len(attempts):
@@ -2189,7 +2209,7 @@ async def knowledge_card_update(card_id: str, payload: dict):
         try:
             raw2 = await chat(attempts[0],
                               system + "\n\n" + knowledge.REPAIR_PROMPT,
-                              user, timeout=60)
+                              user, timeout=60, purpose="knowledge-update")
             obj, err = knowledge.parse_ai_json(raw2)
             if obj is not None:
                 repaired, raw = True, raw2
@@ -2216,7 +2236,7 @@ async def knowledge_card_update(card_id: str, payload: dict):
             raw2 = await chat(attempts[0],
                               system + "\n\n" + knowledge.REPAIR_PROMPT
                               + "\n\n" + knowledge.SPLIT_REMINDER,
-                              user, timeout=60)
+                              user, timeout=60, purpose="knowledge-update")
             obj2, _err2 = knowledge.parse_ai_json(raw2)
             if (isinstance(obj2, dict) and isinstance(obj2.get("cards"), list)
                     and not knowledge.manual_cards(obj2)):
@@ -2733,7 +2753,8 @@ async def _run_sanitize_ai(system: str, user_prompt: str):
     for i, acfg in enumerate(attempts):
         out.clear()
         try:
-            raw = await chat(acfg, system, user_prompt, timeout=60, out=out)
+            raw = await chat(acfg, system, user_prompt, timeout=60, out=out,
+                             purpose="sanitize")
             break
         except AIError as e:
             if i + 1 < len(attempts):
@@ -2748,7 +2769,7 @@ async def _run_sanitize_ai(system: str, user_prompt: str):
         try:
             raw2 = await chat(attempts[0],
                               system + "\n\n" + knowledge.REPAIR_PROMPT,
-                              user_prompt, timeout=60)
+                              user_prompt, timeout=60, purpose="sanitize")
             obj, _err = knowledge.parse_ai_json(raw2)
         except AIError:
             obj = None
