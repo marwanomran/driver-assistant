@@ -6,7 +6,7 @@
 <title>Driver Assistant — Knowledge graph</title>
 <style>
   :root {
-    --bg: #0b101c; --panel: #171e2e; --panel2: #1e2740; --text: #e6ebf5;
+    --bg: #000000; --panel: #171e2e; --panel2: #1e2740; --text: #e6ebf5;
     --muted: #8b98b3; --accent: #4f8cff; --border: #2a3550;
   }
   * { box-sizing: border-box; }
@@ -15,6 +15,11 @@
                font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
   #graph { position: absolute; inset: 0; }
   #graph canvas { display: block; }
+  /* Gloom: a soft vignette sinks the edges of the void into darkness.
+     pointer-events:none so hover/click/drag still reach the canvas. */
+  #graph::after { content: ''; position: absolute; inset: 0; pointer-events: none;
+                  background: radial-gradient(ellipse at center, rgba(0,0,0,0) 55%,
+                              rgba(0,0,0,.30) 80%, rgba(0,0,0,.55) 100%); }
 
   /* floating toolbar (top-left) */
   #hud { position: absolute; top: 10px; left: 10px; z-index: 5;
@@ -94,12 +99,14 @@
 // Same behaviour as the embedded view, plus a side panel that shows the
 // clicked card; clicks also tell the main hub window to open the card.
 
+// Mystical jewel tones: vivid, slightly otherworldly hues that pop against the
+// pitch-black void and stay bright enough to catch the bloom's glow.
 const K_CAT_COLORS = {
-  Dispatch: '#2e7cff', Maintenance: '#ff932e', ELD: '#8447ff',
-  'Driver Rep': '#22e280', Safety: '#ff3d3d', Payment: '#ffd82e',
-  Scheduling: '#2ed4ef', Other: '#8a93a6',
+  Dispatch: '#2e63ff', Maintenance: '#ff9b26', ELD: '#a84dff',
+  'Driver Rep': '#21f39b', Safety: '#ff2e55', Payment: '#ffd426',
+  Scheduling: '#26e8ff', Other: '#96a0c2',
 };
-const BG = '#0b101c';
+const BG = '#000000';
 
 let graph = null, data = null;
 let cats = null;            // Set of shown categories (null = all)
