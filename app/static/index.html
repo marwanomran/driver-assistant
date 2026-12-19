@@ -2724,9 +2724,11 @@ async function loadKnowledgeGraph() {
       .onEngineStop(() => _kGraph.zoomToFit(600, 40))
       .cooldownTime(3000);
   }
+  // The bundle only understands graphData.links — an `edges` key would leave
+  // links undefined and crash the render loop. Raw j.edges stays in _kGraphData.
   _kGraph.graphData({
     nodes: nodes.map(n => ({...n})),
-    edges: (j.edges || []).map(e => ({...e})),
+    links: (j.edges || []).map(e => ({...e})),
   });
   _kGraph.resumeAnimation();
 }

@@ -288,9 +288,11 @@ async function init() {
     .onNodeClick(onClick)
     .onEngineStop(() => graph.zoomToFit(600, 60))
     .cooldownTime(3000);
+  // The bundle only understands graphData.links — an `edges` key would leave
+  // links undefined and crash the render loop. Raw data.edges stays for hover.
   graph.graphData({
     nodes: nodes.map(n => ({...n})),
-    edges: (j.edges || []).map(e => ({...e})),
+    links: (j.edges || []).map(e => ({...e})),
   });
 }
 // The graph bundle is deferred (it needs window.THREE from the module
