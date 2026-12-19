@@ -684,7 +684,7 @@
       <div class="hint" id="m-chart-note" style="margin:2px 0 6px"></div>
       <div id="m-chart"></div>
       <h2 style="font-size:13px;margin-top:16px">By purpose</h2>
-      <div class="hint">Classification, thread re-checks, suggestions, knowledge tools and chat are billed separately by purpose.</div>
+      <div class="hint"><b>Ask AI</b> (read-only KB / Slack / TMS searches) is tracked on its own row, apart from the flows that <b>write</b> to the knowledge base. Each purpose is counted and billed separately.</div>
       <div id="m-purposes"></div>
     </div>
 
@@ -756,6 +756,7 @@
           <span id="hub-inbox-count" class="hint"></span>
           <button class="small" onclick="loadHubInbox()">Refresh</button>
         </div>
+        <div id="hub-bulk" class="row" style="margin:8px 0;align-items:center"></div>
         <div id="hub-inbox"></div>
 
         <h2 style="font-size:13px;margin-top:16px">Duplicates &amp; sanitize<button class="hlp" onclick="openHelp('hub')" title="How sanitize works">?</button></h2>
@@ -4338,6 +4339,8 @@ async function loadHubInbox() {
     if (r.status === 403) {
       el.innerHTML = '<div class="hint" style="padding:6px">Your role (Viewer) cannot review the inbox — ask an admin for Approver.</div>';
       $('hub-inbox-count').textContent = '';
+      const bulk = $('hub-bulk');
+      if (bulk) bulk.innerHTML = '';
       return;
     }
     const j = await r.json();
@@ -4346,10 +4349,61 @@ async function loadHubInbox() {
     $('hub-inbox-count').textContent = entries.length
       ? `${entries.length} pending submission${entries.length === 1 ? '' : 's'}`
       : 'Inbox is empty — cards pushed from your machines appear here.';
+    renderBulkBar(entries);
     if (!entries.length) { el.innerHTML = ''; return; }
     el.innerHTML = entries.map(renderInboxEntry).join('');
   } catch (e) {
     el.innerHTML = `<div class="hint" style="padding:6px">Inbox unavailable: ${escapeHtml(e.message)}</div>`;
+    const bulk = $('hub-bulk');
+    if (bulk) bulk.innerHTML = '';
+  }
+}
+
+// Bulk actions: "Approve all" takes the LATEST version of every pending
+// submission; the picker narrows it to one user's changes. Both go through
+// /api/hub/inbox/approve-all (server-side batch, one activity entry per run).
+function renderBulkBar(entries) {
+  const el = $('hub-bulk');
+  if (!el) return;
+  if (!entries.length) { el.innerHTML = ''; return; }
+  // unique user names across all pending submissions, with counts
+  const counts = {};
+  for (const e of entries) {
+    const revs = e.revisions || [];
+    const u = (revs[revs.length - 1] || {}).user || '?';
+    counts[u] = (counts[u] || 0) + 1;
+  }
+  const users = Object.keys(counts).sort();
+  el.innerHTML =
+    `<button class="small primary" title="Approve every pending submission at its latest version" ` +
+    `onclick="approveAllInbox('')">&#10004; Approve all (latest versions)</button>` +
+    `<select id="hub-bulk-user" style="background:var(--panel2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:5px 8px;font-size:12.5px">` +
+    users.map(u => `<option value="${escapeHtml(u)}">${escapeHtml(u)} (${counts[u]})</option>`).join('') +
+    `</select>` +
+    `<button class="small" title="Approve only the selected user's submissions, each at its latest version" ` +
+    `onclick="approveAllInbox(document.getElementById('hub-bulk-user').value)">Approve all from selected user</button>` +
+    `<span id="hub-bulk-msg" class="hint"></span>`;
+}
+
+async function approveAllInbox(wantUser) {
+  const entries = (await (await _hubFetch('/api/hub/inbox?status=pending')).json()).entries || [];
+  if (!entries.length) return;
+  const who = wantUser ? ` from ${wantUser}` : '';
+  if (!confirm(`Approve ALL ${entries.length} pending submission${entries.length === 1 ? '' : 's'}${who} at their LATEST version?\n\nOlder/merged-away versions stay in the inbox history (reversible).`)) return;
+  const msg = $('hub-bulk-msg');
+  if (msg) msg.textContent = 'Approving…';
+  try {
+    const r = await _hubFetch('/api/hub/inbox/approve-all',
+      {method: 'POST', body: JSON.stringify(wantUser ? {user: wantUser} : {})});
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'approve-all failed');
+    if (msg) msg.textContent = `Approved ${j.approved}` +
+      (j.skipped && j.skipped.length ? ` (skipped ${j.skipped.length})` : '');
+    loadHubInbox();
+    loadHubActivity();
+  } catch (e) {
+    if (msg) msg.textContent = '';
+    alert('Approve all failed: ' + e.message);
   }
 }
 
@@ -4953,6 +5007,24 @@ async function loadDecisions() {
 // hypothetical "what this traffic would cost" figures per provider (the active
 // provider may be local/free), computed from logged tokens at query time:
 // DeepSeek with its peak/off-peak split, plus flat-rate Qwen/Kimi/Claude.
+// Friendly names for the internal AI-usage purpose strings that db.log_ai_usage
+// records. Ask AI (read-only KB / Slack / TMS searches) is its own row, kept
+// clearly apart from the flows that WRITE to the knowledge base. Any purpose
+// not listed here falls back to its raw string.
+const PURPOSE_LABELS = {
+  'agent-chat': 'Ask AI — KB / Slack / TMS searches (read-only)',
+  'agent-cards': 'KB update — agent review (writes cards)',
+  'knowledge-review': 'KB update — review fallback',
+  'knowledge-manual': 'KB add — manual creation',
+  'knowledge-update': 'KB update — edit a card',
+  'sanitize': 'KB sanitize — duplicates & cleanup',
+  'classify': 'Message classification',
+  'recheck': 'Thread re-check',
+  'suggestions': 'Reply suggestions',
+  'test': 'Provider connection test',
+  'chat': 'Chat — manual test',
+};
+function purposeLabel(p) { return PURPOSE_LABELS[p] || p; }
 function fmtUsd(v) {
   if (v === 0) return '$0.000000';
   if (v < 0.0001) return '<$0.0001';
@@ -5011,7 +5083,7 @@ async function loadMetrics() {
   renderDailyCharts(j.by_day || []);
   const p = $('m-purposes');
   p.innerHTML = (j.by_purpose || []).length ? j.by_purpose.map(x =>
-    `<div class="ev"><b>${escapeHtml(x.purpose)}</b> — ${x.calls} calls · `
+    `<div class="ev"><b>${escapeHtml(purposeLabel(x.purpose))}</b> — ${x.calls} calls · `
     + `${x.prompt_tokens.toLocaleString()} in / ${x.completion_tokens.toLocaleString()} out`
     + (typeof x.cost === 'number' ? ` · expected ${fmtUsd(x.cost)}` : '')
     + `</div>`

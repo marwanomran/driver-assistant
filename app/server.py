@@ -3146,40 +3146,18 @@ async def hub_inbox_diff(request: Request, card_id: str, a: str = "", b: str = "
             "b_label": b_label, "lines": hub.diff_cards(old, b_rev.get("card"))}
 
 
-@app.post("/api/hub/inbox/{card_id}/approve")
-async def hub_inbox_approve(request: Request, card_id: str, payload: dict):
-    """Approve a submission: pick one revision, or supply a merged card.
-    The merged-away revisions stay in the inbox entry (reversible)."""
-    user, err = _hub_gate(request, "approver")
-    if err:
-        return err
-    entry = hub.read_inbox(card_id)
-    if entry is None:
-        return JSONResponse({"ok": False, "error": "card not in the inbox"},
-                            status_code=404)
-    if entry.get("status") != "pending":
-        return JSONResponse({"ok": False,
-                             "error": f"already {entry.get('status')} — nothing to approve"},
-                            status_code=400)
-    revisions = entry.get("revisions") or []
-    if not revisions:
-        return JSONResponse({"ok": False, "error": "inbox entry has no revisions"},
-                            status_code=400)
+def _approve_inbox_entry(entry: dict, idx: int, user: dict,
+                         merged: dict = None) -> dict:
+    """Save one chosen revision into the vault and mark the inbox entry.
 
-    merged = payload.get("card") if isinstance(payload.get("card"), dict) else None
+    Shared by the single and bulk approve endpoints so both behave identically.
+    Returns the saved card; raises on validation/save errors."""
+    card_id = entry.get("card_id") or ""
+    revisions = entry.get("revisions") or []
     if merged is not None:
         chosen = merged
         note = "merged submission"
     else:
-        idx = payload.get("revision")
-        try:
-            idx = int(idx) if idx is not None else len(revisions) - 1
-        except (TypeError, ValueError):
-            return JSONResponse({"ok": False, "error": "revision must be a number"},
-                                status_code=400)
-        if not (0 <= idx < len(revisions)):
-            return JSONResponse({"ok": False, "error": "revision out of range"},
-                                status_code=400)
         chosen = revisions[idx].get("card") or {}
         note = f"approved revision {idx + 1} of {len(revisions)}"
         if entry.get("conflict"):
@@ -3202,8 +3180,82 @@ async def hub_inbox_approve(request: Request, card_id: str, payload: dict):
                          title=card.get("title", ""))
     hub.set_inbox_status(card_id, "merged" if merged is not None else "approved",
                          by=user["username"], note=note)
+    return card
+
+
+@app.post("/api/hub/inbox/{card_id}/approve")
+async def hub_inbox_approve(request: Request, card_id: str, payload: dict):
+    """Approve a submission: pick one revision, or supply a merged card.
+    The merged-away revisions stay in the inbox entry (reversible)."""
+    user, err = _hub_gate(request, "approver")
+    if err:
+        return err
+    entry = hub.read_inbox(card_id)
+    if entry is None:
+        return JSONResponse({"ok": False, "error": "card not in the inbox"},
+                            status_code=404)
+    if entry.get("status") != "pending":
+        return JSONResponse({"ok": False,
+                             "error": f"already {entry.get('status')} — nothing to approve"},
+                            status_code=400)
+    revisions = entry.get("revisions") or []
+    if not revisions:
+        return JSONResponse({"ok": False, "error": "inbox entry has no revisions"},
+                            status_code=400)
+
+    merged = payload.get("card") if isinstance(payload.get("card"), dict) else None
+    if merged is None:
+        idx = payload.get("revision")
+        try:
+            idx = int(idx) if idx is not None else len(revisions) - 1
+        except (TypeError, ValueError):
+            return JSONResponse({"ok": False, "error": "revision must be a number"},
+                                status_code=400)
+        if not (0 <= idx < len(revisions)):
+            return JSONResponse({"ok": False, "error": "revision out of range"},
+                                status_code=400)
+
+    try:
+        card = _approve_inbox_entry(entry, idx, user, merged=merged)
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
     await feed.publish("hub", f"Hub approved: {card.get('title') or card_id}")
     return {"ok": True, "card": card}
+
+
+@app.post("/api/hub/inbox/approve-all")
+async def hub_inbox_approve_all(request: Request, payload: dict):
+    """Bulk approve every pending submission at its LATEST version.
+
+    Optional filter: {"user": "name"} approves only submissions whose revisions
+    carry that user (matched case-insensitively against any revision's user).
+    Failed entries are reported in `skipped` instead of aborting the batch."""
+    user, err = _hub_gate(request, "approver")
+    if err:
+        return err
+    want = str(payload.get("user") or "").strip().lower()
+    entries = hub.list_inbox(status="pending")
+    approved, skipped = [], []
+    for entry in entries:
+        cid = entry.get("card_id") or ""
+        revs = entry.get("revisions") or []
+        if entry.get("status") != "pending" or not revs:
+            skipped.append(cid)
+            continue
+        if want and not any(str(r.get("user") or "").strip().lower() == want
+                            for r in revs):
+            continue
+        try:
+            _approve_inbox_entry(entry, len(revs) - 1, user)
+            approved.append(cid)
+        except Exception:
+            skipped.append(cid)
+    if approved:
+        await feed.publish("hub",
+                           f"Hub approved {len(approved)} submissions"
+                           + (f" from {want}" if want else ""))
+    return {"ok": True, "approved": len(approved),
+            "approved_ids": approved, "skipped": skipped}
 
 
 @app.post("/api/hub/inbox/{card_id}/reject")
