@@ -2204,6 +2204,7 @@ let _kGraphRot = false;     // auto-rotate toggle state
 let _kRotId = null;         // rAF handle for the rotate loop
 let _kHover = null;         // hovered node id -> its neighbours stay bright
 let _kNeighbors = new Set();
+let _kGraphFitted = false;  // auto-fit runs once; later reloads must not re-yank the view
 
 async function loadKnowledge() {
   try {
@@ -2722,7 +2723,14 @@ async function loadKnowledgeGraph() {
       .linkVisibility(_graphLinkVisible)
       .onNodeHover(_graphHover)
       .onNodeClick(_graphClick)
-      .onEngineStop(() => _kGraph.zoomToFit(600, 40))
+      .onEngineStop(() => {
+        // Fit the view ONCE. Re-setting graphData (knowledge sync/reload) or a node
+        // drag re-heats the engine and would otherwise fire this again ~3s later,
+        // yanking the camera while the user is hovering/interacting.
+        if (_kGraphFitted || !((_kGraph.graphData().nodes || []).length)) return;
+        _kGraphFitted = true;
+        _kGraph.zoomToFit(600, 40);
+      })
       .cooldownTime(3000);
   }
   // The bundle only understands graphData.links — an `edges` key would leave

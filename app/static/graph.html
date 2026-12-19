@@ -107,6 +107,7 @@ let hover = null, neighbors = new Set();
 let query = '';             // title filter (dims non-matches)
 let rotating = false;
 let rotId = null;           // rAF handle for the rotate loop
+let graphFitted = false;    // auto-fit runs once; later reloads must not re-yank the view
 
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
@@ -303,7 +304,13 @@ async function init() {
     .linkVisibility(linkVisible)
     .onNodeHover(onHover)
     .onNodeClick(onClick)
-    .onEngineStop(() => graph.zoomToFit(600, 60))
+    .onEngineStop(() => {
+      // Fit the view ONCE. A graphData re-set would otherwise re-heat the engine and
+      // fire this again ~3s later, yanking the camera while the user is hovering.
+      if (graphFitted || !(graph.graphData().nodes || []).length) return;
+      graphFitted = true;
+      graph.zoomToFit(600, 60);
+    })
     .cooldownTime(3000);
   // The bundle only understands graphData.links — an `edges` key would leave
   // links undefined and crash the render loop. Raw data.edges stays for hover.
