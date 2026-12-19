@@ -288,7 +288,7 @@ questions"):
 |---|---|---|
 | `requires_attention` | noul | does the message need action at all |
 | `wait_10_minutes`    | noul | give the team ~10 min before escalating |
-| `alert_now`          | noul | payroll / safety / home-time / "Marwan" |
+| `alert_now`          | noul | payroll / safety / home-time / driver-rep mention (name set in Settings → Prompt) |
 | `query_type`         | choice | Dispatch, Maintenance, ELD, Payroll, Safety, Compensation, Coordination, Delay, Complaint, Other |
 | `urgency`            | score | can wait -> within hours -> today -> right now |
 

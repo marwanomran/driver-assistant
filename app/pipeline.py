@@ -170,6 +170,50 @@ def _decision_thresholds() -> dict:
     return t if isinstance(t, dict) and t else DEFAULT_THRESHOLDS
 
 
+# Driver-rep name: the rep whose mentions trigger an immediate alert. The name
+# is configurable in Settings -> Prompt ("Driver Rep app name"). At every AI
+# send site the configured name REPLACES the legacy hard-coded "Marwan" inside
+# the stored prompts (user edits included — they are never overwritten) and is
+# APPENDED at the end of the prompt, so the AI always knows who the driver rep
+# is. Blank setting = prompts are sent exactly as saved.
+def driver_rep_name() -> str:
+    """Configured driver-rep app name; empty string when unset."""
+    return str(db.get_setting("driver_rep_name", "") or "").strip()[:80]
+
+
+def _driver_rep_swap(text: str) -> str:
+    """Swap the legacy hard-coded rep name for the configured one."""
+    name = driver_rep_name()
+    return text.replace("Marwan", name) if name else text
+
+
+def _driver_rep_note() -> str:
+    """The name block appended at the end of the prompts sent to the AI."""
+    name = driver_rep_name()
+    if not name:
+        return ""
+    return ("\n\nThe driver rep's name is: " + name + ". Any message "
+            "mentioning this name is a driver-rep matter and must be "
+            "alerted on immediately.")
+
+
+def _decision_questions_with_rep(kind_setting: str, default: dict) -> dict:
+    """Classification decision questions with the driver-rep name swapped in
+    for the legacy hard-coded name; the name is also appended to the two
+    questions that decide immediate alerts. Thread-re-check questions are not
+    affected (they never mention the rep)."""
+    q = _decision_questions(kind_setting, default)
+    out = {}
+    for k, v in q.items():
+        if isinstance(v, dict) and isinstance(v.get("instructions"), str):
+            v = dict(v)
+            v["instructions"] = _driver_rep_swap(v["instructions"])
+            if k in ("wait_10_minutes", "alert_now"):
+                v["instructions"] += _driver_rep_note()
+        out[k] = v
+    return out
+
+
 # Thinking effort: how deep the step-by-step reasoning goes at EVERY AI call
 # site when the Thinking toggle is ON. 'low' keeps it quick, 'medium' (default)
 # is balanced, 'high' is exhaustive (slower, most careful).
@@ -212,8 +256,9 @@ async def _ai_classify(provider_cfg, system_prompt, user_text,
     any) is captured into cls["thinking"] for the activity feed."""
     if provider_cfg.get("kind") == "decision":
         answers = await _ai_decisions(provider_cfg, user_text,
-                                      _decision_questions("decision_questions",
-                                                           DEFAULT_DECISION_QUESTIONS),
+                                      _decision_questions_with_rep(
+                                          "decision_questions",
+                                          DEFAULT_DECISION_QUESTIONS),
                                       purpose="classify", message_ts=message_ts)
         return ai_client.classification_from_answers(answers, user_text,
                                                     _decision_thresholds())
@@ -409,7 +454,10 @@ class Pipeline:
 
     @staticmethod
     def system_prompt() -> str:
-        return db.get_setting("system_prompt", DEFAULT_SYSTEM_PROMPT)
+        """Stored classification prompt with the configured driver-rep name
+        swapped in for the legacy hard-coded name and appended at the end."""
+        return (_driver_rep_swap(db.get_setting(
+            "system_prompt", DEFAULT_SYSTEM_PROMPT)) + _driver_rep_note())
 
     @staticmethod
     def thinking_enabled() -> bool:

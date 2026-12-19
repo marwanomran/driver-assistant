@@ -846,6 +846,39 @@ def test_thinking_context_and_prompts():
     asyncio.run(run())
 
 
+def test_driver_rep_name():
+    """The configured driver-rep name replaces the legacy hard-coded name in
+    the prompts sent to the AI and is appended at the end. Blank = as saved."""
+    from app import pipeline as PL
+    from app import prompt as P
+
+    db.init_db()
+    db.set_setting("system_prompt", P.DEFAULT_SYSTEM_PROMPT)
+    db.set_setting("decision_questions", P.DEFAULT_DECISION_QUESTIONS)
+
+    db.set_setting("driver_rep_name", "Sara")
+    sp = PL.Pipeline.system_prompt()
+    assert "Marwan" not in sp                          # legacy name swapped
+    assert "Sara" in sp                                # configured name present
+    assert sp.rstrip().endswith("alerted on immediately.")  # appended at end
+    q = PL._decision_questions_with_rep("decision_questions",
+                                        P.DEFAULT_DECISION_QUESTIONS)
+    for k in ("wait_10_minutes", "alert_now"):
+        assert "Marwan" not in q[k]["instructions"]
+        assert "Sara" in q[k]["instructions"]
+    # questions that never mention the rep stay untouched
+    assert "Sara" not in q["requires_attention"]["instructions"]
+
+    db.set_setting("driver_rep_name", "")
+    sp2 = PL.Pipeline.system_prompt()
+    assert sp2 == P.DEFAULT_SYSTEM_PROMPT              # blank => exactly as saved
+    q2 = PL._decision_questions_with_rep("decision_questions",
+                                         P.DEFAULT_DECISION_QUESTIONS)
+    assert "Marwan" in q2["alert_now"]["instructions"]
+    db.set_setting("driver_rep_name", "")              # leave clean for later tests
+    print("driver-rep-name swap + append OK")
+
+
 def test_bubble_lifecycle():
     """One bubble per message: created at detection, updated IN PLACE as the
     stages land, replayed as complete snapshots; sound stays transient."""

@@ -472,7 +472,14 @@
     </div>
 
     <div class="tabpane" id="pane-prompt">
-      <h2 style="font-size:13px">Classification prompt<button class="hlp" onclick="openHelp('prompts')" title="Prompt tutorial">?</button></h2>
+      <h2 style="font-size:13px">Driver Rep app name</h2>
+      <div class="hint">The name of the driver rep whose mentions trigger an <b>immediate alert</b>. The name is <b>appended at the end</b> of the prompts sent to the AI (classification + decision questions) and replaces the old hard-coded name inside your saved prompts &mdash; change it here and the AI keeps using the current name. Blank = prompts are sent exactly as saved.</div>
+      <div class="row">
+        <input id="driver-rep-name" class="grow" placeholder="Driver rep app name">
+        <button class="small" onclick="saveDriverRepName()">Save</button>
+      </div>
+
+      <h2 style="font-size:13px;margin-top:16px">Classification prompt<button class="hlp" onclick="openHelp('prompts')" title="Prompt tutorial">?</button></h2>
       <div class="hint">Used to classify each new message. The prompt tells the model the four departments (Dispatch, Maintenance, ELD, Driver rep), when to wait 10 minutes vs alert immediately, and that recent channel messages are context only.</div>
       <div class="row" style="margin-bottom:8px">
         <label><input type="checkbox" id="thinking" onchange="saveThinking()"> Thinking — deeper step-by-step reasoning (smart over fast)</label>
@@ -1421,6 +1428,7 @@ async function loadSettings() {
   $('thinking-effort').value = s.thinking_effort || 'medium';
   thinkingEffortEnabled();
   $('prompt-text').value = s.system_prompt || '';
+  $('driver-rep-name').value = s.driver_rep_name || '';
   $('thread-prompt-text').value = s.thread_prompt || '';
   $('alert-channel').value = s.alert_channel || '';
   $('alert-post-enabled').checked = s.alert_post_enabled !== false;
@@ -1705,6 +1713,12 @@ async function saveUserName() {
   const name = ($('user-name').value || '').trim();
   await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({user_name: name})});
+}
+
+async function saveDriverRepName() {
+  const name = ($('driver-rep-name').value || '').trim();
+  await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({driver_rep_name: name})});
 }
 
 async function saveSyncDomain() {

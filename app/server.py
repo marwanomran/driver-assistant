@@ -421,6 +421,7 @@ async def get_settings():
         "loading": _loading_with_defaults(s.get("loading", {})),
         "dry_run": s.get("dry_run", True),
         "user_name": s.get("user_name", ""),
+        "driver_rep_name": s.get("driver_rep_name", ""),
         "sync_domain": _effective_sync_domain(),
         "sync_enabled": bool(s.get("sync_enabled", False)),
         "sync_token_set": bool(str(s.get("sync_token", "") or "").strip()),
@@ -586,6 +587,11 @@ async def update_settings(payload: dict):
     if "user_name" in payload:
         # plain text, used to stamp the knowledge change log; blank clears it
         db.set_setting("user_name", (payload["user_name"] or "").strip()[:80])
+    if "driver_rep_name" in payload:
+        # appended at the end of the prompts sent to the AI; replaces the
+        # legacy hard-coded rep name inside stored prompts; blank = as saved
+        db.set_setting("driver_rep_name",
+                       (payload["driver_rep_name"] or "").strip()[:80])
     if "sync_domain" in payload:
         d = (payload["sync_domain"] or "").strip()
         if d and not re.match(r"^https?://", d, re.IGNORECASE):
