@@ -191,7 +191,7 @@ function labelSprite(n) {
 // pass to it: extract bright pixels -> two separable gaussian blurs -> additive
 // composite. Bright links and self-lit (hovered) nodes spill a soft halo;
 // everything else is untouched. Same idea as Eevee's Bloom, same look.
-function makeGlowPass() {
+function makeGlowPass(onFrame) {
   const T = window.THREE;
   const rtOpts = { type: T.HalfFloatType, depthBuffer: false };
   const rtA = new T.WebGLRenderTarget(1, 1, rtOpts);
@@ -258,6 +258,7 @@ function makeGlowPass() {
       rtB.setSize(Math.max(1, Math.floor(w / 2)), Math.max(1, Math.floor(h / 2)));
     },
     render(renderer, writeBuffer, readBuffer) {
+      if (onFrame) onFrame();                       // 0) re-assert glows (see glowFrame)
       quad.material = highMat;                       // 1) extract bright pixels
       highMat.uniforms.tDiffuse.value = readBuffer.texture;
       renderer.setRenderTarget(rtA);
@@ -291,7 +292,7 @@ function installGlow() {
   try {
     const pcc = graph.postProcessingComposer();
     if (!pcc || typeof pcc.addPass !== 'function') return;
-    glowPass = makeGlowPass();
+    glowPass = makeGlowPass(glowFrame);
     pcc.addPass(glowPass);
     glowInstalled = true;
   } catch (e) {
@@ -299,12 +300,52 @@ function installGlow() {
   }
 }
 
-// Give EVERY node a slight self-glow so the whole graph halos softly against
-// the black void. Materials are shared per colour, so each one is set once.
-// Dimmed/filtered nodes (colour mixed towards the background) stay dark.
-// Re-applied after every refresh() because the bundle rebuilds materials.
-function applyBaseGlow() {
+// Glow keep-alive — the key fix. The bundle rebuilds node materials INSIDE its
+// frame update (refresh() only flags them; the rebuild lands on the next frame),
+// so emissive writes made outside the frame get silently overwritten — that is
+// why hover glow used to vanish. Our bloom pass renders EVERY frame, so we
+// re-assert the glow from there: a slight one on every node, an EXTREME one on
+// the hovered node. Cheap (few nodes), idempotent, and self-healing.
+function findNodeMesh(id) {
+  let mesh = null;
+  (function find(o) {
+    if (mesh) return;
+    for (const ch of o.children || []) {
+      let q = ch, type = null;
+      while (q) { if (q.__graphObjType) { type = q.__graphObjType; break; } q = q.parent; }
+      if (type === 'node' && ch.__data && ch.__data.id === id) { mesh = ch; return; }
+      find(ch); if (mesh) return;
+    }
+  })(graph.scene());
+  return mesh;
+}
+
+function glowFrame() {
   if (!graph) return;
+  // Bloom strength: normal when idle, EXTREME while hovering.
+  if (glowPass) glowPass.setStrength(hover ? GLOW_HOVER : GLOW_BASE);
+  const hMesh = hover ? findNodeMesh(hover) : null;
+  // Hover ended or moved: hand the shared material back and drop our clone.
+  if (glowMesh && (!hMesh || glowMesh !== hMesh)) {
+    if (glowMesh.material === glowMat && glowOrig) glowMesh.material = glowOrig;
+    if (glowMat) glowMat.dispose();
+    glowMesh = glowMat = glowOrig = null;
+  }
+  // EXTREME hover glow: clone the (possibly rebuilt) material, raise emissive
+  // to a high fixed linear luminance (hue preserved). Re-clone whenever the
+  // bundle swapped the material out from under us.
+  if (hMesh && hMesh.material && hMesh.material.emissive && hMesh.material !== glowMat) {
+    if (glowMat) glowMat.dispose();          // bundle swapped the material out
+    const orig = hMesh.material;
+    const m = orig.clone();
+    const c = orig.color;
+    const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    m.emissive.copy(c).multiplyScalar(Math.min(2.6 / Math.max(lum, 1e-4), 15));
+    hMesh.material = m;
+    glowMesh = hMesh; glowMat = m; glowOrig = orig;
+  }
+  // Slight glow on EVERY other node so the whole graph halos against the void.
+  // Dimmed/filtered nodes (colour mixed towards the background) stay dark.
   const seen = new Set();
   (function walk(o) {
     for (const ch of o.children || []) {
@@ -323,42 +364,6 @@ function applyBaseGlow() {
   })(graph.scene());
 }
 
-// Self-light the hovered node: clone its (bundle-cached, shared) material and
-// raise emissive WAY up (plus a temporary bloom-strength boost) so it blazes
-// against the gloom. On un-hover hand the shared material back and restore the
-// normal bloom strength. If a refresh replaced the material meanwhile, skip.
-function applyHoverGlow(node) {
-  if (!graph) return;
-  if (glowPass) glowPass.setStrength(GLOW_BASE);
-  if (glowMesh) {
-    if (glowMesh.material === glowMat) glowMesh.material = glowOrig;
-    if (glowMat) glowMat.dispose();          // our clone — safe to dispose either way
-    glowMesh = glowMat = glowOrig = null;
-  }
-  if (!node) return;
-  let mesh = null;
-  (function find(o) {
-    if (mesh) return;
-    for (const ch of o.children || []) {
-      let q = ch, type = null;
-      while (q) { if (q.__graphObjType) { type = q.__graphObjType; break; } q = q.parent; }
-      if (type === 'node' && ch.__data && ch.__data.id === node.id) { mesh = ch; return; }
-      find(ch); if (mesh) return;
-    }
-  })(graph.scene());
-  if (!mesh || !mesh.material || !mesh.material.emissive) return;
-  const orig = mesh.material;
-  const m = orig.clone();
-  // EXTREME glow: scale emissive to a high fixed linear luminance (hue
-  // preserved) and lift the bloom strength so the halo flares wide and bright.
-  const c = orig.color;
-  const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
-  m.emissive.copy(c).multiplyScalar(Math.min(2.6 / Math.max(lum, 1e-4), 15));
-  mesh.material = m;
-  glowMesh = mesh; glowMat = m; glowOrig = orig;
-  if (glowPass) glowPass.setStrength(GLOW_HOVER);
-}
-
 function onHover(node) {
   hover = node ? node.id : null;
   neighbors.clear();
@@ -369,8 +374,8 @@ function onHover(node) {
     }
   }
   if (graph) graph.refresh();
-  applyBaseGlow();       // refresh rebuilt materials — re-light them
-  applyHoverGlow(node);   // after refresh: materials were just rebuilt
+  // Glow is re-asserted every frame by the bloom pass (glowFrame), so the
+  // bundle's async material rebuild cannot wipe it.
 }
 
 function onClick(node) {
@@ -528,7 +533,7 @@ document.addEventListener('keydown', ev => {
 
 function onSearch() {
   query = (document.getElementById('g-search').value || '').toLowerCase().trim();
-  if (graph) { graph.refresh(); applyBaseGlow(); }
+  if (graph) graph.refresh();
 }
 
 function renderCats(nodes) {
@@ -543,7 +548,7 @@ function renderCats(nodes) {
 function toggleCat(cat, on) {
   if (!cats) return;
   if (on) cats.add(cat); else cats.delete(cat);
-  if (graph) { graph.refresh(); applyBaseGlow(); }
+  if (graph) graph.refresh();
 }
 
 // The bundle's controls are TrackballControls — there is no graph.autoRotate().
@@ -626,7 +631,6 @@ async function init() {
     nodes: nodes.map(n => ({...n})),
     links: (j.edges || []).map(e => ({...e})),
   });
-  applyBaseGlow();   // light every node once the scene objects exist
 }
 // The graph bundle is deferred (it needs window.THREE from the module
 // wrapper above), so wait for DOMContentLoaded — which fires after every
