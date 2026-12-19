@@ -2810,6 +2810,7 @@ function _graphLinkColor(l) {
 let _kGlowInstalled = false;
 let _kGlowPass = null;        // the bloom pass itself (for strength boosts)
 let _kGlowMesh = null, _kGlowMat = null, _kGlowOrig = null;  // hover-glow state
+const LABEL_LAYER = 1;        // label sprites live here: masked out of the bloom
 // Bloom strengths live in the Customize settings (_kGS.bloomBase/_kGS.bloomHover).
 
 function _makeGlowPass(onFrame) {
@@ -2817,6 +2818,7 @@ function _makeGlowPass(onFrame) {
   const rtOpts = { type: T.HalfFloatType, depthBuffer: false };
   const rtA = new T.WebGLRenderTarget(1, 1, rtOpts);
   const rtB = new T.WebGLRenderTarget(1, 1, rtOpts);
+  const maskRT = new T.WebGLRenderTarget(1, 1, { depthBuffer: false });
   const quadScene = new T.Scene();
   const quadCam = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   const quadGeo = new T.PlaneGeometry(2, 2);
@@ -2824,15 +2826,18 @@ function _makeGlowPass(onFrame) {
   quadScene.add(quad);
   const VS = 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
   const highMat = new T.ShaderMaterial({
-    uniforms: { tDiffuse: { value: null }, threshold: { value: 0.15 }, knee: { value: 0.25 } },
+    uniforms: { tDiffuse: { value: null }, threshold: { value: 0.15 }, knee: { value: 0.25 },
+                tMask: { value: null } },
     vertexShader: VS,
     fragmentShader:
       'uniform sampler2D tDiffuse; uniform float threshold; uniform float knee;\n' +
+      'uniform sampler2D tMask;\n' +
       'varying vec2 vUv;\n' +
       'void main(){\n' +
       '  vec4 tex = texture2D(tDiffuse, vUv);\n' +
       '  float l = dot(tex.rgb, vec3(0.2126, 0.7152, 0.0722));\n' +
       '  float f = smoothstep(threshold, threshold + knee, l);\n' +
+      '  f *= 1.0 - step(0.2, texture2D(tMask, vUv).r);\n' +   // label pixels: no halo
       '  gl_FragColor = vec4(tex.rgb * f, 1.0);\n' +
       '}',
     depthTest: false, depthWrite: false,
@@ -2877,9 +2882,29 @@ function _makeGlowPass(onFrame) {
     setSize(w, h) {
       rtA.setSize(Math.max(1, Math.floor(w / 2)), Math.max(1, Math.floor(h / 2)));
       rtB.setSize(Math.max(1, Math.floor(w / 2)), Math.max(1, Math.floor(h / 2)));
+      maskRT.setSize(Math.max(1, Math.floor(w)), Math.max(1, Math.floor(h)));
     },
     render(renderer, writeBuffer, readBuffer) {
       if (onFrame) onFrame();                       // 0) re-assert glows (see _kGlowFrame)
+      // 0b) label mask: render ONLY the label sprites to maskRT so the extract
+      // step below can subtract them — text keeps its halo OUT (crisp), while
+      // spheres and links still bloom. Sized from readBuffer so it always
+      // aligns pixel-for-pixel with the frame being extracted.
+      if (_kGraph) {
+        const sc = _kGraph.scene(), cam = _kGraph.camera();
+        if (sc && cam) {
+          if (maskRT.width !== readBuffer.width || maskRT.height !== readBuffer.height)
+            maskRT.setSize(readBuffer.width, readBuffer.height);
+          const oldMask = cam.layers.mask, oldAC = renderer.autoClear;
+          cam.layers.set(LABEL_LAYER);
+          renderer.autoClear = true;                 // clear to bg: mask bg reads ~0
+          renderer.setRenderTarget(maskRT);
+          renderer.render(sc, cam);
+          renderer.autoClear = oldAC;
+          cam.layers.mask = oldMask;
+          highMat.uniforms.tMask.value = maskRT.texture;
+        }
+      }
       quad.material = highMat;                       // 1) extract bright pixels
       highMat.uniforms.tDiffuse.value = readBuffer.texture;
       renderer.setRenderTarget(rtA);
@@ -2902,7 +2927,7 @@ function _makeGlowPass(onFrame) {
       renderer.render(quadScene, quadCam);
     },
     dispose() {
-      rtA.dispose(); rtB.dispose(); quadGeo.dispose();
+      rtA.dispose(); rtB.dispose(); maskRT.dispose(); quadGeo.dispose();
       highMat.dispose(); blurMat.dispose(); compMat.dispose();
     },
   };
@@ -3017,7 +3042,42 @@ function _graphLabel(n) {
   sp.scale.set(w * 3 / 40, 3, 1);
   sp.position.set(0, r + 2.6, 0);
   sp.renderOrder = 10;
+  sp.layers.enable(LABEL_LAYER);   // masked out of the bloom: text stays crisp
+  sp.userData.labelOff = r + 2.6;  // re-aimed along screen-up every frame
   return sp;
+}
+
+// Labels ride the screen-up axis. The old offset was world +Y, so once the
+// camera rolled or pitched the text stuck to one side of the sphere ("pinned").
+// Every frame we re-aim it along the camera's up vector: the text floats free
+// above each ball from ANY angle and stays on top (depthTest:false, order 10).
+let _kUpVec = null;   // lazy: THREE is undefined while this script parses
+function _relayoutLabels() {
+  if (!_kGraph) return;
+  const cam = _kGraph.camera();
+  if (!cam) return;
+  if (!_kUpVec) _kUpVec = new THREE.Vector3();
+  _kUpVec.setFromMatrixColumn(cam.matrixWorld, 1);  // camera's +Y in world space
+  if (_kUpVec.lengthSq() < 1e-12) return;           // degenerate view matrix
+  (function find(o) {
+    for (const ch of o.children || []) {
+      let q = ch, type = null;
+      while (q) { if (q.__graphObjType) { type = q.__graphObjType; break; } q = q.parent; }
+      if (type === 'node') {
+        for (const c of ch.children || [])
+          if (c.isSprite && c.userData.labelOff)
+            c.position.copy(_kUpVec).multiplyScalar(c.userData.labelOff);
+        continue;
+      }
+      find(ch);
+    }
+  })(_kGraph.scene());
+}
+let _kLabelRaf = 0;
+function _startLabelLoop() {
+  if (_kLabelRaf) return;
+  const loop = () => { _relayoutLabels(); _kLabelRaf = requestAnimationFrame(loop); };
+  _kLabelRaf = requestAnimationFrame(loop);
 }
 
 function toggleGraphView() {
@@ -3079,6 +3139,7 @@ async function loadKnowledgeGraph() {
       })
       .cooldownTime(3000);
     _installGlow();
+    _startLabelLoop();
     if (!_kQuickTap) { _kQuickTap = true; _attachQuickTap(el); }
     // The library defaults its canvas to WINDOW size; in the hub it must match
     // the #k-cy pane instead (and stay matched on pane/window resize).
