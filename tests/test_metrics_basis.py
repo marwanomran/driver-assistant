@@ -58,16 +58,16 @@ def test_pricing_uses_processing_time():
     print("pricing basis (processing time, UTC) OK")
 
 
-def test_week_period_starts_monday():
+def test_week_period_starts_sunday():
     _fresh()
     now = time.time()
     start = db.period_start("week")
     assert start <= now
     assert now - start < 7 * 86400
     t = time.localtime(start)
-    assert t.tm_wday == 0, t          # Monday
+    assert t.tm_wday == 6, t          # Sunday
     assert (t.tm_hour, t.tm_min, t.tm_sec) == (0, 0, 0), t
-    print("week period (Monday 00:00 local) OK")
+    print("week period (Sunday 00:00 local, Sunday-Saturday) OK")
 
 
 def test_by_day_buckets():
@@ -88,6 +88,6 @@ def test_by_day_buckets():
 
 if __name__ == "__main__":
     test_pricing_uses_processing_time()
-    test_week_period_starts_monday()
+    test_week_period_starts_sunday()
     test_by_day_buckets()
     print("\nALL METRICS-BASIS TESTS PASSED")

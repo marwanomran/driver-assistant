@@ -429,12 +429,15 @@ def backfill_estimated_usage() -> int:
 
 def period_start(period: str) -> float:
     """Epoch seconds where the named period begins (local-time buckets).
-    "week" = this week's Monday 00:00 local."""
+    "week" = this week's Sunday 00:00 local (Sunday-through-Saturday week)."""
     now = time.time()
     if period == "week":
         t = time.localtime(now)
-        # tm_wday: Monday=0 ... Sunday=6; mktime normalizes day<1 backwards.
-        return time.mktime((t.tm_year, t.tm_mon, t.tm_mday - t.tm_wday,
+        # tm_wday: Monday=0 ... Sunday=6. For a Sunday-start week subtract
+        # (tm_wday + 1) % 7: Sunday subtracts 0 (today IS the start), Monday
+        # subtracts 1 (yesterday's Sunday), Saturday subtracts 6. mktime
+        # normalizes day<1 backwards across month/year boundaries.
+        return time.mktime((t.tm_year, t.tm_mon, t.tm_mday - (t.tm_wday + 1) % 7,
                             0, 0, 0, 0, 0, -1))
     if period == "7d":
         return now - 7 * 86400
