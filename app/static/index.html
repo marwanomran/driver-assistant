@@ -323,8 +323,8 @@
       </div>
       <div class="row">
         <button class="small" onclick="openSlackLogin()">Open Slack login</button>
-        <button class="small" onclick="scanChannels()" title="Lists every channel whose name starts with 5 digits, so you can add them one by one or all at once (needs the channels:read scope)">Scan for driver channels</button>
-        <button class="small" onclick="sessionStatus()">Session status</button>
+        <button class="small" onclick="scanChannels()" style="display:none" title="Lists every channel whose name starts with 5 digits, so you can add them one by one or all at once (needs the channels:read scope)">Scan for driver channels</button>
+        <button class="small" onclick="sessionStatus()" style="display:none">Session status</button>
         <span id="session-status" class="hint">Browser session: not captured</span>
         <button class="hlp" onclick="openHelp('slack_session')" title="Browser-session workaround for channel access">?</button>
       </div>
@@ -1599,7 +1599,7 @@ async function testSlack() {
          + 'Slack token → Save, then press Test again.';
   if (j.ok && j.write_scopes_present) msg += '\n⚠ write scopes present!';
   if (j.ok && !j.token_invalid && !j.list_scopes_present)
-    msg += '\n⚠ No channels:read/groups:read — the "Scan for driver channels" button will fail. Reinstall the Slack app and copy the fresh token.';
+    msg += '\n⚠ No channels:read/groups:read — the token cannot enumerate channels (channel listing will fail). Reinstall the Slack app and copy the fresh token.';
   alert(msg);
 }
 async function saveActiveProvider() {
@@ -3408,7 +3408,7 @@ channels: { title: 'Channel IDs, scanning & drivers', html: `
   <li>A driver name you configured manually is never overwritten by a later re-import.</li>
 </ul>
 <h2>Manual scan (no login import)</h2>
-<p>The <b>Scan for driver channels</b> button (next to <b>Open Slack login</b>) lists every channel whose name starts with 5 digits straight from the Slack API &mdash; add them one by one or press <b>Add all</b>. It needs the <code>channels:read</code> scope on your token; a token without it will tell you to add the known channel IDs by ID instead (or use the login import above).</p>
+<p>The <b>List all channels</b> button lists the channels straight from the Slack API or your browser session &mdash; only channels whose names start with 5 digits are shown by default (untick the checkbox to see everything). Add them one by one with <b>add</b> (the entry disappears once added) or press <b>Add all driver channels automatically</b>. It needs the <code>channels:read</code> scope on your token, or a captured browser session; without either, add the known channel IDs by ID instead (or use the login import above).</p>
 <h2>Driver messages only</h2>
 <p>The original n8n workflow only acted on <b>driver messages</b> &mdash; messages posted by the driver bot that always start with <code>[Driver Name]</code>. This app does the same:</p>
 <ul>
