@@ -127,6 +127,26 @@ async def _main():
                     p = _payload(await session.call_tool("list_trash", {}))
                     assert p["count"] == 0
 
+                    # titles stay short in list/search output; read_card is full
+                    long_title = ("This is a deliberately long card title that goes "
+                                  "well past the short-tile display limit")
+                    p = _payload(await session.call_tool("create_card", {"card": {
+                        "type": "case", "title": long_title,
+                        "category": "dispatch", "tags": ["load"],
+                    }}))
+                    cid = p["card"]["id"]
+                    p = _payload(await session.call_tool("list_cards", {}))
+                    listed = next(c for c in p["cards"] if c["id"] == cid)
+                    assert listed["title"].endswith("…")
+                    assert len(listed["title"]) == 48
+                    p = _payload(await session.call_tool(
+                        "search_cards", {"query": "deliberately"}))
+                    hit = next(c for c in p["cards"] if c["id"] == cid)
+                    assert hit["title"].endswith("…")
+                    p = _payload(await session.call_tool(
+                        "read_card", {"card_id": cid}))
+                    assert p["card"]["title"] == long_title
+
     print("MCP end-to-end OK")
 
 

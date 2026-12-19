@@ -399,6 +399,66 @@ def test_sanitize_prompt_folds_pending_updates():
     print("sanitize prompt pending-fold OK")
 
 
+# ---------------------------------------------------------------- graph view
+
+def test_graph_data_links_tags_and_degree():
+    """Explicit links + shared-tag associations: deduplicated, self-links and
+    missing targets dropped, hairball tag hubs skipped; nodes carry degree."""
+    m = {"cards": {
+        "a": {"id": "a", "title": "A", "category": "Dispatch",
+              "tags": ["load", "receipt"], "status": "approved",
+              "links": ["b", "c", "a", "ghost"]},   # self + missing target ignored
+        "b": {"id": "b", "title": "B", "category": "Payment",
+              "tags": ["pay"], "status": "approved", "links": ["a"]},  # duplicate link
+        "c": {"id": "c", "title": "C", "category": "ELD",
+              "tags": ["receipt"], "status": "pending", "links": []},
+        # 13 cards share a tag -> exceeds _MAX_TAG_HUB, skipped as hairball
+        **{f"h{i}": {"id": f"h{i}", "title": f"H{i}", "category": "Other",
+                      "tags": ["common"], "status": "approved", "links": []}
+           for i in range(13)},
+    }}
+    g = knowledge.graph_data(m)
+    assert g["ok"] is True
+    assert len(g["nodes"]) == 16
+    by_id = {n["id"]: n for n in g["nodes"]}
+    edges = {(e["source"], e["target"], e["kind"]) for e in g["edges"]}
+    assert ("a", "b", "link") in edges
+    assert ("a", "c", "link") in edges
+    assert ("b", "a", "link") not in edges          # duplicate link deduplicated
+    assert ("a", "a", "link") not in edges          # self-link dropped
+    # 'receipt' tag pair (a,c) already linked explicitly -> link edge wins
+    assert all(e["kind"] == "link" for e in g["edges"])
+    assert by_id["a"]["degree"] == 2                # a-b link + a-c link
+    assert by_id["b"]["degree"] == 1
+    assert by_id["c"]["degree"] == 1
+    assert by_id["h0"]["degree"] == 0               # hub skipped entirely
+    print("graph data OK")
+
+
+def test_graph_data_tag_edges_and_hub_cap():
+    """Shared-tag edges appear as kind 'tag'; a hub of exactly _MAX_TAG_HUB
+    cards still connects, one more card skips it."""
+    def hub(n):
+        return {f"t{i}": {"id": f"t{i}", "title": f"T{i}", "category": "Other",
+                          "tags": ["shared"], "status": "approved", "links": []}
+                for i in range(n)}
+    g = knowledge.graph_data({"cards": hub(knowledge._MAX_TAG_HUB)})
+    assert all(e["kind"] == "tag" for e in g["edges"])
+    assert len(g["edges"]) == knowledge._MAX_TAG_HUB * (knowledge._MAX_TAG_HUB - 1) // 2
+    g2 = knowledge.graph_data({"cards": hub(knowledge._MAX_TAG_HUB + 1)})
+    assert g2["edges"] == []                        # hairball guard
+    print("graph tag edges OK")
+
+
+def test_short_title():
+    assert knowledge.short_title("  A   B  ") == "A B"     # whitespace collapsed
+    assert knowledge.short_title("Lumper fee") == "Lumper fee"
+    t = knowledge.short_title("x" * 60)
+    assert len(t) == 48 and t.endswith("…")                # trimmed with ellipsis
+    assert knowledge.short_title("x" * 48) == "x" * 48     # at cap: unchanged
+    print("short title OK")
+
+
 def main():
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

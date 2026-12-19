@@ -264,8 +264,14 @@
                  text-transform: none; letter-spacing: 0; }
   .k-detail p, .k-detail li { margin: 4px 0; }
   #k-graph { margin: 8px 0; }
-  #k-cy { width: 100%; height: 420px; border: 1px solid var(--border);
-          border-radius: 10px; background: #12182a; }
+  #k-cy { width: 100%; height: 480px; border: 1px solid var(--border);
+          border-radius: 10px; background: #0b101c; overflow: hidden; }
+  #k-cy canvas { display: block; }
+  #k-graph .chip { display: inline-flex; align-items: center; gap: 4px;
+                   cursor: pointer; margin-right: 4px; }
+  /* card titles stay one short line — long ones end in an ellipsis */
+  .k-card .k-head b { max-width: 460px; overflow: hidden; text-overflow: ellipsis;
+                      white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -565,7 +571,15 @@
         <input id="k-search" class="grow" placeholder="Search cards (title, tags, lessons)…" oninput="renderKnowledgeList()">
         <span id="k-count" class="hint"></span>
       </div>
-      <div id="k-graph" style="display:none"><div id="k-cy"></div></div>
+      <div id="k-graph" style="display:none">
+        <div class="row" style="margin-bottom:6px;align-items:center">
+          <span id="k-graph-cats" class="grow"></span>
+          <button class="small ghost" id="k-graph-rot" onclick="toggleGraphRotate()" title="Slowly spin the graph">Auto-rotate: off</button>
+          <button class="small ghost" onclick="resetGraphView()" title="Fit the whole graph in view">Reset view</button>
+          <button class="small" onclick="openBrowserGraph()" title="Open the graph in a new browser window — bigger and easier to use">Browser</button>
+        </div>
+        <div id="k-cy"></div>
+      </div>
       <div id="k-list"></div>
       <h2 style="font-size:13px;margin-top:16px">Sync with the hub<button class="hlp" onclick="openHelp('hub')" title="How hub sync works">?</button></h2>
       <div class="hint">Push your approved cards to your home hub, then pull the approved set back. Runs <b>automatically every hour</b> while the app is up &mdash; press the button to sync right now. Needs sync ON + hub address + sync token in Settings.</div>
@@ -832,7 +846,7 @@
   </div>
 </div>
 
-<script src="/vendor/cytoscape.min.js" defer></script>
+<script src="/vendor/3d-force-graph.min.js" defer></script>
 <script>
 const $ = (id) => document.getElementById(id);
 let ws = null;
@@ -2179,7 +2193,12 @@ async function sendReview() {
 let _kCache = [];          // manifest cards (list endpoint)
 let _kHtml = {};           // card id -> rendered HTML fragment (fetched on view)
 let _kGraphOn = false;
-let _kCy = null;           // cytoscape instance
+let _kGraph = null;         // ForceGraph3D instance (3d-force-graph)
+let _kGraphData = null;     // {nodes, edges} as served by /api/knowledge/graph
+let _kGraphCats = null;     // Set of shown categories (null = all shown)
+let _kGraphRot = false;     // auto-rotate toggle state
+let _kHover = null;         // hovered node id -> its neighbours stay bright
+let _kNeighbors = new Set();
 
 async function loadKnowledge() {
   try {
@@ -2579,76 +2598,220 @@ async function deleteCard(id) {
   loadKnowledge();
 }
 
-function toggleGraphView() {
-  _kGraphOn = !_kGraphOn;
-  $('k-graph').style.display = _kGraphOn ? 'block' : 'none';
-  if (_kGraphOn) loadKnowledgeGraph();
-  else if (_kCy) { _kCy.destroy(); _kCy = null; }
-}
+// ---------- knowledge graph (3D, Obsidian-style) ----------
+// Real 3D via the vendored 3d-force-graph (three.js bundled). Behaviour:
+// hover highlights a node's neighbours and shows its title, click focuses the
+// node and opens its card below (the graph stays open), categories colour the
+// nodes, link count sizes them, shared-tag edges are faint. The Browser
+// button opens the same graph full-window at /graph (graph.html).
 
 const K_CAT_COLORS = {
   Dispatch: '#4f8ef7', Maintenance: '#f7a04f', ELD: '#9b6ef7',
   'Driver Rep': '#4fc78a', Safety: '#f75f5f', Payment: '#f7d84f',
   Scheduling: '#5fc7d8', Other: '#8a93a6',
 };
+const K_GRAPH_BG = '#0b101c';
+
+function _cutTitle(t, n) {
+  t = String(t || '').trim();
+  return t.length <= n ? t : t.slice(0, n - 1).trimEnd() + '…';
+}
+
+function _mixHex(a, b, t) {
+  const pa = parseInt(a.slice(1), 16), pb = parseInt(b.slice(1), 16);
+  const ch = (sh) => Math.round(((pa >> sh) & 255) * (1 - t) + ((pb >> sh) & 255) * t);
+  return '#' + ((ch(16) << 16) | (ch(8) << 8) | ch(0)).toString(16).padStart(6, '0');
+}
+
+function _graphNodeColor(n) {
+  const base = K_CAT_COLORS[n.category] || K_CAT_COLORS.Other;
+  if (!_kHover || n.id === _kHover || _kNeighbors.has(n.id)) return base;
+  return _mixHex(base, K_GRAPH_BG, 0.8);          // dim everything else
+}
+
+function _graphLinkColor(l) {
+  const tag = l.kind === 'tag';
+  const s = l.source && (l.source.id || l.source);
+  const t = l.target && (l.target.id || l.target);
+  if (!_kHover) return tag ? '#20283c' : '#46516b';
+  if (s === _kHover || t === _kHover) return tag ? '#46516b' : '#7fa8ff';
+  return tag ? '#171e2e' : '#2a3550';
+}
+
+function _graphNodeVisible(n) {
+  return !_kGraphCats || _kGraphCats.has(n.category || 'Other');
+}
+
+function _graphLinkVisible(l) {
+  const s = l.source, t = l.target;
+  return !!s && !!t && _graphNodeVisible(s) && _graphNodeVisible(t);
+}
+
+function _graphLabel(n) {
+  // Sprite text above the sphere — Obsidian shows labels, ours stay short.
+  const text = _cutTitle(n.title || n.id, 24);
+  const cv = document.createElement('canvas');
+  const ctx = cv.getContext('2d');
+  const font = '600 26px Segoe UI, sans-serif';
+  ctx.font = font;
+  const w = Math.ceil(ctx.measureText(text).width) + 18;
+  cv.width = w; cv.height = 40;
+  ctx.font = font;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = n.status === 'pending' ? '#8b98b3' : '#dfe5f1';
+  ctx.fillText(text, w / 2, 20);
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial(
+      {map: new THREE.CanvasTexture(cv), depthTest: false, transparent: true}));
+  const r = Math.cbrt(1 + (n.degree || 0)) * 4;   // same formula as nodeRelSize(4)
+  sp.scale.set(w * 3 / 40, 3, 1);
+  sp.position.set(0, r + 2.6, 0);
+  sp.renderOrder = 10;
+  return sp;
+}
+
+function toggleGraphView() {
+  _kGraphOn = !_kGraphOn;
+  $('k-graph').style.display = _kGraphOn ? 'block' : 'none';
+  if (_kGraphOn) loadKnowledgeGraph();
+  else if (_kGraph) _kGraph.pauseAnimation();   // hidden: stop the render loop
+}
 
 async function loadKnowledgeGraph() {
-  const el = $('k-graph');
-  if (typeof cytoscape === 'undefined') {
-    el.innerHTML = '<div class="hint" style="padding:10px">Graph library did not load — refresh the page.</div>';
-    return;
-  }
+  const el = $('k-cy');
   let j;
   try {
     const r = await fetch('/api/knowledge/graph');
     j = await r.json();
   } catch (e) {
-    el.innerHTML = `<div class="hint" style="padding:10px">Graph error: ${escapeHtml(e.message)}</div>`;
+    if (!_kGraph)   // keep the canvas alive when an instance exists
+      el.innerHTML = `<div class="hint" style="padding:10px">Graph error: ${escapeHtml(e.message)}</div>`;
     return;
   }
-  const nodes = j.nodes || [], edges = j.edges || [];
+  _kGraphData = j;
+  const nodes = j.nodes || [];
   if (!nodes.length) {
-    el.innerHTML = '<div class="hint" style="padding:10px">No cards to graph yet.</div>';
+    if (_kGraph) _kGraph.graphData({nodes: [], links: []});   // clear scene, keep canvas
+    else el.innerHTML = '<div class="hint" style="padding:10px">No cards to graph yet.</div>';
     return;
   }
-  if (_kCy) { _kCy.destroy(); _kCy = null; }
-  el.innerHTML = '<div id="k-cy"></div>';
-  _kCy = cytoscape({
-    container: document.getElementById('k-cy'),
-    elements: [
-      ...nodes.map(n => ({data: {id: n.id, label: (n.title || n.id).slice(0, 42),
-                                 category: n.category || 'Other',
-                                 status: n.status || 'approved'}})),
-      ...edges.map(e => ({data: e})),
-    ],
-    style: [
-      {selector: 'node', style: {
-        'background-color': (nodeEl) => K_CAT_COLORS[nodeEl.data('category')] || K_CAT_COLORS.Other,
-        'label': 'data(label)', 'color': '#dfe5f1', 'font-size': 11,
-        'text-valign': 'bottom', 'text-margin-y': 4, 'width': 26, 'height': 26,
-        'text-wrap': 'wrap', 'text-max-width': 90,
-      }},
-      {selector: 'node[?status]', style: {'line-style': 'dashed'}},  // pending
-      {selector: 'edge', style: {
-        'width': 1.5, 'line-color': '#3a445c', 'target-arrow-color': '#3a445c',
-        'target-arrow-shape': 'triangle', 'curve-style': 'bezier',
-      }},
-    ],
-    layout: {name: 'breadthfirst', directed: true, padding: 30,
-             spacingFactor: 1.2, avoidOverlap: true},
-    userPanningEnabled: true, userZoomingEnabled: true,
-    boxSelectionEnabled: false,
+  renderGraphCats(nodes);
+  if (typeof ForceGraph3D === 'undefined') {
+    el.innerHTML = '<div class="hint" style="padding:10px">Graph library did not load — refresh the page.</div>';
+    return;
+  }
+  if (!_kGraph) {
+    el.innerHTML = '';
+    _kGraph = ForceGraph3D()(el)
+      .backgroundColor(K_GRAPH_BG)
+      .nodeRelSize(4)
+      .nodeVal(n => 1 + (n.degree || 0))         // size by link count
+      .nodeColor(_graphNodeColor)
+      .nodeOpacity(0.9)
+      .nodeThreeObjectExtend(true)               // keep the sphere, add the label
+      .nodeThreeObject(_graphLabel)
+      .nodeLabel(n => _cutTitle(n.title || n.id, 60) +
+                      (n.status === 'pending' ? '  (pending)' : ''))
+      .linkWidth(l => l.kind === 'tag' ? 0.25 : 0.9)
+      .linkColor(_graphLinkColor)
+      .nodeVisibility(_graphNodeVisible)
+      .linkVisibility(_graphLinkVisible)
+      .onNodeHover(_graphHover)
+      .onNodeClick(_graphClick)
+      .onEngineStop(() => _kGraph.zoomToFit(600, 40))
+      .cooldownTime(3000);
+  }
+  _kGraph.graphData({
+    nodes: nodes.map(n => ({...n})),
+    edges: (j.edges || []).map(e => ({...e})),
   });
-  // tap a node -> jump to that card in the list (graph hides again)
-  _kCy.on('tap', 'node', (evt) => {
-    const id = evt.target.data('id');
-    toggleGraphView();
-    $('k-search').value = '';
-    renderKnowledgeList();
-    const cardEl = document.getElementById('kcard-' + id);
-    if (cardEl) { cardEl.scrollIntoView({behavior: 'smooth', block: 'center'}); toggleCard(id); }
-  });
+  _kGraph.resumeAnimation();
 }
+
+function _graphHover(node) {
+  _kHover = node ? node.id : null;
+  _kNeighbors.clear();
+  if (node && _kGraphData) {
+    for (const e of _kGraphData.edges || []) {
+      if (e.source === node.id) _kNeighbors.add(e.target);
+      else if (e.target === node.id) _kNeighbors.add(e.source);
+    }
+  }
+  if (_kGraph) _kGraph.refresh();
+}
+
+function _graphClick(node) {
+  if (!node) return;
+  const d = 170;                                 // glide the camera to the node
+  _kGraph.cameraPosition({x: node.x + d * 0.6, y: node.y + d * 0.5,
+                          z: node.z + d * 0.8}, 750);
+  openCardFromGraph(node.id);
+}
+
+function renderGraphCats(nodes) {
+  const cats = [...new Set(nodes.map(n => n.category || 'Other'))].sort();
+  _kGraphCats = new Set(cats);
+  $('k-graph-cats').innerHTML = cats.map(cat => {
+    const col = K_CAT_COLORS[cat] || K_CAT_COLORS.Other;
+    return `<label class="chip" title="Show/hide ${escapeHtml(cat)} cards">` +
+           `<input type="checkbox" checked style="accent-color:${col}" ` +
+           `onchange="toggleGraphCat('${cat}', this.checked)">${escapeHtml(cat)}</label>`;
+  }).join('');
+}
+
+function toggleGraphCat(cat, on) {
+  if (!_kGraphCats) return;
+  if (on) _kGraphCats.add(cat); else _kGraphCats.delete(cat);
+  if (_kGraph) _kGraph.refresh();
+}
+
+function toggleGraphRotate() {
+  if (!_kGraph) return;
+  _kGraphRot = !_kGraphRot;
+  _kGraph.autoRotate(_kGraphRot).autoRotateSpeed(0.6);
+  $('k-graph-rot').textContent = 'Auto-rotate: ' + (_kGraphRot ? 'on' : 'off');
+}
+
+function resetGraphView() {
+  if (_kGraph) _kGraph.zoomToFit(600, 60);
+}
+
+function openBrowserGraph() {
+  window.open('/graph', '_blank', 'width=1280,height=820');
+}
+
+// Open a card in the Knowledge list — graph clicks, card cross-links and the
+// browser window all funnel through here.
+async function openCardFromGraph(id) {
+  // Switch to the Knowledge pane without a reload (pure pane switch, so the
+  // list we expand right now is not clobbered by a background refresh).
+  document.querySelectorAll('.tabbar button').forEach(b =>
+    b.classList.toggle('active', b.dataset.tab === 'knowledge'));
+  document.querySelectorAll('.tabpane').forEach(p =>
+    p.classList.toggle('active', p.id === 'pane-knowledge'));
+  if (!_kCache.length) await loadKnowledge();    // fresh page (browser-window click)
+  $('k-search').value = '';
+  renderKnowledgeList();
+  const el = document.getElementById('kcard-' + id);
+  if (!el) return;
+  el.scrollIntoView({behavior: 'smooth', block: 'center'});
+  const det = document.getElementById('kdet-' + id);
+  if (det && det.style.display === 'none') toggleCard(id);
+}
+
+// Card-id links inside rendered cards (<a data-card href="#id.html">): the
+// href has no route, so intercept it and open the card panel instead.
+document.addEventListener('click', ev => {
+  const a = ev.target && ev.target.closest ? ev.target.closest('a[data-card]') : null;
+  if (!a) return;
+  ev.preventDefault();
+  openCardFromGraph(a.getAttribute('data-card'));
+});
+
+// The standalone browser graph (/graph) asks this window to open a card too.
+window.addEventListener('message', ev => {
+  const d = ev.data;
+  if (d && d.type === 'da-open-card' && d.id) openCardFromGraph(String(d.id));
+});
 
 // ---------- knowledge hub ----------
 // The SAME app on the home machine (DA_HUB_MODE=1) centralizes knowledge:

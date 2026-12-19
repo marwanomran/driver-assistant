@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Driver Assistant — Knowledge graph</title>
+<style>
+  :root {
+    --bg: #0b101c; --panel: #171e2e; --panel2: #1e2740; --text: #e6ebf5;
+    --muted: #8b98b3; --accent: #4f8cff; --border: #2a3550;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden;
+               background: var(--bg); color: var(--text);
+               font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+  #graph { position: absolute; inset: 0; }
+  #graph canvas { display: block; }
+
+  /* floating toolbar (top-left) */
+  #hud { position: absolute; top: 10px; left: 10px; z-index: 5;
+         background: rgba(23,30,46,.92); border: 1px solid var(--border);
+         border-radius: 10px; padding: 10px 12px; max-width: min(720px, calc(100vw - 20px)); }
+  #hud .row1 { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  #hud b { font-size: 13px; }
+  #hud input { background: var(--panel2); color: var(--text);
+               border: 1px solid var(--border); border-radius: 6px;
+               padding: 5px 8px; font-size: 13px; width: 220px; }
+  #hud button { background: var(--panel2); color: var(--text);
+                border: 1px solid var(--border); border-radius: 6px;
+                padding: 5px 10px; font-size: 12.5px; cursor: pointer; }
+  #hud button:hover { border-color: var(--accent); }
+  #hud .hint { color: var(--muted); font-size: 12px; }
+  #g-cats { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; }
+  #g-cats label { display: inline-flex; align-items: center; gap: 5px;
+                  background: var(--panel2); border: 1px solid var(--border);
+                  border-radius: 999px; padding: 3px 9px; font-size: 12px;
+                  cursor: pointer; user-select: none; }
+  #g-cats input { margin: 0; }
+
+  /* card panel (right side, opens on node click) */
+  #panel { position: absolute; top: 10px; right: 10px; bottom: 10px;
+           width: 400px; max-width: calc(100vw - 20px); z-index: 6;
+           background: var(--panel); border: 1px solid var(--border);
+           border-radius: 12px; display: flex; flex-direction: column;
+           box-shadow: 0 8px 30px rgba(0,0,0,.45); }
+  #panel .p-head { display: flex; align-items: center; gap: 8px;
+                   padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  #panel .p-head b { flex: 1; font-size: 13.5px; overflow: hidden;
+                     text-overflow: ellipsis; white-space: nowrap; }
+  #panel .p-head button { background: var(--panel2); color: var(--text);
+                          border: 1px solid var(--border); border-radius: 6px;
+                          padding: 3px 9px; cursor: pointer; }
+  #p-body { flex: 1; overflow-y: auto; padding: 10px 14px; font-size: 13px; }
+  #p-body h3 { font-size: 13px; margin: 12px 0 4px; color: var(--accent); }
+  #p-body p, #p-body li { margin: 4px 0; }
+  #p-body table { border-collapse: collapse; margin: 6px 0; }
+  #p-body td, #p-body th { border: 1px solid var(--border); padding: 4px 8px; }
+  #p-body a { color: var(--accent); cursor: pointer; }
+  #p-body .kv-links { list-style: none; padding-left: 0; }
+  .chip { display: inline-block; background: var(--panel2);
+          border: 1px solid var(--border); border-radius: 999px;
+          padding: 1px 8px; font-size: 11px; color: var(--muted); }
+  .hint { color: var(--muted); }
+</style>
+</head>
+<body>
+<div id="graph"></div>
+
+<div id="hud">
+  <div class="row1">
+    <b>Knowledge graph</b>
+    <input id="g-search" placeholder="Filter by title…" oninput="onSearch()">
+    <button id="g-rot" onclick="toggleRotate()" title="Slowly spin the graph">Auto-rotate: off</button>
+    <button onclick="resetView()" title="Fit the whole graph in view">Reset view</button>
+    <span id="g-count" class="hint"></span>
+  </div>
+  <div id="g-cats"></div>
+  <div class="hint" style="margin-top:8px">Hover a card to highlight its neighbours · click to open it · drag to orbit · scroll to zoom</div>
+</div>
+
+<div id="panel" style="display:none">
+  <div class="p-head"><b id="p-title"></b>
+    <span id="p-chips"></span>
+    <button onclick="closePanel()" title="Close (Esc)">✕</button></div>
+  <div id="p-body" class="hint">Loading…</div>
+</div>
+
+<script src="/vendor/3d-force-graph.min.js"></script>
+<script>
+// Standalone full-window graph (opened by the Knowledge tab's Browser button).
+// Same behaviour as the embedded view, plus a side panel that shows the
+// clicked card; clicks also tell the main hub window to open the card.
+
+const K_CAT_COLORS = {
+  Dispatch: '#4f8ef7', Maintenance: '#f7a04f', ELD: '#9b6ef7',
+  'Driver Rep': '#4fc78a', Safety: '#f75f5f', Payment: '#f7d84f',
+  Scheduling: '#5fc7d8', Other: '#8a93a6',
+};
+const BG = '#0b101c';
+
+let graph = null, data = null;
+let cats = null;            // Set of shown categories (null = all)
+let hover = null, neighbors = new Set();
+let query = '';             // title filter (dims non-matches)
+let rotating = false;
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
+    ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+}
+function cutTitle(t, n) {
+  t = String(t || '').trim();
+  return t.length <= n ? t : t.slice(0, n - 1).trimEnd() + '…';
+}
+function mixHex(a, b, t) {
+  const pa = parseInt(a.slice(1), 16), pb = parseInt(b.slice(1), 16);
+  const ch = (sh) => Math.round(((pa >> sh) & 255) * (1 - t) + ((pb >> sh) & 255) * t);
+  return '#' + ((ch(16) << 16) | (ch(8) << 8) | ch(0)).toString(16).padStart(6, '0');
+}
+
+function nodeColor(n) {
+  const base = K_CAT_COLORS[n.category] || K_CAT_COLORS.Other;
+  if (query && !(n.title || '').toLowerCase().includes(query)) {
+    return mixHex(base, BG, 0.88);              // filtered out — barely visible
+  }
+  if (!hover || n.id === hover || neighbors.has(n.id)) return base;
+  return mixHex(base, BG, 0.8);                 // dim non-neighbours
+}
+function linkColor(l) {
+  const tag = l.kind === 'tag';
+  const s = l.source && (l.source.id || l.source);
+  const t = l.target && (l.target.id || l.target);
+  if (!hover) return tag ? '#20283c' : '#46516b';
+  if (s === hover || t === hover) return tag ? '#46516b' : '#7fa8ff';
+  return tag ? '#171e2e' : '#2a3550';
+}
+function nodeVisible(n) { return !cats || cats.has(n.category || 'Other'); }
+function linkVisible(l) {
+  return !!l.source && !!l.target && nodeVisible(l.source) && nodeVisible(l.target);
+}
+
+function labelSprite(n) {
+  const text = cutTitle(n.title || n.id, 24);
+  const cv = document.createElement('canvas');
+  const ctx = cv.getContext('2d');
+  const font = '600 26px Segoe UI, sans-serif';
+  ctx.font = font;
+  const w = Math.ceil(ctx.measureText(text).width) + 18;
+  cv.width = w; cv.height = 40;
+  ctx.font = font;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = n.status === 'pending' ? '#8b98b3' : '#dfe5f1';
+  ctx.fillText(text, w / 2, 20);
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial(
+      {map: new THREE.CanvasTexture(cv), depthTest: false, transparent: true}));
+  const r = Math.cbrt(1 + (n.degree || 0)) * 4; // same formula as nodeRelSize(4)
+  sp.scale.set(w * 3 / 40, 3, 1);
+  sp.position.set(0, r + 2.6, 0);
+  sp.renderOrder = 10;
+  return sp;
+}
+
+function onHover(node) {
+  hover = node ? node.id : null;
+  neighbors.clear();
+  if (node && data) {
+    for (const e of data.edges || []) {
+      if (e.source === node.id) neighbors.add(e.target);
+      else if (e.target === node.id) neighbors.add(e.source);
+    }
+  }
+  if (graph) graph.refresh();
+}
+
+function onClick(node) {
+  if (!node) return;
+  const d = 170;
+  graph.cameraPosition({x: node.x + d * 0.6, y: node.y + d * 0.5,
+                        z: node.z + d * 0.8}, 750);
+  openCard(node.id);
+}
+
+// Show the card in the side panel + ask the hub window (if open) to open it.
+async function openCard(id) {
+  const panel = document.getElementById('panel');
+  panel.style.display = 'flex';
+  document.getElementById('p-title').textContent = id;
+  document.getElementById('p-chips').innerHTML = '';
+  const body = document.getElementById('p-body');
+  body.innerHTML = '<div class="hint">Loading…</div>';
+  try {
+    const r = await fetch('/api/knowledge/cards/' + encodeURIComponent(id));
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'not found');
+    const c = j.card || {};
+    document.getElementById('p-title').textContent = c.title || id;
+    document.getElementById('p-chips').innerHTML =
+      `<span class="chip">${esc(c.category || 'Other')}</span> ` +
+      (c.status === 'pending' ? '<span class="chip">pending</span> ' : '');
+    body.innerHTML = j.html || '';
+    try {
+      if (window.opener) {
+        window.opener.postMessage({type: 'da-open-card', id}, '*');
+      }
+    } catch (e) { /* opener gone — panel still works */ }
+  } catch (e) {
+    body.innerHTML = `<div class="hint">Could not load card: ${esc(e.message)}</div>`;
+  }
+}
+function closePanel() { document.getElementById('panel').style.display = 'none'; }
+
+// Cross-links inside the rendered card open the linked card here + in the hub.
+document.addEventListener('click', ev => {
+  const a = ev.target && ev.target.closest ? ev.target.closest('a[data-card]') : null;
+  if (!a) return;
+  ev.preventDefault();
+  openCard(a.getAttribute('data-card'));
+});
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape') closePanel();
+});
+
+function onSearch() {
+  query = (document.getElementById('g-search').value || '').toLowerCase().trim();
+  if (graph) graph.refresh();
+}
+
+function renderCats(nodes) {
+  const list = [...new Set(nodes.map(n => n.category || 'Other'))].sort();
+  cats = new Set(list);
+  document.getElementById('g-cats').innerHTML = list.map(cat => {
+    const col = K_CAT_COLORS[cat] || K_CAT_COLORS.Other;
+    return `<label title="Show/hide ${esc(cat)} cards"><input type="checkbox" checked ` +
+           `style="accent-color:${col}" onchange="toggleCat('${cat}', this.checked)">${esc(cat)}</label>`;
+  }).join('');
+}
+function toggleCat(cat, on) {
+  if (!cats) return;
+  if (on) cats.add(cat); else cats.delete(cat);
+  if (graph) graph.refresh();
+}
+
+function toggleRotate() {
+  if (!graph) return;
+  rotating = !rotating;
+  graph.autoRotate(rotating).autoRotateSpeed(0.6);
+  document.getElementById('g-rot').textContent = 'Auto-rotate: ' + (rotating ? 'on' : 'off');
+}
+function resetView() { if (graph) graph.zoomToFit(600, 60); }
+
+async function init() {
+  let j;
+  try {
+    const r = await fetch('/api/knowledge/graph');
+    j = await r.json();
+  } catch (e) {
+    document.getElementById('g-count').textContent = 'Graph error: ' + e.message;
+    return;
+  }
+  data = j;
+  const nodes = j.nodes || [];
+  document.getElementById('g-count').textContent =
+    `${nodes.length} cards · ${(j.edges || []).length} links`;
+  renderCats(nodes);
+  if (typeof ForceGraph3D === 'undefined') {
+    document.getElementById('g-count').textContent =
+      'Graph library did not load — refresh the page.';
+    return;
+  }
+  graph = ForceGraph3D()(document.getElementById('graph'))
+    .backgroundColor(BG)
+    .nodeRelSize(4)
+    .nodeVal(n => 1 + (n.degree || 0))
+    .nodeColor(nodeColor)
+    .nodeOpacity(0.9)
+    .nodeThreeObjectExtend(true)
+    .nodeThreeObject(labelSprite)
+    .nodeLabel(n => cutTitle(n.title || n.id, 60) +
+                    (n.status === 'pending' ? '  (pending)' : ''))
+    .linkWidth(l => l.kind === 'tag' ? 0.25 : 0.9)
+    .linkColor(linkColor)
+    .nodeVisibility(nodeVisible)
+    .linkVisibility(linkVisible)
+    .onNodeHover(onHover)
+    .onNodeClick(onClick)
+    .onEngineStop(() => graph.zoomToFit(600, 60))
+    .cooldownTime(3000);
+  graph.graphData({
+    nodes: nodes.map(n => ({...n})),
+    edges: (j.edges || []).map(e => ({...e})),
+  });
+}
+init();
+</script>
+</body>
+</html>

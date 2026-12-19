@@ -148,7 +148,7 @@ How to work:
    - The message refines, extends or corrects an existing card -> update_card with that card's id, sending the FULL updated card (merge the old content with the new information).
    - The user notes explicitly ask to split -> create one card per distinct topic/department.
 3. Card rules:
-   - title: max 80 chars, specific and searchable
+   - title: SHORT — 3-7 words (max ~40 chars), specific and searchable, no filler words
    - category: exactly one of {categories}
    - tags: array of strings, each from {tags} (may be empty)
    - lessons: array of 1-3 SHORT imperative sentences - the reusable knowledge a dispatcher needs next time. Write them as commands ("Check X before Y"), never as a story.

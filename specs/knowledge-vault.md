@@ -114,9 +114,11 @@ Key points:
 ## 4. In-app rendering (Knowledge tab)
 
 - New **"Knowledge"** tab next to Channels / Alerts / Settings.
-- **Graph view:** nodes = cards, edges = `schema.links` (from the manifest — no
-  HTML parsing). Vendored offline JS lib (cytoscape.js or vis-network) in
-  `app/static/vendor/`. Click node -> open card.
+- **Graph view:** nodes = cards, edges = explicit `schema.links` plus faint
+  shared-tag associations (manifest only — no HTML parsing). Vendored offline
+  JS lib `3d-force-graph` (three.js bundled) in `app/static/vendor/`. Hover
+  highlights neighbours; click node -> open card; the "Browser" button opens
+  the same graph full-window at `/graph`.
 - **Card view:** rendered HTML panel + "Edit notes" button (manual append to
   `user_notes`, no AI).
 - **Search:** filter by title / category / tags / lesson text; results list ->

@@ -222,6 +222,64 @@ def list_cards() -> list:
     return cards
 
 
+# Shared-tag edges: a tag held by too many cards would turn into a hairball
+# instead of a cluster, so such hubs are skipped.
+_MAX_TAG_HUB = 12
+
+
+def graph_data(m: dict) -> dict:
+    """Nodes + edges for the graph view, derived from the manifest only
+    (never from HTML — the AI path keeps links as card ids): explicit link
+    edges (kind 'link') plus faint shared-tag associations (kind 'tag').
+    Each node carries its degree so the view can size it."""
+    cards = [c for c in m.get("cards", {}).values() if c.get("id")]
+    ids = {c.get("id", "") for c in cards}
+    degree = {c.get("id", ""): 0 for c in cards}
+    edges: list = []
+    seen: set = set()
+
+    def add_edge(a: str, b: str, kind: str) -> None:
+        key = tuple(sorted((a, b)))
+        if key in seen or a == b:
+            return
+        seen.add(key)
+        edges.append({"source": a, "target": b, "kind": kind})
+        degree[a] += 1
+        degree[b] += 1
+
+    for c in cards:
+        cid = c.get("id", "")
+        for t in c.get("links") or []:
+            if t in ids:
+                add_edge(cid, t, "link")
+
+    by_tag: dict = {}
+    for c in cards:
+        for tag in c.get("tags") or []:
+            by_tag.setdefault(tag, []).append(c.get("id", ""))
+    for group in by_tag.values():
+        group = [i for i in group if i in ids]
+        if len(group) < 2 or len(group) > _MAX_TAG_HUB:
+            continue
+        for a in range(len(group)):
+            for b in range(a + 1, len(group)):
+                add_edge(group[a], group[b], "tag")
+
+    nodes = [{"id": c.get("id", ""), "title": c.get("title", ""),
+              "category": c.get("category", "Other"),
+              "tags": c.get("tags") or [],
+              "status": c.get("status", "approved"),
+              "degree": degree.get(c.get("id", ""), 0)} for c in cards]
+    return {"ok": True, "nodes": nodes, "edges": edges}
+
+
+def short_title(title: str, limit: int = 48) -> str:
+    """Title trimmed for display (graph labels, MCP listings) — keeps tiles
+    short and tidy. The full title stays available via read_card."""
+    t = " ".join(str(title or "").split())
+    return t if len(t) <= limit else t[:limit - 1].rstrip() + "…"
+
+
 def read_card(card_id: str):
     """Full card from its JSON file, or None."""
     path = _card_path(card_id)
@@ -899,7 +957,7 @@ Rules:
 - Return ONLY one JSON object. No markdown fences, no commentary, no code blocks.
 - The card schema (exact keys):
   {
-    "title": string, max 80 chars, specific and searchable
+    "title": string, SHORT — 3-7 words (max ~40 chars), specific and searchable, no filler words
     "category": exactly one of {categories}
     "tags": array of strings, each from {tags} (may be empty)
     "lessons": array of 1-3 SHORT imperative sentences - the reusable knowledge a dispatcher needs next time. Write them as commands ("Check X before Y"), never as a story.
@@ -969,7 +1027,7 @@ Rules:
 - If the description contains SEVERAL DISTINCT facts, rules or lessons, return {"cards": [card, card, ...]} — one card per distinct fact. Never cram unrelated facts into one card, and never split one coherent rule into several cards.
 - The card schema (exact keys):
   {
-    "title": string, max 80 chars, specific and searchable
+    "title": string, SHORT — 3-7 words (max ~40 chars), specific and searchable, no filler words
     "category": exactly one of {categories}
     "tags": array of strings, each from {tags} (may be empty)
     "lessons": array of 1-3 SHORT imperative sentences - the reusable knowledge a dispatcher needs next time. Write them as commands ("Check X before Y"), never as a story.
@@ -1016,7 +1074,7 @@ Rules:
 - By default return ONE updated card object (schema below). If the notes ask to SPLIT the card, or the new information contains SEVERAL DISTINCT facts or lessons that each deserve their own card, return {"cards": [card, card, ...]} instead — one card per distinct fact, each following the schema. The server replaces the original card with these (the original is kept in trash, recoverable). Never split one coherent rule into several cards.
 - The card schema (exact keys):
   {
-    "title": string, max 80 chars, specific and searchable (keep or refine the existing title)
+    "title": string, SHORT — 3-7 words (max ~40 chars), specific and searchable, no filler words (keep or refine the existing title)
     "category": exactly one of {categories}
     "tags": array of strings, each from {tags} (may be empty)
     "lessons": array of 1-3 SHORT imperative sentences - the reusable knowledge a dispatcher needs next time. Write them as commands ("Check X before Y"), never as a story. Update if the new info changes what to do.
@@ -1075,7 +1133,7 @@ Rules:
 - Return ONLY one JSON object. No markdown fences, no commentary, no code blocks.
 - The card schema (exact keys):
   {
-    "title": string, max 80 chars, specific and searchable (keep or refine the best existing title)
+    "title": string, SHORT — 3-7 words (max ~40 chars), specific and searchable, no filler words (keep or refine the best existing title)
     "category": exactly one of {categories}
     "tags": array of strings, each from {tags} (may be empty)
     "lessons": array of 1-3 SHORT imperative sentences - the reusable knowledge a dispatcher needs next time. Write them as commands ("Check X before Y"), never as a story.

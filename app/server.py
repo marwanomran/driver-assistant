@@ -300,11 +300,20 @@ async def index():
                         headers={"Cache-Control": "no-store"})
 
 
-@app.get("/vendor/cytoscape.min.js")
-async def vendor_cytoscape():
-    """The vendored graph library for the Knowledge tab's graph view. Fixed
-    path only (no directory serving), cached hard — it never changes."""
-    return FileResponse(os.path.join(STATIC_DIR, "vendor", "cytoscape.min.js"),
+@app.get("/graph")
+async def graph_page():
+    """The standalone full-window graph view (Knowledge tab's Browser button
+    opens it in a new browser window). no-store like the main page."""
+    return FileResponse(os.path.join(STATIC_DIR, "graph.html"),
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.get("/vendor/3d-force-graph.min.js")
+async def vendor_force_graph():
+    """The vendored 3D graph library (three.js bundled inside) for the
+    Knowledge tab's graph view. Fixed path only (no directory serving),
+    cached hard — it never changes."""
+    return FileResponse(os.path.join(STATIC_DIR, "vendor", "3d-force-graph.min.js"),
                         headers={"Cache-Control": "public, max-age=86400"})
 
 
@@ -1848,21 +1857,11 @@ async def knowledge_cards():
 
 @app.get("/api/knowledge/graph")
 async def knowledge_graph():
-    """Nodes + edges for the graph view, derived from manifest links only
-    (never from HTML — the AI path keeps links as card ids)."""
-    m = knowledge.load_manifest()
-    cards = list(m.get("cards", {}).values())
-    ids = {c.get("id", "") for c in cards}
-    nodes = [{"id": c.get("id", ""), "title": c.get("title", ""),
-              "category": c.get("category", "Other"),
-              "tags": c.get("tags") or [], "status": c.get("status", "approved")}
-             for c in cards]
-    edges = []
-    for c in cards:
-        for t in c.get("links") or []:
-            if t in ids and t != c.get("id"):
-                edges.append({"source": c.get("id", ""), "target": t})
-    return {"ok": True, "nodes": nodes, "edges": edges}
+    """Nodes + edges for the graph view (see knowledge.graph_data). Nodes
+    carry their degree so the view can size them; edges are explicit manifest
+    links (kind 'link') plus faint shared-tag associations (kind 'tag').
+    Manifest-only — never HTML."""
+    return knowledge.graph_data(knowledge.load_manifest())
 
 
 @app.get("/api/knowledge/cards/{card_id}")

@@ -49,6 +49,14 @@ def _user() -> str:
         return ""
 
 
+def _short_title(card: dict) -> dict:
+    """List/search output only: keep titles short (small tiles, no fillers).
+    read_card still returns the full title."""
+    out = dict(card)
+    out["title"] = knowledge.short_title(out.get("title", ""))
+    return out
+
+
 # ---------------------------------------------------------------- read tools
 
 @server.tool(name="get_vocabulary",
@@ -66,7 +74,9 @@ async def get_vocabulary() -> dict[str, object]:
 @server.tool(name="list_cards",
              title="List knowledge cards",
              description="List vault cards (manifest index, newest-updated "
-                         "first). Optional category/tag filters; limit 0 = all.",
+                         "first). Optional category/tag filters; limit 0 = all. "
+                         "Titles are shortened for compactness — read_card "
+                         "returns the full title.",
              annotations={"readOnlyHint": True})
 async def list_cards(limit: int = 0, category: str = "", tag: str = "") -> dict[str, object]:
     cards = knowledge.list_cards()
@@ -78,7 +88,8 @@ async def list_cards(limit: int = 0, category: str = "", tag: str = "") -> dict[
     total = len(cards)
     if limit and limit > 0:
         cards = cards[:min(int(limit), 500)]
-    return {"ok": True, "count": total, "returned": len(cards), "cards": cards}
+    return {"ok": True, "count": total, "returned": len(cards),
+            "cards": [_short_title(c) for c in cards]}
 
 
 @server.tool(name="read_card",
@@ -95,7 +106,8 @@ async def read_card(card_id: str) -> dict[str, object]:
 @server.tool(name="search_cards",
              title="Search cards",
              description="Keyword search over the vault (title x2, lessons x1, "
-                         "category +3, tags +2). Pending cards are skipped.",
+                         "category +3, tags +2). Pending cards are skipped. "
+                         "Titles are shortened — read_card returns the full title.",
              annotations={"readOnlyHint": True})
 async def search_cards(query: str, limit: int = 5) -> dict[str, object]:
     q = str(query or "").strip()
@@ -103,7 +115,8 @@ async def search_cards(query: str, limit: int = 5) -> dict[str, object]:
         raise ToolError("query is required")
     limit = max(1, min(int(limit or 5), 50))
     cards = knowledge.retrieve_cards(q, limit=limit)
-    return {"ok": True, "count": len(cards), "cards": cards}
+    return {"ok": True, "count": len(cards),
+            "cards": [_short_title(c) for c in cards]}
 
 
 # ---------------------------------------------------------------- write tools
