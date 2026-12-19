@@ -265,6 +265,15 @@
   /* knowledge vault tab */
   .k-card { border: 1px solid var(--border); border-radius: 10px; background: var(--panel2);
             padding: 9px 12px; margin: 8px 0; }
+  /* The card opened from a graph node gets a green glowing overlay around its
+     edges (--ok green) so you can see which card the click landed on. The
+     .k-pulse one-shot animation is re-triggered on every selection. */
+  .k-card.k-selected { border-color: var(--ok);
+            box-shadow: 0 0 0 1px var(--ok), 0 0 14px rgba(56, 211, 159, .35); }
+  .k-card.k-selected.k-pulse { animation: kselPulse 1.1s ease-out; }
+  @keyframes kselPulse {
+    0% { box-shadow: 0 0 0 2px var(--ok), 0 0 30px rgba(56, 211, 159, .85); }
+    100% { box-shadow: 0 0 0 1px var(--ok), 0 0 14px rgba(56, 211, 159, .35); } }
   .k-card .k-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .k-card .k-lessons { margin-top: 6px; font-size: 12.5px; color: var(--muted); }
   .k-card .k-lessons div { margin: 2px 0; }
@@ -2249,6 +2258,7 @@ async function sendReview() {
 }
 
 let _kCache = [];          // manifest cards (list endpoint)
+let _kSelectedId = null;   // card id opened from a graph node -> green glow highlight
 let _kHtml = {};           // card id -> rendered HTML fragment (fetched on view)
 let _kGraphOn = false;
 let _kGraph = null;         // ForceGraph3D instance (3d-force-graph)
@@ -2619,7 +2629,7 @@ function renderKnowledgeList() {
       (c.status === 'pending' ? '<span class="chip chip-alert">pending</span>' : ''),
     ].join('');
     const lessons = (c.lessons || []).map(l => `<div>• ${escapeHtml(l)}</div>`).join('');
-    return `<div class="k-card" id="kcard-${escapeHtml(c.id)}">
+    return `<div class="k-card${c.id === _kSelectedId ? ' k-selected' : ''}" id="kcard-${escapeHtml(c.id)}">
       <div class="k-head">
         <b>${escapeHtml(c.title || c.id)}</b>
         ${chips}
@@ -3518,10 +3528,16 @@ async function openCardFromGraph(id) {
     p.classList.toggle('active', p.id === 'pane-knowledge'));
   if (!_kCache.length) await loadKnowledge();    // fresh page (browser-window click)
   $('k-search').value = '';
+  _kSelectedId = id;                    // remember it so re-renders keep the glow
   renderKnowledgeList();
   const el = document.getElementById('kcard-' + id);
   if (!el) return;
   el.scrollIntoView({behavior: 'smooth', block: 'center'});
+  // Green glow pulse on the opened card; restart the one-shot animation even
+  // when the same node is clicked twice (class already present after the first).
+  el.classList.remove('k-pulse');
+  void el.offsetWidth;                  // force reflow so the animation restarts
+  el.classList.add('k-pulse');
   const det = document.getElementById('kdet-' + id);
   if (det && det.style.display === 'none') toggleCard(id);
 }
