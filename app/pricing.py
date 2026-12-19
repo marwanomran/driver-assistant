@@ -43,17 +43,26 @@ def family_for(model: str) -> str:
     return DEFAULT_FAMILY
 
 
-def call_cost_usd(model: str, prompt_tokens: int, completion_tokens: int,
+def tier_cost_usd(family: str, prompt_tokens: int, completion_tokens: int,
                   cached_tokens: int, epoch: float) -> float:
-    """Expected USD cost of ONE call made at `epoch` (its own peak/off-peak
-    window determines the rates). `prompt_tokens` includes cached tokens
-    (OpenAI convention), so the miss count is prompt - cached."""
-    r = RATES[family_for(model)]
+    """Expected USD cost of ONE call on a specific DeepSeek tier ("flash" or
+    "pro"), priced at `epoch`'s peak/off-peak window. Used both for the actual
+    model's cost and for the "what if this ran on the other tier" box."""
+    r = RATES[family if family in RATES else DEFAULT_FAMILY]
     i = 1 if is_peak(epoch) else 0
     cached = max(0, min(int(cached_tokens or 0), int(prompt_tokens or 0)))
     miss = max(0, int(prompt_tokens or 0) - cached)
     return (cached * r["hit"][i] + miss * r["miss"][i]
             + int(completion_tokens or 0) * r["out"][i]) / 1_000_000
+
+
+def call_cost_usd(model: str, prompt_tokens: int, completion_tokens: int,
+                  cached_tokens: int, epoch: float) -> float:
+    """Expected USD cost of ONE call made at `epoch` (its own peak/off-peak
+    window determines the rates). `prompt_tokens` includes cached tokens
+    (OpenAI convention), so the miss count is prompt - cached."""
+    return tier_cost_usd(family_for(model), prompt_tokens, completion_tokens,
+                         cached_tokens, epoch)
 
 
 # Other cloud providers, for the Metrics tab's "what if I ran this traffic on
@@ -66,10 +75,15 @@ def call_cost_usd(model: str, prompt_tokens: int, completion_tokens: int,
 #            cache hit $0.30). K2.6 is ~3x cheaper ($0.95 / $4.00).
 #   claude — Sonnet 4.5 on the Anthropic API ($3.00 in / $15.00 out,
 #            cache read $0.30). Haiku 4.5 is ~3x cheaper ($1 / $5).
+#   kimi_k2 / claude_opus — extra comparison tiers: Kimi K2.6 (still served
+#            until Moonshot retires the K2 series end of Dec 2026; K2.5 was
+#            retired 31 Aug 2026) and Claude Opus 4.5/4.6.
 PROVIDER_RATES = {
-    "qwen":   {"in": 0.40, "out": 1.20, "cache": 0.04},
-    "kimi":   {"in": 3.00, "out": 15.00, "cache": 0.30},
-    "claude": {"in": 3.00, "out": 15.00, "cache": 0.30},
+    "qwen":        {"in": 0.40, "out": 1.20,  "cache": 0.04},
+    "kimi":        {"in": 3.00, "out": 15.00, "cache": 0.30},
+    "claude":      {"in": 3.00, "out": 15.00, "cache": 0.30},
+    "kimi_k2":     {"in": 0.95, "out": 4.00,  "cache": 0.16},
+    "claude_opus": {"in": 5.00, "out": 25.00, "cache": 0.50},
 }
 
 

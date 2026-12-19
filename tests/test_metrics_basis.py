@@ -105,18 +105,25 @@ def test_by_purpose_cost():
 
 
 def test_cost_providers():
-    """The same tokens priced on Qwen/Kimi/Claude (flat rates, cache-aware)."""
+    """The same tokens priced on the comparison tiers (flat rates, cache-aware)
+    plus the hypothetical DeepSeek Pro tier with its peak/off-peak split."""
     _fresh()
     epoch = time.time()
     _insert(epoch, pt=1000, ct=500, cached=0)
     s = db.metrics_summary(epoch - 1)
     cp = s["cost_providers"]
-    assert set(cp) == {"qwen", "kimi", "claude"}, cp
+    assert set(cp) == {"qwen", "kimi", "claude", "kimi_k2", "claude_opus"}, cp
     for p in cp:
         exp = pricing.provider_cost_usd(p, 1000, 500, 0)
         assert abs(cp[p] - exp) < 1e-6, (p, cp[p], exp)
-    # sanity: Claude/Kimi (K3 tier) cost more than Qwen for the same tokens
+    # sanity: Qwen is the cheapest tier for the same tokens
     assert cp["qwen"] < cp["claude"] and cp["qwen"] < cp["kimi"]
+    assert cp["qwen"] < cp["kimi_k2"] and cp["qwen"] < cp["claude_opus"]
+    # DeepSeek Pro hypothetical: same tokens, Pro rates, same peak split.
+    pro_exp = pricing.tier_cost_usd("pro", 1000, 500, 0, epoch)
+    assert abs(s["cost_pro_total"] - pro_exp) < 1e-6
+    assert abs((s["cost_pro_peak"] + s["cost_pro_offpeak"])
+               - s["cost_pro_total"]) < 1e-6
     print("per-provider cost boxes OK")
 
 

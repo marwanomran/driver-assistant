@@ -483,6 +483,7 @@ def metrics_summary(since: float) -> dict:
         con.close()
 
     peak = offpeak = 0.0
+    pro_peak = pro_offpeak = 0.0
     pcost: dict[str, float] = {}
     days: dict[str, dict] = {}
     # "what if this traffic ran on X" per-provider totals (flat rates, no
@@ -499,6 +500,15 @@ def metrics_summary(since: float) -> dict:
         usd = pricing.call_cost_usd(r["model"], r["prompt_tokens"],
                                     r["completion_tokens"], r["cached_tokens"],
                                     epoch)
+        # Hypothetical DeepSeek Pro tier for the same tokens (peak/off-peak
+        # split applies exactly like the actual-model cost above).
+        pro_usd = pricing.tier_cost_usd("pro", r["prompt_tokens"],
+                                        r["completion_tokens"],
+                                        r["cached_tokens"], epoch)
+        if pricing.is_peak(epoch):
+            pro_peak += pro_usd
+        else:
+            pro_offpeak += pro_usd
         for pname in pcost_by_provider:
             pcost_by_provider[pname] += pricing.provider_cost_usd(
                 pname, r["prompt_tokens"], r["completion_tokens"],
@@ -536,6 +546,11 @@ def metrics_summary(since: float) -> dict:
         "cost_peak": round(peak, 6),
         "cost_offpeak": round(offpeak, 6),
         "cost_total": round(peak + offpeak, 6),
+        # Same traffic hypothetically on the DeepSeek Pro tier (same
+        # peak/off-peak windows as the actual model's cost above).
+        "cost_pro_peak": round(pro_peak, 6),
+        "cost_pro_offpeak": round(pro_offpeak, 6),
+        "cost_pro_total": round(pro_peak + pro_offpeak, 6),
         # Hypothetical totals for the same traffic on the other cloud
         # providers (flat rates; DeepSeek keeps its peak/off-peak split).
         "cost_providers": {p: round(v, 6) for p, v in pcost_by_provider.items()},
