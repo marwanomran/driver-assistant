@@ -2620,9 +2620,9 @@ async function deleteCard(id) {
 // button opens the same graph full-window at /graph (graph.html).
 
 const K_CAT_COLORS = {
-  Dispatch: '#4f8ef7', Maintenance: '#f7a04f', ELD: '#9b6ef7',
-  'Driver Rep': '#4fc78a', Safety: '#f75f5f', Payment: '#f7d84f',
-  Scheduling: '#5fc7d8', Other: '#8a93a6',
+  Dispatch: '#2e7cff', Maintenance: '#ff932e', ELD: '#8447ff',
+  'Driver Rep': '#22e280', Safety: '#ff3d3d', Payment: '#ffd82e',
+  Scheduling: '#2ed4ef', Other: '#8a93a6',
 };
 const K_GRAPH_BG = '#0b101c';
 
@@ -2705,7 +2705,7 @@ function _makeGlowPass() {
     depthTest: false, depthWrite: false,
   });
   const compMat = new T.ShaderMaterial({
-    uniforms: { tDiffuse: { value: null }, tBloom: { value: null }, strength: { value: 0.55 } },
+    uniforms: { tDiffuse: { value: null }, tBloom: { value: null }, strength: { value: 0.45 } },
     vertexShader: VS,
     fragmentShader:
       'uniform sampler2D tDiffuse; uniform sampler2D tBloom; uniform float strength;\n' +
@@ -2734,7 +2734,7 @@ function _makeGlowPass() {
       highMat.uniforms.tDiffuse.value = readBuffer.texture;
       renderer.setRenderTarget(rtA);
       renderer.render(quadScene, quadCam);
-      for (let i = 0; i < 2; i++) {                  // 2) soft wide halo: H+V twice
+      for (let i = 0; i < 1; i++) {                  // 2) soft wide halo: H+V once
         quad.material = blurMat;
         blurMat.uniforms.tDiffuse.value = rtA.texture;
         blurMat.uniforms.uOffset.value.set(1 / rtA.width, 0);
@@ -2794,7 +2794,11 @@ function _graphApplyHoverGlow(node) {
   if (!mesh || !mesh.material || !mesh.material.emissive) return;
   const orig = mesh.material;
   const m = orig.clone();
-  m.emissive.copy(orig.color).multiplyScalar(1.0);  // self-lit -> bloom halos it
+  // Scale emissive to a fixed linear luminance above the bloom threshold so
+  // saturated hues halo as brightly as pale ones — hue preserved.
+  const c = orig.color;
+  const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+  m.emissive.copy(c).multiplyScalar(Math.min(0.8 / Math.max(lum, 1e-4), 4.5));
   mesh.material = m;
   _kGlowMesh = mesh; _kGlowMat = m; _kGlowOrig = orig;
 }
