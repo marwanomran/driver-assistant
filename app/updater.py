@@ -123,7 +123,12 @@ def _setting(key: str, default):
 # chokes on a BOM); the index is served no-store and the browser polls-then-
 # reloads after an update.
 def version_string() -> dict:
-    """{version, sha, tag, repo} describing the RUNNING copy. Never raises."""
+    """{version, sha, tag, repo} of the folder on disk RIGHT NOW. Never raises.
+
+    This is a live git query: after an external pull it already reports the
+    new version even though the running process still has the old code in
+    memory. Use RUNNING_VERSION / running_version() for what the app is
+    actually executing."""
     root = repo_root()
     if not _is_repo(root):
         return {"version": "dev", "sha": "", "tag": "", "repo": False}
@@ -131,6 +136,31 @@ def version_string() -> dict:
     sha = _short_sha(root)
     version = tag or f"{sha or 'dev'}"
     return {"version": version, "sha": sha, "tag": tag or "", "repo": True}
+
+
+# Captured once, at import: import time is exactly when this process loaded
+# its code, so this is the honest "running copy". Reporting version_string()
+# live would claim versions the process never loaded (e.g. after a git pull
+# that lands while the app keeps running).
+RUNNING_VERSION = version_string()
+
+
+def running_version() -> dict:
+    """The version THIS process is actually running. Never raises."""
+    return dict(RUNNING_VERSION)
+
+
+def restart_pending() -> Optional[dict]:
+    """None when the folder matches the running copy, else {version, sha} of
+    the newer files on disk — i.e. the folder was updated but the app has not
+    been restarted yet. Never raises."""
+    disk = version_string()
+    run = RUNNING_VERSION
+    if not disk["repo"] or not run["repo"]:
+        return None
+    if (disk["version"], disk["sha"]) == (run["version"], run["sha"]):
+        return None
+    return {"version": disk["version"], "sha": disk["sha"]}
 
 
 def check(force: bool = False) -> dict:
@@ -152,7 +182,7 @@ def check(force: bool = False) -> dict:
     if not ok:
         return {"status": "error", "message": err, "offline": True}
     behind, ahead = _behind_ahead(root)
-    ver = version_string()
+    ver = running_version()   # what we RUN, not what the folder holds
     if behind > 0 and ahead == 0:
         return {"status": "update", "behind": behind, "ahead": ahead,
                 "current": ver, "message": f"Update available — {behind} "

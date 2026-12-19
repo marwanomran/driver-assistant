@@ -640,12 +640,23 @@ async def reset_to_defaults():
 
 # ---------------- updates ----------------
 
+def _update_envelope(force: bool) -> dict:
+    """{version, status} envelope for the update endpoints. `version` is the
+    code THIS process is running (not the folder on disk); `restart_pending`
+    is added when the folder moved ahead without a restart."""
+    ver = updater.running_version()
+    status = updater.check(force=force)
+    body = {"version": ver, "status": status}
+    pending = updater.restart_pending()
+    if pending:
+        body["restart_pending"] = pending
+    return body
+
+
 @app.get("/api/update/status")
 async def update_status():
-    """Current version + whether an update is available (throttled git fetch)."""
-    ver = updater.version_string()
-    status = updater.check(force=False)
-    return {"version": ver, "status": status}
+    """Running version + whether an update is available (throttled git fetch)."""
+    return _update_envelope(force=False)
 
 
 @app.post("/api/update/check")
@@ -653,13 +664,13 @@ async def update_check():
     """Force a fresh check (ignores the throttle). Returns the same
     {version, status} envelope as GET /api/update/status so the UI's single
     parser handles both endpoints."""
-    ver = updater.version_string()
-    status = updater.check(force=True)
+    body = _update_envelope(force=True)
+    status = body["status"]
     if status.get("status") == "update":
         await feed.publish("update", status.get("message", "Update available"), status)
     elif status.get("status") == "diverged":
         await feed.publish("update", status.get("message", "Update blocked"), status)
-    return {"version": ver, "status": status}
+    return body
 
 
 @app.post("/api/update/apply")

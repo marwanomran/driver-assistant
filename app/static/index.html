@@ -461,12 +461,13 @@
       </div>
 
       <h2 style="font-size:13px;margin-top:16px">Updates<button class="hlp" onclick="openHelp('updates')" title="How updating works">?</button></h2>
-      <div class="hint">The app checks its GitHub repository for new versions. When an update is found, nothing happens on its own — you decide. <b>Update now</b> fast-forwards the app folder (git), refreshes dependencies if they changed, and reopens the app. Your settings, tokens and history live in Documents and are never touched.</div>
+      <div class="hint">The app checks its GitHub repository for new versions. When an update is found, nothing happens on its own — you decide. <b>Update now</b> fast-forwards the app folder (git), refreshes dependencies if they changed, and reopens the app. Your settings, tokens and history live in Documents and are never touched. The version shown is the one currently running.</div>
       <div class="row" style="flex-wrap:wrap;gap:10px;margin-top:8px">
         <span class="hint">Version: <b id="update-version">…</b></span>
         <button class="small" id="update-check-btn" onclick="checkForUpdates()">Check for updates</button>
         <button class="small primary" id="update-apply-btn" onclick="applyUpdate()" style="display:none">Update now</button>
       </div>
+      <div class="hint" id="update-restart-hint" style="display:none;margin-top:6px"></div>
       <div class="hint" id="update-result" style="margin-top:6px"></div>
     </div>
 
@@ -1759,6 +1760,17 @@ async function refreshUpdateStatus(force = false) {
       : 'dev (not a git copy)';
     // header chip next to the title (top-left) — same data, just the version
     $('header-version').textContent = ver.repo ? (ver.version || 'dev') : 'dev';
+    // The version shown is what THIS process runs. If the folder moved ahead
+    // without a restart (external pull), say so instead of pretending.
+    const rh = $('update-restart-hint');
+    if (j.restart_pending) {
+      rh.textContent = 'New version on disk: ' + j.restart_pending.version + ' — restart the app to apply it.';
+      rh.style.display = '';
+      $('header-version').title = 'Folder updated to ' + j.restart_pending.version + ' — restart the app to apply';
+    } else {
+      rh.style.display = 'none';
+      $('header-version').title = 'App version — Settings → Updates';
+    }
     st = j.status || {};
     const btn = $('update-apply-btn');
     const out = $('update-result');

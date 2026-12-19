@@ -193,9 +193,46 @@ def test_throttle():
     print("check throttling OK")
 
 
+def test_running_version_vs_disk():
+    """The reported version is what the process is RUNNING; when the folder
+    moves ahead without a restart (external pull), restart_pending flags it."""
+    root = tempfile.mkdtemp(prefix="da_run_", dir=_tmp)
+    bare = os.path.join(root, "remote.git")
+    work = os.path.join(root, "work")
+    _git(["init", "--bare", "-b", "main", bare], root)
+    _git(["clone", bare, work], root)
+    _write(os.path.join(work, "a.txt"), "v1\n")
+    _git(_GIT_FLAGS + ["add", "-A"], work)
+    _git(_GIT_FLAGS + ["commit", "-m", "init"], work)
+    _git(["branch", "-M", "main"], work)
+    _git(_GIT_FLAGS + ["tag", "v1.0.0"], work)
+
+    cwd = os.getcwd()
+    saved = updater.RUNNING_VERSION
+    try:
+        os.chdir(work)
+        # Simulate: this process loaded v0.9.0, but the folder is now v1.0.0.
+        updater.RUNNING_VERSION = {"version": "v0.9.0", "sha": "abc1234",
+                                   "tag": "v0.9.0", "repo": True}
+        assert updater.running_version()["version"] == "v0.9.0"
+        pend = updater.restart_pending()
+        assert pend is not None and pend["version"] == "v1.0.0", pend
+        st = updater.check(force=True)
+        assert st["status"] == "ok", st
+        assert st["current"]["version"] == "v0.9.0", st
+        # Folder matches what is running -> nothing pending.
+        updater.RUNNING_VERSION = dict(updater.version_string())
+        assert updater.restart_pending() is None
+    finally:
+        os.chdir(cwd)
+        updater.RUNNING_VERSION = saved
+    print("running-vs-disk version reporting OK")
+
+
 if __name__ == "__main__":
     test_version_and_status_non_repo()
     test_git_flow_end_to_end()
     test_dirty_tree_and_diverged_blocked()
     test_throttle()
+    test_running_version_vs_disk()
     print("\nALL UPDATER TESTS PASSED")
