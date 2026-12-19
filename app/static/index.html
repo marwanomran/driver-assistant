@@ -277,6 +277,7 @@
   <span class="grow"></span>
   <button class="small ghost" onclick="openChat()">&#128172; Chat test</button>
   <button class="small ghost" onclick="openGuide()">? Setup guide</button>
+  <button class="small ghost" id="header-update-btn" onclick="checkForUpdatesHeader()" title="Check GitHub for a newer version &mdash; same check as Settings &rarr; Updates">&#10227; Check for updates</button>
   <span id="conn-label" style="color:var(--muted);font-size:12px">connecting…</span>
 </header>
 
@@ -1747,6 +1748,7 @@ async function resetDefaults() {
 // ---------- updates ----------
 async function refreshUpdateStatus(force = false) {
   const url = force ? '/api/update/check' : '/api/update/status';
+  let msg = '';
   try {
     const r = await fetch(url, {method: force ? 'POST' : 'GET'});
     const j = await r.json();
@@ -1760,23 +1762,15 @@ async function refreshUpdateStatus(force = false) {
     const btn = $('update-apply-btn');
     const out = $('update-result');
     btn.style.display = 'none';
-    if (st.status === 'update') {
-      out.textContent = st.message;
-      btn.style.display = '';
-    } else if (st.status === 'diverged') {
-      out.textContent = st.message;
-    } else if (st.status === 'error') {
-      out.textContent = 'Check failed: ' + (st.message || 'git error');
-    } else if (st.status === 'repo=false') {
-      out.textContent = st.message;
-    } else if (st.status === 'throttled') {
-      out.textContent = st.message;
-    } else {
-      out.textContent = st.message || 'Up to date.';
-    }
+    msg = st.message || 'Up to date.';
+    if (st.status === 'update') btn.style.display = '';
+    if (st.status === 'error') msg = 'Check failed: ' + (st.message || 'git error');
+    out.textContent = msg;
   } catch (e) {
-    $('update-result').textContent = 'Check failed: ' + e.message;
+    msg = 'Check failed: ' + e.message;
+    $('update-result').textContent = msg;
   }
+  return msg;  // same text, so the header-bar button can alert it anywhere
 }
 async function checkForUpdates() {
   const btn = $('update-check-btn');
@@ -1784,6 +1778,17 @@ async function checkForUpdates() {
   $('update-result').textContent = 'Checking…';
   await refreshUpdateStatus(true);
   btn.disabled = false;
+}
+// Header-bar twin of the Settings button: same forced check, but the result
+// pops up as an alert so it is visible from any tab.
+async function checkForUpdatesHeader() {
+  const btn = $('header-update-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
+  try {
+    alert(await refreshUpdateStatus(true));
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '\u27F3 Check for updates'; }
+  }
 }
 async function applyUpdate() {
   if (!confirm('Update now?\n\nThe app will close, fast-forward the repository, refresh dependencies if needed, and reopen automatically.')) return;
@@ -3601,7 +3606,7 @@ updates: { title: 'Updating the app', html: `
 <h2>How checking works</h2>
 <ul>
   <li>On startup the app checks the remote in the background (at most once per 30 minutes). If a newer version exists, a feed event and the Settings banner appear.</li>
-  <li><b>Check for updates</b> (Settings &rarr; Updates) forces an immediate check: "Up to date", "Update available (N commits behind)", "Check failed", or "updates unavailable" when the folder is not a git copy.</li>
+  <li><b>Check for updates</b> (top bar next to Chat test, or Settings &rarr; Updates) forces an immediate check: "Up to date", "Update available (N commits behind)", "Check failed", or "updates unavailable" when the folder is not a git copy. From the top bar the result pops up as a message; in Settings it is shown under the button.</li>
   <li><b>Update now</b> runs safety gates first — the working tree must be clean, the update must be a fast-forward, and no local commits may diverge from the remote. If any gate fails, the update is blocked with an explanation and the app keeps running on the current version.</li>
 </ul>
 <h2>What Update now does</h2>
