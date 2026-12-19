@@ -148,6 +148,10 @@ def _seed_defaults():
 @app.on_event("startup")
 async def _startup():
     db.init_db()
+    # The startup note below is for first-time users only: it is published
+    # when no settings exist yet (fresh install or a reset), so "dry-run by
+    # default" is actually true. Later restarts skip it.
+    first_run = db.get_setting("dry_run") is None
     _seed_defaults()
     # Recreate feed bubbles for still-pending delayed alerts (queue is in
     # SQLite and survives restarts; the bubbles were in memory only).
@@ -157,7 +161,8 @@ async def _startup():
     # messages). Runs after queued seeding so queue items stay 'queued'.
     await pipeline.recover_stuck_bubbles()
     pipeline.start()
-    await feed.publish("startup", "Driver Assistant started (dry-run by default)")
+    if first_run:
+        await feed.publish("startup", "Driver Assistant started (dry-run by default)")
     # Announce a completed self-update (written by the detached updater script)
     result = updater.read_update_result()
     if result:
