@@ -13,6 +13,12 @@ SITE MAP (sidebar tab -> URL -> API -> what you find there)
     Payroll     /payroll      GET api/payroll-adjustments/    pay adjustments: amount,
               | tabs: Adjustments, Calculator, Stubs   ?startDate&endDate   concept,
                       |                                    driverName, payDate, franchise
+               | Stubs tab:  GET api/payroll-history-dates/    every pay date (Thursdays)
+               |             GET api/payroll-contracts/        driver -> contractId
+               |             GET api/driver-payroll-history/   (?contractId&payDate) one
+               |             statement/stub per driver+date: grossPay, netPay,
+               |             poDeductions/poIds/poItems, escrow, fuel, balance,
+               |             emailStatus, stub PDF path
     PO          /po           GET api/v0.0.2/po-items/        purchase-order style items:
                               ?start_date&end_date&page&       contract, invoice, unit,
                               page_size&save_status__iexact    children, reconciliation
@@ -99,6 +105,55 @@ def _d(value: Any, default: date) -> str:
         except ValueError:
             continue
     return default.isoformat()
+
+
+# Fields kept from a driver-payroll-history statement record — the money
+# lines an AI/user asks about (pay, PO deductions, insurance, escrow, fuel,
+# balance) plus identity and the stub PDF path. Everything else (per-load
+# semicolon strings, signed URLs, RTSS) is dropped to keep results small.
+_STATEMENT_FIELDS = (
+    "id", "payDate", "payStart", "payEnd", "driverName", "driverId",
+    "contractType", "contract", "status",
+    "totalGross", "grossPay", "netPay", "loaded", "dh",
+    "fuelUsed", "tolls", "transactionsFee",
+    "poIds", "poItems", "poDate", "poAmount", "poCompanyPay",
+    "poDeductions", "poDeductionsList", "poSettle", "poSlackLinks",
+    "occIns", "escrowDeduct", "escrowPaid", "cadvFee",
+    "truckWkly", "trailerWeeklyProrated", "maintenanceFundDeduct",
+    "customAdjustments", "customCharges", "customCredits",
+    "balance", "balanceSettle", "other", "otherNotes",
+    "emailStatus", "emailSentAt", "stub", "driverStub",
+    "trucksUsed", "trailersUsed",
+)
+
+
+def _slim_statement(rec: dict) -> dict:
+    """Statement record -> compact dict (None/empty values dropped)."""
+    return {k: rec.get(k) for k in _STATEMENT_FIELDS
+            if rec.get(k) is not None and rec.get(k) != ""}
+
+
+# Fields kept from a po-items record — what was charged, why, by whom, and
+# whether it is settled. contractId/driverName are lifted from the nested
+# contract object; notesRemarks (the posted summary) is kept as-is.
+_PO_FIELDS = (
+    "id", "charges", "amount", "deductionAmount", "description",
+    "transactionDate", "createdDt", "expenseType", "expenseReason",
+    "vendor", "unitId", "paymentType", "authorized", "invoiceNotes",
+    "notesRemarks", "slackLink", "driverSlackLink",
+    "reconciled", "reconciledAt", "reconciledBy",
+    "reviewed", "reviewedBy", "saveStatus", "weekNum", "dataEntry",
+)
+
+
+def _slim_po(item: dict) -> dict:
+    """PO item -> compact dict; None/empty values dropped."""
+    out = {k: item.get(k) for k in _PO_FIELDS
+           if item.get(k) is not None and item.get(k) != ""}
+    c = item.get("contract") or {}
+    out["contractId"] = c.get("contractId")
+    out["driverName"] = c.get("driverName")
+    return out
 
 
 class SpotterClient:
@@ -408,6 +463,98 @@ class SpotterClient:
         rows = data.get("results") if isinstance(data, dict) else data
         return {"count": data.get("count") if isinstance(data, dict) else len(rows or []),
                 "returned": len(rows or []), "items": rows or []}
+
+    # ------------------------------------------------- payroll / statements
+
+    async def payroll_dates(self) -> list[str]:
+        """Every known pay date (Thursdays) — the Stubs tab date feed."""
+        data = await self.get("api/payroll-history-dates/")
+        rows = (data or {}).get("payrollHistories") or []
+        return [str(d) for d in rows]
+
+    async def payroll_contracts(self) -> list[dict[str, Any]]:
+        """All contract rows for the current company, slimmed to the identity
+        fields (driver -> contractId resolution). The endpoint answers
+        {"contracts": [...]}."""
+        data = await self.get("api/payroll-contracts/")
+        rows = data.get("contracts") if isinstance(data, dict) else data
+        rows = rows if isinstance(rows, list) else []
+        out = []
+        for r in rows:
+            out.append({"contractId": r.get("contractId"),
+                        "driverId": r.get("driverId"),
+                        "driverName": r.get("driverName"),
+                        "contractType": r.get("contractType"),
+                        "status": r.get("status"),
+                        "contract": r.get("contract"),
+                        "truck": r.get("truckUnitId"),
+                        "trailer": r.get("trailerUnitId"),
+                        "contractStart": r.get("contractStart"),
+                        "contractEnd": r.get("contractEnd"),
+                        "payDelayWks": r.get("payDelayWks")})
+        return out
+
+    async def find_driver(self, name: str) -> list[dict[str, Any]]:
+        """Contracts whose driverName contains `name` (case-insensitive
+        substring). Empty list when the driver is unknown."""
+        needle = str(name or "").strip().lower()
+        if not needle:
+            raise SpotterError("driver name is required")
+        rows = await self.payroll_contracts()
+        return [r for r in rows
+                if needle in str(r.get("driverName") or "").lower()]
+
+    async def _driver_payroll_history(self, contract_id: int,
+                                      pay_date: str) -> Optional[dict]:
+        data = await self.get("api/driver-payroll-history/",
+                              params={"contractId": int(contract_id),
+                                      "payDate": pay_date})
+        rows = (data or {}).get("history") or []
+        return rows[0] if rows else None
+
+    async def statement_for_contract(self, contract_id: int | str,
+                                     pay_date: str) -> Optional[dict]:
+        """One slimmed statement (stub) for a contract + pay date, or None."""
+        rec = await self._driver_payroll_history(int(contract_id),
+                                                 _d(pay_date, _today()))
+        return _slim_statement(rec) if rec else None
+
+    async def recent_statements(self, contract_id: int | str,
+                                limit: int = 4) -> list[dict]:
+        """Slimmed statements for a contract over the most recent pay dates
+        (newest first, at most `limit`; future dates are skipped)."""
+        today = _today().isoformat()
+        dates = [d for d in await self.payroll_dates() if d <= today]
+        out: list[dict] = []
+        for pay_date in reversed(dates[-8:]):
+            rec = await self._driver_payroll_history(int(contract_id), pay_date)
+            if rec:
+                out.append(_slim_statement(rec))
+            if len(out) >= limit:
+                break
+        return out
+
+    async def po_for_driver(self, name: str, start_date: str = "",
+                            end_date: str = "",
+                            save_status: str = "") -> dict[str, Any]:
+        """PO items charged to a driver (by name) in a date window. Contract
+        ids are resolved from the driver's contracts; matching is on driverId
+        or the item's contract driverName (substring)."""
+        needle = str(name or "").strip().lower()
+        if not needle:
+            raise SpotterError("driver name is required")
+        contracts = await self.payroll_contracts()
+        driver_ids = {r.get("driverId") for r in contracts
+                      if needle in str(r.get("driverName") or "").lower()}
+        data = await self.po_items(start_date, end_date,
+                                   save_status=save_status, page_size=100)
+        items = []
+        for it in data.get("items") or []:
+            c = it.get("contract") or {}
+            if (it.get("driver") in driver_ids
+                    or needle in str(c.get("driverName") or "").lower()):
+                items.append(_slim_po(it))
+        return {"count": len(items), "items": items}
 
     async def change_logs(self, search: str = "", start_date: str = "",
                           end_date: str = "", page_size: int = 50) -> dict[str, Any]:

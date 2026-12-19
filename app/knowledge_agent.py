@@ -8,10 +8,12 @@ and can UPDATE an existing card when the message refines it, or CREATE a new
 one when the knowledge is genuinely new.
 
 The Ask AI button runs the same loop in READ-ONLY mode over a smaller tool
-set (search_cards / read_card / list_cards + search_slack): the model answers
-a question from the vault first, and searches Slack messages + files (legacy
-search.messages / search.files — scope search:read only) when the vault does
-not cover it. It never writes anything — no cards, no Slack posts.
+set (search_cards / read_card / list_cards + search_slack + the spotter_*
+TMS tools): the model answers a question from the vault first, searches Slack
+messages + files (legacy search.messages / search.files — scope search:read
+only) when the vault does not cover it, and queries Spotter TMS directly for
+live facts (driver contracts, payroll statements/stubs, PO charges). It never
+writes anything — no cards, no Slack posts, no TMS changes.
 
 The server enforces every safety rule between steps — identical to MCP, via
 the shared knowledge.create_card_from_ai / update_card_from_ai helpers:
@@ -26,6 +28,7 @@ import json
 
 from .ai_client import chat_tools
 from . import knowledge
+from . import spotter
 
 # ---------------------------------------------------------------- tool schemas
 
@@ -153,9 +156,87 @@ SEARCH_SLACK_SCHEMA = {
     },
 }
 
-# Ask AI runs read-only: the three vault read tools + Slack search. No write
-# tool is offered, and the loop refuses any write call that slips through.
-ASK_TOOLS = [TOOLS[0], TOOLS[1], TOOLS[2], SEARCH_SLACK_SCHEMA]
+# Spotter TMS tools — read-only queries against https://fleetmanager.spotter.ai
+# (app/spotter.py). Auth comes from the spotter_access_token setting, so these
+# work as soon as spotter_login has run. Read-only: these tools never post,
+# switch companies, reconcile or modify anything in the TMS.
+SPOTTER_FIND_DRIVER_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "spotter_find_driver",
+        "description": "Look up a driver's contracts in Spotter TMS by name "
+                       "(case-insensitive substring). Returns contractId, "
+                       "driverId, contractType, status (':active' = current), "
+                       "truck, pay delay. Use before spotter_statement / "
+                       "spotter_po when you must disambiguate a name.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string",
+                          "description": "Driver name or part of it"},
+            },
+            "required": ["query"],
+        },
+    },
+}
+
+SPOTTER_STATEMENT_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "spotter_statement",
+        "description": "A driver's payroll statement (stub) from Spotter TMS. "
+                       "Give pay_date (yyyy-mm-dd — pay dates are Thursdays) "
+                       "for that exact statement; leave it empty to get the "
+                       "most recent ones (newest first). The driver name is "
+                       "resolved to a contract automatically. Returns the money "
+                       "lines: grossPay, netPay, PO deductions (poIds, poItems, "
+                       "poDeductions, poSlackLinks), insurance, escrow, fuel, "
+                       "balance, email status and the stub PDF path.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "driver": {"type": "string",
+                           "description": "Driver name (resolved to a contract)"},
+                "pay_date": {"type": "string",
+                             "description": "Statement pay date yyyy-mm-dd "
+                                            "(empty = most recent statements)"},
+            },
+            "required": ["driver"],
+        },
+    },
+}
+
+SPOTTER_PO_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "spotter_po",
+        "description": "Purchase-order (PO) items charged to a driver in Spotter "
+                       "TMS within a date window: charges type, amount and "
+                       "deductionAmount, description, transaction date, payment "
+                       "method, invoice/receipt notes, review + reconcile status "
+                       "and the Slack thread link. The driver name is resolved "
+                       "to their contracts automatically.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "driver": {"type": "string", "description": "Driver name"},
+                "start_date": {"type": "string",
+                               "description": "yyyy-mm-dd (default: 7 days ago)"},
+                "end_date": {"type": "string",
+                             "description": "yyyy-mm-dd (default: today)"},
+            },
+            "required": ["driver"],
+        },
+    },
+}
+
+SPOTTER_TOOLS = [SPOTTER_FIND_DRIVER_SCHEMA, SPOTTER_STATEMENT_SCHEMA,
+                 SPOTTER_PO_SCHEMA]
+
+# Ask AI runs read-only: the three vault read tools + Slack search + the
+# Spotter TMS read tools. No write tool is offered, and the loop refuses any
+# write call that slips through.
+ASK_TOOLS = [TOOLS[0], TOOLS[1], TOOLS[2], SEARCH_SLACK_SCHEMA] + SPOTTER_TOOLS
 
 _MAX_TOOL_RESULT_CHARS = 3000   # per tool result fed back to the model
 _MAX_TRANSCRIPT_LINE = 600      # per line in the audit transcript
@@ -238,24 +319,28 @@ def build_agent_prompts(channel_name: str, sender: str, message_text: str,
     return system, "\n".join(lines)
 
 
-CHAT_SYSTEM_PROMPT = """You are Driver Assistant's Ask AI chat session. You hold a conversation with a dispatcher, using the vault first and Slack second.
+CHAT_SYSTEM_PROMPT = """You are Driver Assistant's Ask AI chat session. You hold a conversation with a dispatcher, using the vault first, then Slack and Spotter TMS.
 
 Tools:
 - search_cards(query, limit): keyword search over existing cards. Start every question here.
 - read_card(card_id): full content of one card.
 - list_cards(limit, category, tag): compact index of all cards.
 - search_slack(query, limit): search Slack MESSAGES and FILES (legacy search). Use ONLY when the vault does not cover the question. Read-only.
+- spotter_find_driver(query): look up a driver's contracts in Spotter TMS (contractId, status, truck). Use when you must disambiguate a driver name.
+- spotter_statement(driver, pay_date): a driver's payroll statement/stub — what they were paid and charged (PO deductions, insurance, escrow, fuel, balance). pay_date empty = most recent statements. Pay dates are Thursdays. The driver name resolves to a contract automatically.
+- spotter_po(driver, start_date, end_date): PO items charged to a driver in a window — amount, deduction, description, payment method, review/reconcile status, Slack thread link.
 
 How to work:
 1. Search the vault (1-3 searches). Read the best candidate(s) with read_card.
 2. If the vault answers the question -> answer from the cards.
-3. If the vault does not cover it -> call search_slack with focused keywords (try 1-2 variations), then answer from the results.
-4. If neither covers it -> say plainly that you could not find an answer. Never invent facts, numbers or links.
-5. Images and attached files in the user's message are part of the question — read them carefully.
+3. Questions about live TMS facts (a driver's statement/stub, charges, PO items, loads, fuel) -> use the spotter_* tools. spotter_statement and spotter_po resolve the driver by name themselves; call spotter_find_driver first only when the name is ambiguous or you need the contract id.
+4. If the vault does not cover it -> call search_slack with focused keywords (try 1-2 variations), then answer from the results.
+5. If none of them covers it -> say plainly that you could not find an answer. Never invent facts, numbers or links.
+6. Images and attached files in the user's message are part of the question — read them carefully.
 
 Reply rules:
 - Answer in the user's language, concise and practical.
-- Cite where each part came from: card titles, or Slack channel names / file names.
+- Cite where each part came from: card titles, Slack channel names / file names, or "Spotter TMS" with the statement pay date / PO id.
 - NEVER write, update or delete anything — this session is read-only.
 - If tools are unavailable, answer with what you can say and note the limitation."""
 
@@ -438,6 +523,70 @@ def _tool_write(name: str, args: dict, user_name: str,
                      else "updated — old version backed up in trash")}
 
 
+# ---------------------------------------------------------- Spotter tools
+
+async def _tool_spotter_find_driver(args: dict) -> dict:
+    """spotter_find_driver — a driver's contracts in Spotter TMS."""
+    query = str(args.get("query") or "").strip()
+    if not query:
+        return {"ok": False, "error": "query (driver name) is required"}
+    try:
+        client = spotter.SpotterClient()
+        contracts = await client.find_driver(query)
+    except spotter.SpotterError as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "count": len(contracts), "contracts": contracts[:10],
+            "note": "status ':active' = current contract"}
+
+
+async def _tool_spotter_statement(args: dict) -> dict:
+    """spotter_statement — one statement (pay_date given) or the recent ones."""
+    driver = str(args.get("driver") or "").strip()
+    pay_date = str(args.get("pay_date") or "").strip()
+    if not driver:
+        return {"ok": False, "error": "driver name is required"}
+    try:
+        client = spotter.SpotterClient()
+        contracts = await client.find_driver(driver)
+        active = [c for c in contracts if str(c.get("status")) == ":active"]
+        pool = active or contracts
+        if not pool:
+            return {"ok": False,
+                    "error": f"no Spotter contract found for driver {driver!r}"}
+        contract = pool[0]
+        if pay_date:
+            rec = await client.statement_for_contract(contract["contractId"],
+                                                      pay_date)
+            if rec is None:
+                return {"ok": False,
+                        "error": (f"no statement for {driver} on pay date "
+                                  f"{pay_date} — pay dates are Thursdays")}
+            return {"ok": True, "driver": driver, "contract": contract,
+                    "statement": rec}
+        stmts = await client.recent_statements(contract["contractId"], limit=4)
+        return {"ok": True, "driver": driver, "contract": contract,
+                "count": len(stmts), "statements": stmts,
+                "note": "most recent statements, newest first"}
+    except spotter.SpotterError as e:
+        return {"ok": False, "error": str(e)}
+
+
+async def _tool_spotter_po(args: dict) -> dict:
+    """spotter_po — PO items charged to a driver in a date window."""
+    driver = str(args.get("driver") or "").strip()
+    if not driver:
+        return {"ok": False, "error": "driver name is required"}
+    try:
+        client = spotter.SpotterClient()
+        out = await client.po_for_driver(driver,
+                                         str(args.get("start_date") or ""),
+                                         str(args.get("end_date") or ""))
+    except spotter.SpotterError as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "driver": driver, "count": out["count"],
+            "items": out["items"]}
+
+
 async def _run_tool(name: str, args, user_name: str,
                     writes: list, max_writes: int,
                     read_only: bool = False) -> dict:
@@ -446,7 +595,8 @@ async def _run_tool(name: str, args, user_name: str,
 
     `read_only` (Ask AI mode) refuses any write tool the model calls anyway,
     so the loop can never touch the vault even if the model ignores the
-    offered tool list. Slack search is async (httpx); everything else is not.
+    offered tool list. Slack search and the Spotter tools are async (httpx);
+    everything else is not.
     """
     if args is None:
         return {"ok": False, "error": "arguments were not valid JSON"}
@@ -458,6 +608,12 @@ async def _run_tool(name: str, args, user_name: str,
         return _tool_list(args)
     if name == "search_slack":
         return await _tool_search_slack(args)
+    if name == "spotter_find_driver":
+        return await _tool_spotter_find_driver(args)
+    if name == "spotter_statement":
+        return await _tool_spotter_statement(args)
+    if name == "spotter_po":
+        return await _tool_spotter_po(args)
     if read_only and name in WRITE_TOOLS:
         return {"ok": False,
                 "error": ("read-only mode — create_card/update_card are not "
@@ -506,6 +662,13 @@ def _step_detail(name: str, args) -> str:
             return ", ".join(bits) or "all cards"
         if name == "search_slack":
             return f'Slack: "{_short(str(args.get("query") or ""), 80)}"'
+        if name == "spotter_find_driver":
+            return f'Spotter: "{_short(str(args.get("query") or ""), 80)}"'
+        if name in ("spotter_statement", "spotter_po"):
+            bits = [str(args.get("driver") or "?")]
+            if args.get("pay_date"):
+                bits.append(str(args["pay_date"]))
+            return ", ".join(bits)
         if name in WRITE_TOOLS:
             card = args.get("card") or {}
             title = _short(str(card.get("title") or ""), 60)
@@ -533,6 +696,16 @@ def _result_detail(name: str, result: dict) -> str:
         if name == "search_slack":
             return (f"{len(result.get('messages') or [])} message(s), "
                     f"{len(result.get('files') or [])} file(s)")
+        if name == "spotter_find_driver":
+            return f"{result.get('count', 0)} contract(s)"
+        if name == "spotter_statement":
+            s = result.get("statement") or {}
+            if s:
+                return (f"statement {s.get('payDate')}: net "
+                        f"{s.get('netPay')}")
+            return f"{result.get('count', 0)} statement(s)"
+        if name == "spotter_po":
+            return f"{result.get('count', 0)} PO item(s)"
         if name in WRITE_TOOLS:
             return _short(str(result.get("note") or result.get("id") or "saved"),
                           _STEP_DETAIL_CAP)

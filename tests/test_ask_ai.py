@@ -265,15 +265,17 @@ async def _main():
         assert "writes" not in result, result.keys()  # chat mode never writes
         print("C ok: write tool refused in chat mode; vault untouched")
 
-        # ---- D: chat mode offers exactly the read tools + search_slack
+        # ---- D: chat mode offers exactly the read tools + search_slack +
+        #      the Spotter TMS read tools
         _fresh_vault()
         stub = StubTools([_text_turn("no tools here")])
         knowledge_agent.chat_tools = stub
         await knowledge_agent.run_chat({"kind": "chat"}, [], "q", "tester")
         names = [t["function"]["name"] for t in stub.calls[0]["tools"]]
         assert names == ["search_cards", "read_card", "list_cards",
-                         "search_slack"], names
-        print("D ok: only read tools + search_slack are offered")
+                         "search_slack", "spotter_find_driver",
+                         "spotter_statement", "spotter_po"], names
+        print("D ok: read tools + search_slack + spotter tools are offered")
 
         # ---- E: endpoint guards — empty message (no attachments) /
         #      decision provider -> 400; attachments-only is accepted
