@@ -102,8 +102,8 @@
 // Mystical jewel tones: vivid, slightly otherworldly hues that pop against the
 // pitch-black void and stay bright enough to catch the bloom's glow.
 const K_CAT_COLORS = {
-  Dispatch: '#2e63ff', Maintenance: '#ff9b26', ELD: '#a84dff',
-  'Driver Rep': '#21f39b', Safety: '#ff2e55', Payment: '#ffd426',
+  Dispatch: '#1d4ed8', Maintenance: '#e57300', ELD: '#a84dff',
+  'Driver Rep': '#1ad396', Safety: '#cc0033', Payment: '#ffd426',
   Scheduling: '#26e8ff', Other: '#96a0c2',
 };
 const BG = '#000000';
@@ -340,7 +340,7 @@ function glowFrame() {
     const m = orig.clone();
     const c = orig.color;
     const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
-    m.emissive.copy(c).multiplyScalar(Math.min(2.6 / Math.max(lum, 1e-4), 15));
+    m.emissive.copy(c).multiplyScalar(Math.min(1.3 / Math.max(lum, 1e-4), 15));
     hMesh.material = m;
     glowMesh = hMesh; glowMat = m; glowOrig = orig;
   }
@@ -357,7 +357,7 @@ function glowFrame() {
         const c = ch.material.color;
         const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
         if (lum < 0.15) continue;                    // dimmed node — keep it dark
-        ch.material.emissive.copy(c).multiplyScalar(Math.min(0.3 / lum, 2.5));
+        ch.material.emissive.copy(c).multiplyScalar(Math.min(0.15 / lum, 2.5));
       }
       walk(ch);
     }
