@@ -22,7 +22,8 @@ REM     version. Never blocks startup - not a repo / offline / diverged
 REM     history all just start the app as-is.
 REM  5. Installs app dependencies (incl. pywebview) on first run only,
 REM     then verifies pywebview really imported
-REM  6. Starts Driver Assistant in its own native app window
+REM  6. Starts Driver Assistant in its own native app window, with no
+REM     console window (pythonw; cmd fallback if pythonw is missing)
 REM
 REM  Strata (OPTIONAL local AI) is handled entirely by the app itself: when
 REM  it is the active provider and not serving, the app starts it in the
@@ -132,14 +133,25 @@ pause
 exit /b 1
 
 :app
-REM ---------- 6. Driver Assistant (native app window, no browser) ----------
+REM ---------- 6. Driver Assistant (native app window, no console window) ----------
 REM The app window opens IMMEDIATELY once dependencies are present. Strata
 REM (optional local AI) is handled by the app itself once it is running: if
 REM it is the active provider and not serving, the app starts it in the
 REM background. Best-effort GitHub CLI (gh) provisioning happens AFTER: the
 REM app updates via git; gh is optional repo tooling and must never delay
 REM or break startup.
-start "Driver Assistant" cmd /k call "%PYCMD%" desktop.py
+REM
+REM Console-less launch: pythonw.exe (sitting next to the interpreter) runs
+REM the app with NO black console window at all. If pythonw is missing on
+REM this machine, fall back to the classic cmd window. desktop.py already
+REM copes with the missing console (stdout/stderr -> devnull).
+set "PWCMD="
+for /f "usebackq delims=" %%p in (`call "%PYCMD%" -c "import os,sys;w=os.path.join(os.path.dirname(sys.executable),'pythonw.exe');print(w if os.path.exists(w) else '')"`) do set "PWCMD=%%p"
+if defined PWCMD (
+  start "" "%PWCMD%" desktop.py
+) else (
+  start "Driver Assistant" cmd /k call "%PYCMD%" desktop.py
+)
 call :gh_ensure
 exit /b 0
 

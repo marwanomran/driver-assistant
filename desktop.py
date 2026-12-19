@@ -3,7 +3,9 @@
 Runs the same FastAPI server + UI as the browser version, but inside its own
 native app window (pywebview + system WebView2/Chromium runtime) instead of a
 browser tab. The server runs in a daemon thread inside this process, so closing
-the window shuts everything down.
+the window shuts everything down. If the server was started by ANOTHER process
+(e.g. run.py), closing the window still kills the running app: the process
+listening on the app port is terminated.
 
 Run:  python desktop.py   (or double-click "Start Driver Assistant.bat")
 
@@ -165,6 +167,30 @@ def _hub_autostart() -> None:
         print(f"[hub-autostart] check failed: {e}", flush=True)
 
 
+def _kill_port_listener() -> None:
+    """Terminate whatever process is LISTENING on the app port.
+
+    Closing the window must kill the running app even when THIS process does
+    not own the server (it was started by another instance or run.py — then
+    this window is only a viewer and exiting it would leave the app alive).
+    Find the port's listener via PowerShell and stop it. Never kills our own
+    PID; best-effort, never raises."""
+    if os.name != "nt":
+        return
+    ps = ("$c = Get-NetTCPConnection -LocalPort %d -State Listen "
+          "-ErrorAction SilentlyContinue | Select-Object -First 1; "
+          "if ($c -and $c.OwningProcess -ne %d) { "
+          "Stop-Process -Id $c.OwningProcess -Force -ErrorAction SilentlyContinue }"
+          % (PORT, os.getpid()))
+    try:
+        subprocess.run(
+            ["powershell.exe", "-NoProfile", "-Command", ps],
+            capture_output=True, timeout=20,
+            creationflags=subprocess.CREATE_NO_WINDOW)
+    except Exception:
+        pass
+
+
 def main() -> int:
     owned_server = False
     if not _server_up():
@@ -206,7 +232,12 @@ def main() -> int:
                 js_api=SLACK_API_OBJ,
             )
             webview.start(debug=False)
-            # Window closed -> process exits; daemon server thread is killed with it.
+            # Window closed -> this process exits and its daemon server thread
+            # dies with it. If ANOTHER process owns the server (another
+            # instance or run.py), closing the window must still kill the
+            # running app: terminate whatever process listens on the app port.
+            if not owned_server:
+                _kill_port_listener()
             return 0
         except Exception as e:
             print(f"[warn] native window could not open ({e}) — falling back "
