@@ -114,6 +114,8 @@ let press = null;           // {x, y, t} of the last left-button press on the gr
 let quickTap = false;       // quick-tap rescue listeners already attached?
 let lastClickId = null;     // dedupe: node id the library's own click handler already fired
 let lastClickT = 0;
+let glowInstalled = false;  // bloom pass added to the composer?
+let glowMesh = null, glowMat = null, glowOrig = null;  // hover-glow state
 
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
@@ -141,9 +143,11 @@ function linkColor(l) {
   const tag = l.kind === 'tag';
   const s = l.source && (l.source.id || l.source);
   const t = l.target && (l.target.id || l.target);
-  if (!hover) return tag ? '#20283c' : '#46516b';
-  if (s === hover || t === hover) return tag ? '#46516b' : '#7fa8ff';
-  return tag ? '#171e2e' : '#2a3550';
+  // Whiter than before: the bloom pass (threshold 0.5) makes baseline links
+  // glow softly and hover-connected ones glow brightly.
+  if (!hover) return tag ? '#2a3450' : '#c2cce6';
+  if (s === hover || t === hover) return tag ? '#5c6c92' : '#ffffff';
+  return tag ? '#1c2436' : '#3d4864';
 }
 function nodeVisible(n) { return !cats || cats.has(n.category || 'Other'); }
 function linkVisible(l) {
@@ -171,6 +175,148 @@ function labelSprite(n) {
   return sp;
 }
 
+// ---------- glow (Eevee-style bloom) ----------
+// Blender's Eevee makes things glow with its Bloom post-effect. The WebGL
+// equivalent is a bloom pass in the render pipeline — and the graph bundle
+// already renders every frame through an EffectComposer, so we add ONE custom
+// pass to it: extract bright pixels -> two separable gaussian blurs -> additive
+// composite. Bright links and self-lit (hovered) nodes spill a soft halo;
+// everything else is untouched. Same idea as Eevee's Bloom, same look.
+function makeGlowPass() {
+  const T = window.THREE;
+  const rtOpts = { type: T.HalfFloatType, depthBuffer: false };
+  const rtA = new T.WebGLRenderTarget(1, 1, rtOpts);
+  const rtB = new T.WebGLRenderTarget(1, 1, rtOpts);
+  const quadScene = new T.Scene();
+  const quadCam = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const quadGeo = new T.PlaneGeometry(2, 2);
+  const quad = new T.Mesh(quadGeo, null);
+  quadScene.add(quad);
+  const VS = 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
+  const highMat = new T.ShaderMaterial({
+    uniforms: { tDiffuse: { value: null }, threshold: { value: 0.5 }, knee: { value: 0.2 } },
+    vertexShader: VS,
+    fragmentShader:
+      'uniform sampler2D tDiffuse; uniform float threshold; uniform float knee;\n' +
+      'varying vec2 vUv;\n' +
+      'void main(){\n' +
+      '  vec4 tex = texture2D(tDiffuse, vUv);\n' +
+      '  float l = dot(tex.rgb, vec3(0.2126, 0.7152, 0.0722));\n' +
+      '  float f = smoothstep(threshold, threshold + knee, l);\n' +
+      '  gl_FragColor = vec4(tex.rgb * f, 1.0);\n' +
+      '}',
+    depthTest: false, depthWrite: false,
+  });
+  const blurMat = new T.ShaderMaterial({
+    uniforms: { tDiffuse: { value: null }, uOffset: { value: new T.Vector2(0, 0) } },
+    vertexShader: VS,
+    fragmentShader:
+      'uniform sampler2D tDiffuse; uniform vec2 uOffset;\n' +
+      'varying vec2 vUv;\n' +
+      'void main(){\n' +
+      '  vec4 sum = texture2D(tDiffuse, vUv) * 0.227027;\n' +
+      '  vec2 o1 = uOffset * 1.3846153846, o2 = uOffset * 3.2307692308;\n' +
+      '  sum += (texture2D(tDiffuse, vUv + o1) + texture2D(tDiffuse, vUv - o1)) * 0.3162162162;\n' +
+      '  sum += (texture2D(tDiffuse, vUv + o2) + texture2D(tDiffuse, vUv - o2)) * 0.0702702703;\n' +
+      '  gl_FragColor = sum;\n' +
+      '}',
+    depthTest: false, depthWrite: false,
+  });
+  const compMat = new T.ShaderMaterial({
+    uniforms: { tDiffuse: { value: null }, tBloom: { value: null }, strength: { value: 0.55 } },
+    vertexShader: VS,
+    fragmentShader:
+      'uniform sampler2D tDiffuse; uniform sampler2D tBloom; uniform float strength;\n' +
+      'varying vec2 vUv;\n' +
+      'vec3 toSRGB(vec3 v){\n' +
+      '  vec3 lo = v * 12.92;\n' +
+      '  vec3 hi = 1.055 * pow(max(v, vec3(0.0)), vec3(1.0 / 2.4)) - 0.05;\n' +
+      '  return mix(lo, hi, step(vec3(0.0031308), v));\n' +
+      '}\n' +
+      'void main(){\n' +
+      '  vec3 base = texture2D(tDiffuse, vUv).rgb;\n' +
+      '  vec3 bloom = texture2D(tBloom, vUv).rgb;\n' +
+      '  gl_FragColor = vec4(toSRGB(base + bloom * strength), 1.0);\n' +
+      '}',
+    depthTest: false, depthWrite: false,
+  });
+  return {
+    enabled: true,
+    needsSwap: false,
+    setSize(w, h) {
+      rtA.setSize(Math.max(1, Math.floor(w / 2)), Math.max(1, Math.floor(h / 2)));
+      rtB.setSize(Math.max(1, Math.floor(w / 2)), Math.max(1, Math.floor(h / 2)));
+    },
+    render(renderer, writeBuffer, readBuffer) {
+      quad.material = highMat;                       // 1) extract bright pixels
+      highMat.uniforms.tDiffuse.value = readBuffer.texture;
+      renderer.setRenderTarget(rtA);
+      renderer.render(quadScene, quadCam);
+      for (let i = 0; i < 2; i++) {                  // 2) soft wide halo: H+V twice
+        quad.material = blurMat;
+        blurMat.uniforms.tDiffuse.value = rtA.texture;
+        blurMat.uniforms.uOffset.value.set(1 / rtA.width, 0);
+        renderer.setRenderTarget(rtB);
+        renderer.render(quadScene, quadCam);
+        blurMat.uniforms.tDiffuse.value = rtB.texture;
+        blurMat.uniforms.uOffset.value.set(0, 1 / rtB.height);
+        renderer.setRenderTarget(rtA);
+        renderer.render(quadScene, quadCam);
+      }
+      quad.material = compMat;                       // 3) scene + halo -> screen
+      compMat.uniforms.tDiffuse.value = readBuffer.texture;
+      compMat.uniforms.tBloom.value = rtA.texture;
+      renderer.setRenderTarget(null);
+      renderer.render(quadScene, quadCam);
+    },
+    dispose() {
+      rtA.dispose(); rtB.dispose(); quadGeo.dispose();
+      highMat.dispose(); blurMat.dispose(); compMat.dispose();
+    },
+  };
+}
+
+function installGlow() {
+  if (glowInstalled || !graph) return;
+  try {
+    const pcc = graph.postProcessingComposer();
+    if (!pcc || typeof pcc.addPass !== 'function') return;
+    pcc.addPass(makeGlowPass());
+    glowInstalled = true;
+  } catch (e) {
+    console.warn('glow pass unavailable:', e);   // graph still works without it
+  }
+}
+
+// Self-light the hovered node: clone its (bundle-cached, shared) material and
+// raise emissive so the bloom pass halos it. On un-hover hand the shared
+// material back. If a refresh replaced the material meanwhile, skip cleanly.
+function applyHoverGlow(node) {
+  if (!graph) return;
+  if (glowMesh) {
+    if (glowMesh.material === glowMat) glowMesh.material = glowOrig;
+    if (glowMat) glowMat.dispose();          // our clone — safe to dispose either way
+    glowMesh = glowMat = glowOrig = null;
+  }
+  if (!node) return;
+  let mesh = null;
+  (function find(o) {
+    if (mesh) return;
+    for (const ch of o.children || []) {
+      let q = ch, type = null;
+      while (q) { if (q.__graphObjType) { type = q.__graphObjType; break; } q = q.parent; }
+      if (type === 'node' && ch.__data && ch.__data.id === node.id) { mesh = ch; return; }
+      find(ch); if (mesh) return;
+    }
+  })(graph.scene());
+  if (!mesh || !mesh.material || !mesh.material.emissive) return;
+  const orig = mesh.material;
+  const m = orig.clone();
+  m.emissive.copy(orig.color).multiplyScalar(1.0);  // self-lit -> bloom halos it
+  mesh.material = m;
+  glowMesh = mesh; glowMat = m; glowOrig = orig;
+}
+
 function onHover(node) {
   hover = node ? node.id : null;
   neighbors.clear();
@@ -181,6 +327,7 @@ function onHover(node) {
     }
   }
   if (graph) graph.refresh();
+  applyHoverGlow(node);   // after refresh: materials were just rebuilt
 }
 
 function onClick(node) {
@@ -406,9 +553,10 @@ async function init() {
   graph = ForceGraph3D()(document.getElementById('graph'))
     .backgroundColor(BG)
     .nodeRelSize(4)
+    .nodeResolution(24)                        // smooth "perfect" spheres
     .nodeVal(n => 1 + (n.degree || 0))
     .nodeColor(nodeColor)
-    .nodeOpacity(0.9)
+    .nodeOpacity(1)
     .nodeThreeObjectExtend(true)
     .nodeThreeObject(labelSprite)
     .nodeLabel(n => cutTitle(n.title || n.id, 60) +
@@ -427,6 +575,7 @@ async function init() {
       graph.zoomToFit(600, 60);
     })
     .cooldownTime(3000);
+  installGlow();
   if (!quickTap) { quickTap = true; attachQuickTap(document.getElementById('graph')); }
   // The bundle only understands graphData.links — an `edges` key would leave
   // links undefined and crash the render loop. Raw data.edges stays for hover.
