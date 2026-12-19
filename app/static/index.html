@@ -9,7 +9,7 @@
   :root {
     --bg: #0f1420; --panel: #171e2e; --panel2: #1e2740; --text: #e6ebf5;
     --muted: #8b98b3; --accent: #4f8cff; --ok: #38d39f; --warn: #f5b942;
-    --err: #f26d6d; --border: #2a3550;
+    --err: #f26d6d; --border: #2a3550; --slack: #fb923c;
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text);
@@ -265,18 +265,53 @@
   #manual-modal, #update-modal, #sanitize-modal, #diff-modal, #log-modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
                   align-items: center; justify-content: center; z-index: 60; }
   #manual-modal.open, #update-modal.open, #sanitize-modal.open, #diff-modal.open, #log-modal.open { display: flex; }
-  /* Ask AI chat session: multi-turn, attachments, ephemeral (close = gone) */
+  /* Ask AI chat session: TWO panes — thoughts & steps on the left, the
+     conversation on the right. Both resizable: drag the splitter between the
+     panes, or resize the whole window by its bottom-right corner. */
   #ask-session-modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
                   align-items: center; justify-content: center; z-index: 60; }
   #ask-session-modal.open { display: flex; }
-  #ask-session-box { width: min(680px, 94vw); height: min(640px, 90vh); background: var(--panel);
-          border: 1px solid var(--border); border-radius: 12px; display: flex;
-          flex-direction: column; overflow: hidden; }
+  #ask-session-box { width: min(960px, 96vw); height: min(680px, 92vh);
+          min-width: 560px; min-height: 360px; resize: both; overflow: hidden;
+          background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+          display: flex; flex-direction: column; }
+  #ask-session-panes { flex: 1; display: flex; min-height: 0; }
+  #ask-session-trace { width: 260px; min-width: 160px; max-width: 520px;
+          display: flex; flex-direction: column; border-right: 1px solid var(--border);
+          background: #121826; }
+  .trace-head { padding: 7px 12px; font-size: 11.5px; font-weight: 600; color: var(--muted);
+          border-bottom: 1px solid var(--border); background: var(--panel2); }
+  #ask-session-log { flex: 1; overflow-y: auto; padding: 8px 10px; display: flex;
+          flex-direction: column; gap: 5px; }
+  #ask-session-split { flex: none; width: 5px; cursor: col-resize; }
+  #ask-session-split:hover, #ask-session-split.on { background: var(--border); }
+  #ask-session-right { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   #ask-session-msgs { flex: 1; overflow-y: auto; padding: 12px 14px; display: flex;
           flex-direction: column; gap: 8px; }
   #ask-session-msgs .msg-src { font-size: 12px; color: var(--muted); margin-top: 6px;
           border-top: 1px dashed var(--border); padding-top: 4px; }
   #ask-session-msgs .msg-src ul { margin: 2px 0 0; padding-left: 16px; }
+  .msg.ai.done { border-left: 3px solid var(--ok); }
+  .ans-body code { background: var(--panel2); border: 1px solid var(--border); border-radius: 4px;
+          padding: 0 4px; font-family: Consolas, monospace; font-size: 12px; }
+  .md-li { margin: 2px 0; }
+  .md-list { margin: 2px 0; }
+  /* step rows: green = knowledge base, orange = Slack search, red = failure */
+  .astep { font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere;
+          display: flex; gap: 7px; padding: 3px 6px 3px 8px; border-left: 3px solid var(--border);
+          border-radius: 0 6px 6px 0; color: var(--text); }
+  .astep .ric { flex: none; }
+  .astep.kb { border-left-color: var(--ok); }
+  .astep.slack { border-left-color: var(--slack); }
+  .astep.think { border-left-color: var(--border); color: var(--muted); font-style: italic; }
+  .astep.bad { border-left-color: var(--err); color: var(--err); }
+  .astep.warn { border-left-color: var(--warn); color: var(--warn); }
+  .astep.final { border-left-color: var(--ok); color: var(--ok); font-weight: 600; }
+  .astep code.tchip { background: var(--panel2); border: 1px solid var(--border); border-radius: 4px;
+          padding: 0 4px; font-family: Consolas, monospace; font-size: 11.5px; }
+  /* highlighted domain terms inside answers — colours follow the saved
+     graph Customize palette (departments) or a fixed indigo (channels) */
+  .hl { border-radius: 4px; padding: 0 3px; font-weight: 600; }
   .ask-atts { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 14px 6px; }
   .ask-atts:empty { display: none; }
   .att-chip { display: inline-flex; align-items: center; gap: 6px; background: var(--panel2);
@@ -863,19 +898,27 @@
       <span class="hint grow">Chat session over your knowledge base + Slack search (read-only). Attach images, text files or PDFs — Ctrl+V works too. Close ends the session; nothing is saved.</span>
       <button class="small ghost" onclick="closeAskSession()">X close</button>
     </div>
-    <div id="ask-session-msgs"></div>
-    <div id="ask-session-log" class="step-log"></div>
-    <div id="ask-session-atts" class="ask-atts"></div>
-    <div class="row" style="padding: 2px 14px 6px">
-      <span id="ask-session-status" class="hint grow"></span>
-    </div>
-    <div class="ask-input-row">
-      <button class="small" id="ask-attach-btn" onclick="$('ask-file-input').click()" title="Attach images, text files or PDFs">&#128206; attach</button>
-      <input type="file" id="ask-file-input" multiple style="display:none"
-             accept=".png,.jpg,.jpeg,.gif,.webp,.txt,.md,.csv,.json,.log,.pdf"
-             onchange="attachAskFiles(this.files); this.value=''">
-      <textarea id="ask-session-input" rows="2" placeholder="Ask anything — Ctrl+V pastes images and copied files…"></textarea>
-      <button class="primary small" id="ask-session-send" onclick="sendAskSession()">Send</button>
+    <div id="ask-session-panes">
+      <div id="ask-session-trace">
+        <div class="trace-head">&#129504; Thoughts &amp; steps</div>
+        <div id="ask-session-log"></div>
+      </div>
+      <div id="ask-session-split" title="Drag to resize the panes"></div>
+      <div id="ask-session-right">
+        <div id="ask-session-msgs"></div>
+        <div id="ask-session-atts" class="ask-atts"></div>
+        <div class="row" style="padding: 2px 14px 6px">
+          <span id="ask-session-status" class="hint grow"></span>
+        </div>
+        <div class="ask-input-row">
+          <button class="small" id="ask-attach-btn" onclick="$('ask-file-input').click()" title="Attach images, text files or PDFs">&#128206; attach</button>
+          <input type="file" id="ask-file-input" multiple style="display:none"
+                 accept=".png,.jpg,.jpeg,.gif,.webp,.txt,.md,.csv,.json,.log,.pdf"
+                 onchange="attachAskFiles(this.files); this.value=''">
+          <textarea id="ask-session-input" rows="2" placeholder="Ask anything — Enter sends, Shift+Enter new line, Ctrl+V attaches…"></textarea>
+          <button class="primary small" id="ask-session-send" onclick="sendAskSession()">Send</button>
+        </div>
+      </div>
     </div>
   </div>
 </div>
@@ -2285,12 +2328,48 @@ function reviewStepClass(step) {
 }
 
 function addStepTo(log, step) {
-  const [ic, msg] = reviewStepHtml(step || {});
   const div = document.createElement('div');
-  div.className = 'rstep ' + reviewStepClass(step);
-  div.innerHTML = `<span class="ric">${ic}</span><span>${escapeHtml(msg)}</span>`;
+  if (log.id === 'ask-session-log') {
+    // Ask-session trace pane: coloured rows — green edge = knowledge-base
+    // tool, orange edge = Slack search, red = failure, amber = nudge.
+    const s = askStepHtml(step || {});
+    div.className = 'astep' + (s.cls ? ' ' + s.cls : '');
+    div.innerHTML = `<span class="ric">${s.ic}</span><span>${s.html}</span>`;
+  } else {
+    const [ic, msg] = reviewStepHtml(step || {});
+    div.className = 'rstep ' + reviewStepClass(step);
+    div.innerHTML = `<span class="ric">${ic}</span><span>${escapeHtml(msg)}</span>`;
+  }
   log.appendChild(div);
   log.scrollTop = log.scrollHeight;   // keep the latest step in view
+}
+
+// Ask-session step -> {icon, css class, html}. Tool names render as mono
+// chips; KB tools (search_cards/read_card/list_cards) are green, Slack
+// (search_slack) orange, so the source is obvious at a glance.
+const _ASK_KB_TOOLS = ['search_cards', 'read_card', 'list_cards'];
+function askStepHtml(step) {
+  const t = (step && step.type) || '';
+  const d = String((step && (step.detail || step.text)) || '');
+  const tool = String((step && step.tool) || '');
+  const slack = tool === 'search_slack';
+  const kb = _ASK_KB_TOOLS.indexOf(tool) >= 0;
+  const cls = !step || step.ok === false || t === 'error' ? 'bad'
+            : slack ? 'slack' : kb ? 'kb' : '';
+  const chip = tool ? `<code class="tchip">${escapeHtml(tool)}</code>` : '';
+  if (t === 'start') return { ic: '▶️', cls: '', html: escapeHtml(d || 'Ask started…') };
+  if (t === 'ask') return { ic: '📨', cls: 'think', html: escapeHtml(d || 'Asking the AI…') };
+  if (t === 'thinking') return { ic: '💭', cls: 'think', html: escapeHtml('Thinking — ' + (d || '…')) };
+  if (t === 'tool')
+    return { ic: slack ? '📣' : kb ? '🗂' : '🔧', cls: cls === 'bad' ? '' : cls,
+             html: (chip || '🔧 tool') + (d ? ' ' + escapeHtml(d) : '') };
+  if (t === 'result')
+    return { ic: step.ok ? '✅' : '❌', cls,
+             html: (chip || 'tool') + (d ? ' — ' + escapeHtml(d) : (step.ok ? ' — done' : ' — failed')) };
+  if (t === 'nudge') return { ic: '📝', cls: 'warn', html: escapeHtml(d || 'Nudging the model.') };
+  if (t === 'final') return { ic: '🏁', cls: 'final', html: escapeHtml(d || 'Answer ready.') };
+  if (t === 'error') return { ic: '❌', cls: 'bad', html: escapeHtml(d || 'Failed.') };
+  return { ic: '•', cls: '', html: escapeHtml(d || t) };
 }
 
 function openReview(key) {
@@ -2353,7 +2432,8 @@ async function sendReview() {
 // posted). Steps stream via the review-step WS mechanism (review_id ->
 // _stepTargets), tagged per send. Attachments: images (vision), text files
 // and PDFs — via the picker or Ctrl+V.
-const _askS = { history: [], atts: [], busy: false, gen: 0 };
+const _askS = { history: [], atts: [], busy: false, gen: 0, hlTerms: null };
+let _askGsLoaded = false;   // saved graph palette fetched once per page load
 
 function _askStatus(t) { $('ask-session-status').textContent = t; }
 
@@ -2362,6 +2442,11 @@ function openAskSession() {
   _askS.history = [];
   _askS.atts = [];
   _askS.busy = false;
+  _askS.hlTerms = null;              // rebuilt on first highlighted answer
+  if (!_askGsLoaded) { _askGsLoaded = true; loadGraphSettings(); }
+  const tw = (() => { try { return localStorage.getItem('askTraceW') || ''; }
+                      catch (e) { return ''; } })();
+  if (tw) $('ask-session-trace').style.width = tw;
   $('ask-session-msgs').innerHTML =
     '<div class="msg ai">Ask anything. I answer from your knowledge cards '
     + 'first, and search Slack messages &amp; files when the vault does not '
@@ -2467,6 +2552,121 @@ document.addEventListener('paste', (e) => {
   attachAskFiles(files);
 });
 
+// ---- domain-term highlighting in answers --------------------------------
+// Department terms take their colour from the saved graph Customize palette
+// (_catColor -> _kTunedColor); channel names and the driver-rep app name use
+// one fixed indigo. Matches are wrapped in tinted chips over text nodes only
+// (TreeWalker), so markdown tags and links inside the answer are never broken.
+const _ASK_DEPT_CATS = [['dispatch', 'Dispatch'], ['maintenance', 'Maintenance'],
+  ['eld', 'ELD'], ['driver rep', 'Driver Rep'], ['driver reps', 'Driver Rep'],
+  ['safety', 'Safety'], ['after hours', 'Afterhours'], ['afterhours', 'Afterhours'],
+  ['onboarding', 'Onboarding Team']];
+const _ASK_HL_COLOR = '#a5b4fc';
+function _askTermRe(term) {
+  const esc = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp('(?<![A-Za-z0-9])' + esc + '(?![A-Za-z0-9])', 'gi');
+}
+async function _askHlTerms() {
+  if (_askS.hlTerms) return _askS.hlTerms;
+  const terms = [];
+  for (const [term, cat] of _ASK_DEPT_CATS)
+    terms.push({ re: _askTermRe(term), color: _catColor(cat) });
+  try {
+    const chans = await (await fetch('/api/channels')).json();
+    for (const c of (chans || [])) {
+      const n = String(c.name || c.id || '').trim();
+      if (n) terms.push({ re: _askTermRe(n), color: _ASK_HL_COLOR });
+    }
+  } catch (e) { /* no channels reachable — departments still highlighted */ }
+  const rep = ($('driver-rep-name') && $('driver-rep-name').value.trim()) || '';
+  if (rep) terms.push({ re: _askTermRe(rep), color: _ASK_HL_COLOR });
+  terms.sort((a, b) => b.re.source.length - a.re.source.length);  // longest first
+  _askS.hlTerms = terms;
+  return terms;
+}
+async function highlightAskTerms(el) {
+  const terms = await _askHlTerms();
+  if (!terms.length) return;
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  for (const node of nodes) {
+    const text = node.nodeValue;
+    if (!text.trim()) continue;
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    for (const t of terms) {
+      t.re.lastIndex = 0;
+      let m;
+      while ((m = t.re.exec(text)) !== null) {
+        if (m.index < last) continue;          // already covered by a longer match
+        if (m.index > last) frag.appendChild(document.createTextNode(text.slice(last, m.index)));
+        const span = document.createElement('span');
+        span.className = 'hl';
+        span.style.color = t.color;
+        span.style.background = t.color + '22';
+        span.textContent = m[0];
+        frag.appendChild(span);
+        last = m.index + m[0].length;
+      }
+    }
+    if (!last) continue;                       // nothing matched in this node
+    if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+    node.parentNode.replaceChild(frag, node);
+  }
+}
+
+// Minimal dependency-free markdown for answers: **bold**, *italic*, `code`
+// chips and "- " bullet lists. Escape-first, so no HTML can be injected.
+function mdAskHtml(text) {
+  const esc = escapeHtml(String(text || ''));
+  const inline = (s) => s
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+    .replace(/\*([^*\n]+)\*/g, '<i>$1</i>');
+  const out = [];
+  let list = false;
+  for (const line of esc.split('\n')) {
+    const m = line.match(/^\s*[-*]\s+(.*)$/);
+    if (m) {
+      if (!list) { out.push('<div class="md-list">'); list = true; }
+      out.push('<div class="md-li">• ' + inline(m[1]) + '</div>');
+      continue;
+    }
+    if (list) { out.push('</div>'); list = false; }
+    out.push('<div>' + inline(line) + '</div>');
+  }
+  if (list) out.push('</div>');
+  return out.join('');
+}
+
+// Splitter between the two panes: drag to resize; width remembered.
+(function () {
+  const split = $('ask-session-split'), trace = $('ask-session-trace');
+  if (!split || !trace) return;
+  let drag = null;
+  split.addEventListener('mousedown', (e) => {
+    drag = { x: e.clientX, w: trace.getBoundingClientRect().width };
+    split.classList.add('on');
+    e.preventDefault();
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!drag) return;
+    const w = Math.min(520, Math.max(160, drag.w + e.clientX - drag.x));
+    trace.style.width = w + 'px';
+  });
+  window.addEventListener('mouseup', () => {
+    if (!drag) return;
+    drag = null;
+    split.classList.remove('on');
+    try { localStorage.setItem('askTraceW', trace.style.width); } catch (e) { /* private mode */ }
+  });
+  // Enter sends, Shift+Enter makes a new line.
+  $('ask-session-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendAskSession(); }
+  });
+})();
+
 function appendAskMsg(cls, text) {
   const div = document.createElement('div');
   div.className = 'msg ' + cls;
@@ -2478,30 +2678,34 @@ function appendAskMsg(cls, text) {
 }
 
 // AI answer bubble + clickable sources. Slack links deep-link to the desktop
-// app via the global click handler (https permalink -> slack://).
+// app via the global click handler (https permalink -> slack://). The answer
+// renders minimal markdown; department/channel terms get coloured chips.
 function appendAskAnswer(j) {
   const div = document.createElement('div');
-  div.className = 'msg ai';
-  div.textContent = String(j.answer || '(no answer)');
+  div.className = 'msg ai done';
+  const body = document.createElement('div');
+  body.className = 'ans-body';
+  body.innerHTML = mdAskHtml(j.answer || '(no answer)');
+  div.appendChild(body);
   const sources = (j.sources || []).filter(Boolean);
   if (sources.length) {
     const rows = sources.map(s => {
       const t = String(s.type || '');
       if (t === 'card')
-        return `<li>Card: ${escapeHtml(s.title || s.id || '?')}</li>`;
+        return `<li>🗂 Card: ${escapeHtml(s.title || s.id || '?')}</li>`;
       if (t === 'slack_message') {
         const where = s.channel_name ? '#' + escapeHtml(s.channel_name)
                                      : escapeHtml(s.channel_id || '?');
         const link = s.permalink
           ? ` <a href="${escapeHtml(s.permalink)}" target="_blank" rel="noopener">open in Slack</a>`
           : '';
-        return `<li>Slack message in ${where}${link} — ${escapeHtml(s.preview || '')}</li>`;
+        return `<li>📣 Slack message in ${where}${link} — ${escapeHtml(s.preview || '')}</li>`;
       }
       if (t === 'slack_file') {
         const link = s.permalink
           ? ` <a href="${escapeHtml(s.permalink)}" target="_blank" rel="noopener">open</a>`
           : '';
-        return `<li>Slack file: ${escapeHtml(s.title || s.name || '?')}${link}</li>`;
+        return `<li>📣 Slack file: ${escapeHtml(s.title || s.name || '?')}${link}</li>`;
       }
       return `<li>${escapeHtml(JSON.stringify(s))}</li>`;
     }).join('');
@@ -2513,6 +2717,7 @@ function appendAskAnswer(j) {
   const box = $('ask-session-msgs');
   box.appendChild(div);
   box.scrollTop = box.scrollHeight;
+  highlightAskTerms(body);   // async; no-op if the session closed meanwhile
 }
 
 async function sendAskSession() {
@@ -2557,6 +2762,7 @@ async function sendAskSession() {
     appendAskMsg('err', 'Error: ' + e.message);
   } finally {
     if (gen === _askS.gen) _askS.busy = false;
+    $('ask-session-send').disabled = false;   // re-enable after EVERY turn
   }
 }
 
