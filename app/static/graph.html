@@ -106,6 +106,7 @@ let cats = null;            // Set of shown categories (null = all)
 let hover = null, neighbors = new Set();
 let query = '';             // title filter (dims non-matches)
 let rotating = false;
+let rotId = null;           // rAF handle for the rotate loop
 
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
@@ -243,10 +244,26 @@ function toggleCat(cat, on) {
   if (graph) graph.refresh();
 }
 
+// The bundle's controls are TrackballControls — there is no graph.autoRotate().
+// Spin the camera around the view target ourselves; TrackballControls.update()
+// re-reads the camera position each frame, so external moves persist.
+function autoRotateStep() {
+  if (!rotating || !graph) { rotId = null; return; }
+  const cam = graph.camera();
+  const t = graph.controls().target;
+  const dx = cam.position.x - t.x, dz = cam.position.z - t.z;
+  const a = 0.001;                          // ~0.06 rad/s at 60fps
+  const cos = Math.cos(a), sin = Math.sin(a);
+  cam.position.set(t.x + dx * cos + dz * sin, cam.position.y,
+                   t.z - dx * sin + dz * cos);
+  cam.lookAt(t.x, t.y, t.z);
+  rotId = requestAnimationFrame(autoRotateStep);
+}
+
 function toggleRotate() {
   if (!graph) return;
   rotating = !rotating;
-  graph.autoRotate(rotating).autoRotateSpeed(0.6);
+  if (rotating && !rotId) rotId = requestAnimationFrame(autoRotateStep);
   document.getElementById('g-rot').textContent = 'Auto-rotate: ' + (rotating ? 'on' : 'off');
 }
 function resetView() { if (graph) graph.zoomToFit(600, 60); }

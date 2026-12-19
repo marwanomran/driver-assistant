@@ -2201,6 +2201,7 @@ let _kGraph = null;         // ForceGraph3D instance (3d-force-graph)
 let _kGraphData = null;     // {nodes, edges} as served by /api/knowledge/graph
 let _kGraphCats = null;     // Set of shown categories (null = all shown)
 let _kGraphRot = false;     // auto-rotate toggle state
+let _kRotId = null;         // rAF handle for the rotate loop
 let _kHover = null;         // hovered node id -> its neighbours stay bright
 let _kNeighbors = new Set();
 
@@ -2770,10 +2771,26 @@ function toggleGraphCat(cat, on) {
   if (_kGraph) _kGraph.refresh();
 }
 
+// The bundle's controls are TrackballControls — there is no graph.autoRotate().
+// Spin the camera around the view target ourselves; TrackballControls.update()
+// re-reads the camera position each frame, so external moves persist.
+function _graphAutoRotateStep() {
+  if (!_kGraphRot || !_kGraph) { _kRotId = null; return; }
+  const cam = _kGraph.camera();
+  const t = _kGraph.controls().target;
+  const dx = cam.position.x - t.x, dz = cam.position.z - t.z;
+  const a = 0.001;                          // ~0.06 rad/s at 60fps
+  const cos = Math.cos(a), sin = Math.sin(a);
+  cam.position.set(t.x + dx * cos + dz * sin, cam.position.y,
+                   t.z - dx * sin + dz * cos);
+  cam.lookAt(t.x, t.y, t.z);
+  _kRotId = requestAnimationFrame(_graphAutoRotateStep);
+}
+
 function toggleGraphRotate() {
   if (!_kGraph) return;
   _kGraphRot = !_kGraphRot;
-  _kGraph.autoRotate(_kGraphRot).autoRotateSpeed(0.6);
+  if (_kGraphRot && !_kRotId) _kRotId = requestAnimationFrame(_graphAutoRotateStep);
   $('k-graph-rot').textContent = 'Auto-rotate: ' + (_kGraphRot ? 'on' : 'off');
 }
 
