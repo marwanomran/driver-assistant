@@ -207,6 +207,10 @@ async def _startup():
     # Hourly background knowledge sync (same push/pull as 'Sync now');
     # idle unless sync is enabled with a token in Settings.
     asyncio.create_task(_auto_sync_loop())
+    # Automatic driver-channel scan on start: skips silently when no token is
+    # configured or a scan (manual or automatic) ran within the last 30
+    # minutes; otherwise it scans and auto-adds every 5-digit channel found.
+    asyncio.create_task(_auto_scan_at_startup())
     # Keep the MCP session manager's task group alive for the app's lifetime
     # (the mounted sub-app's own lifespan never runs under Starlette).
     global _mcp_stack
@@ -227,6 +231,31 @@ async def _update_startup_check():
                               " Open Settings → Updates to update now.", status)
     except Exception:
         pass  # updates must never disturb the app
+
+
+async def _auto_scan_at_startup():
+    """Automatic driver-channel scan on app start. Skips silently when no
+    Slack token is configured, or when a scan (manual OR automatic) happened
+    within the last 30 minutes. Otherwise it scans and auto-adds every
+    5-digit channel it finds — same treatment as the login-import flow
+    (scanning on, driver name parsed; manual driver names never overwritten).
+    Best-effort: never disturbs the app."""
+    try:
+        await asyncio.sleep(_STARTUP_SCAN_DELAY_SECS)
+        token = pipeline.slack_token()
+        if not token:
+            return
+        if _scan_cooldown_wait() > 0:
+            return  # scanned recently (manual or automatic) — stay quiet
+        kept, skipped = await _scan_driver_channels(token)
+        added = _auto_add_driver_channels(kept)
+        note = (f"Startup scan: {len(kept)} driver channel(s) found, "
+                f"{added} added to the watch list")
+        if skipped:
+            note += f" — skipped {skipped} you are not a member of"
+        await feed.publish("scan", note)
+    except Exception as e:
+        print(f"[startup-scan] skipped: {e}", flush=True)
 
 
 async def _warm_hub_host_state():
@@ -1596,6 +1625,61 @@ async def slack_workspace():
     return {"ok": True, "domain": domain, "team_id": team_id}
 
 
+# Scans page through EVERY channel in the workspace, so they are limited to
+# one per 30 minutes (manual button, and the startup scan counts as one too).
+SCAN_MIN_INTERVAL_SECS = 30 * 60
+# Let the rest of the startup settle before the automatic scan runs.
+_STARTUP_SCAN_DELAY_SECS = 5
+
+
+def _scan_cooldown_wait() -> float:
+    """Seconds until the next scan is allowed; <= 0 when allowed (or never
+    scanned — the epoch-based 'last' makes a missing timestamp age out)."""
+    try:
+        last = float(db.get_setting("last_driver_scan_ts") or 0)
+    except (TypeError, ValueError):
+        last = 0.0
+    return SCAN_MIN_INTERVAL_SECS - (time.time() - last)
+
+
+def _scan_rate_limit_response():
+    """429 when the last scan (manual OR automatic) was under 30 minutes ago,
+    else None. Carries wait_minutes/wait_seconds so the UI can tell the user
+    how long to wait or to add a channel manually instead."""
+    wait = _scan_cooldown_wait()
+    if wait <= 0:
+        return None
+    return JSONResponse({"ok": False, "rate_limited": True,
+                         "wait_minutes": max(1, round(wait / 60)),
+                         "wait_seconds": int(wait)}, status_code=429)
+
+
+async def _scan_driver_channels(token: str) -> tuple[list[dict], int]:
+    """List 5-digit driver channels via the token and drop channels the user
+    is not a member of. Stamps the scan time so the 30-minute cooldown also
+    covers automatic scans (the startup scan then skips after a recent one)."""
+    client = SlackReadOnlyClient(token)
+    found = await _bounded(_driver_channels(client))
+    kept, skipped = _filter_non_members(found)
+    db.set_setting("last_driver_scan_ts", time.time())
+    return kept, skipped
+
+
+def _auto_add_driver_channels(chans: list[dict]) -> int:
+    """Add driver channels to the watch list — same treatment as the
+    auto-import path: scanning on, driver name parsed from the channel name;
+    a manually configured driver name is never overwritten. Returns the count
+    of channels added."""
+    existing = {c["id"]: c for c in db.list_channels()}
+    added = 0
+    for c in chans:
+        prev = existing.get(c["id"])
+        driver = (prev or {}).get("driver") or extract_driver_name(c["name"])
+        db.add_channel(c["id"], c["name"], auto_scan=1, driver=driver)
+        added += 1
+    return added
+
+
 @app.post("/api/channels/scan")
 async def scan_channels():
     """Scan Slack for channels whose names begin with 5 digits."""
@@ -1603,10 +1687,11 @@ async def scan_channels():
     if not token and not slack_client.get_session():
         return JSONResponse({"ok": False, "error": "No Slack token configured"},
                             status_code=400)
+    limited = _scan_rate_limit_response()
+    if limited is not None:
+        return limited
     try:
-        client = SlackReadOnlyClient(token)
-        found = await _bounded(_driver_channels(client))
-        kept, skipped = _filter_non_members(found)
+        kept, skipped = await _scan_driver_channels(token)
         note = (f"Scan found {len(kept)} channel(s) starting with 5 digits"
                 + (f" — skipped {skipped} you are not a member of" if skipped else ""))
         await feed.publish("scan", note)
@@ -1631,23 +1716,14 @@ async def scan_apply(payload: dict):
     if not token and not slack_client.get_session():
         return JSONResponse({"ok": False, "error": "No Slack token configured"},
                             status_code=400)
+    limited = _scan_rate_limit_response()
+    if limited is not None:
+        return limited
     only = payload.get("names")  # optional filter
     try:
-        client = SlackReadOnlyClient(token)
-        found = await _bounded(_driver_channels(client))
-        kept, skipped = _filter_non_members(found)
-        existing = {c["id"]: c for c in db.list_channels()}
-        added = 0
-        for c in kept:
-            if only and c["name"] not in only:
-                continue
-            # Same treatment as the auto-import path: scanning on, driver name
-            # parsed from the channel name; a manually configured driver name
-            # is never overwritten.
-            prev = existing.get(c["id"])
-            driver = (prev or {}).get("driver") or extract_driver_name(c["name"])
-            db.add_channel(c["id"], c["name"], auto_scan=1, driver=driver)
-            added += 1
+        kept, skipped = await _scan_driver_channels(token)
+        targets = [c for c in kept if not only or c["name"] in only]
+        added = _auto_add_driver_channels(targets)
         note = f"Added {added} scanned channel(s) to watch list"
         if skipped:
             note += f" — skipped {skipped} you are not a member of"

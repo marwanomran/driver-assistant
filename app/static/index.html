@@ -397,7 +397,8 @@
       </div>
       <div class="row">
         <button class="small" onclick="openSlackLogin()">Open Slack login</button>
-        <button class="small" onclick="scanChannels()" title="Finds every channel whose name starts with 5 digits — public and private — using your token, so you can add them one by one or all at once. No browser login needed.">Scan for driver channels</button>
+        <button class="small" onclick="scanChannels()" title="Finds every channel whose name starts with 5 digits — public and private — using your token, so you can add them one by one or all at once. No browser login needed. Runs automatically on start, at most once every 30 minutes.">Scan for driver channels</button>
+        <button class="hlp" onclick="openHelp('channels')" title="How the scan works: automatic on start, 30-minute limit — and how to add a channel manually">?</button>
         <button class="small" onclick="sessionStatus()" style="display:none">Session status</button>
         <span id="session-status" class="hint">Browser session: not captured</span>
         <button class="hlp" onclick="openHelp('slack_session')" title="Browser-session workaround for channel access">?</button>
@@ -1289,7 +1290,10 @@ async function scanChannels(apply = false) {
       : 'Scan failed: ' + (e.message || e));
   }
   if (btn) { btn.disabled = false; btn.textContent = 'Scan for driver channels'; }
-  if (!j.ok) return alert(j.error || 'scan failed');
+  if (!j.ok) {
+    if (j.rate_limited) return showScanCooldown(j);
+    return alert(j.error || 'scan failed');
+  }
   if (apply) { loadChannels(); $('scan-results').innerHTML = ''; return; }
   $('scan-results').innerHTML = `
     <div class="hint">${j.channels.length} match(es):</div>` +
@@ -1300,6 +1304,22 @@ async function scanChannels(apply = false) {
       <span class="meta">${escapeHtml(c.id)}</span></div>
       <button class="small primary" data-id="${escapeHtml(c.id)}" data-name="${escapeHtml(c.name)}" data-driver="${escapeHtml(c.driver || '')}" onclick="addScanned(this)">add</button></div>`).join('') +
     (j.channels.length ? `<button class="small primary" style="margin-top:8px" onclick="applyScan()">Add all</button>` : '');
+}
+// Rate-limited scan: show the remaining wait inline (not a bare alert), with
+// a manual-add path — adding by channel ID needs no scan at all.
+function showScanCooldown(j) {
+  const mins = Math.max(1, Math.ceil((j.wait_seconds || 0) / 60));
+  $('scan-results').innerHTML = `<div class="hint">A scan already ran recently — scans run at most once every 30 minutes (each one pages through every channel, so the app keeps a gap to stay clear of Slack rate limits). Wait about ${mins} minute(s) and press Scan again, or add a channel manually:</div>
+    <div class="row" style="margin-top:6px">
+      <button class="small" onclick="focusChannelId()">Add a channel manually</button>
+      <button class="hlp" onclick="openHelp('channels')" title="Steps: find the channel ID in Slack and paste it into the Channel ID box">?</button>
+    </div>`;
+}
+function focusChannelId() {
+  const el = $('ch-id');
+  if (!el) return;
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  el.focus();
 }
 async function addScanned(btn, nameArg, driverArg) {
   // Called either with the add button (scan results list) or with
@@ -1505,7 +1525,15 @@ async function sessionStatus() {
 }
 
 async function applyScan() {
-  await fetch('/api/channels/scan/apply', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+  let j = {};
+  try {
+    const r = await fetch('/api/channels/scan/apply', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+    j = await r.json().catch(() => ({}));
+  } catch (e) { return alert('Server unreachable.'); }
+  if (!j.ok) {
+    if (j.rate_limited) return showScanCooldown(j);
+    return alert(j.error || 'add failed');
+  }
   $('scan-results').innerHTML = '';
   loadChannels();
 }
@@ -4640,6 +4668,12 @@ channels: { title: 'Channel IDs, scanning & drivers', html: `
 </ul>
 <h2>Manual scan (no login import)</h2>
 <p>The <b>List all channels</b> button lists the channels straight from the Slack API or your browser session &mdash; only channels whose names start with 5 digits are shown by default (untick the checkbox to see everything). Add them one by one with <b>add</b> (the entry disappears once added) or press <b>Add all driver channels automatically</b>. It needs the <code>channels:read</code> scope on your token, or a captured browser session; without either, add the known channel IDs by ID instead (or use the login import above).</p>
+<h2>Automatic scan &amp; the 30-minute limit</h2>
+<ul>
+  <li>The app <b>scans for 5-digit driver channels automatically on start</b> and adds every channel it finds with scanning on and the driver name parsed (a driver name you configured manually is never overwritten).</li>
+  <li>Scans are limited to <b>once every 30 minutes</b> — each scan pages through every channel in the workspace, so the app keeps a gap to stay clear of Slack rate limits. The startup scan counts too: if one ran within the last 30 minutes, the app skips it silently.</li>
+  <li>Pressing <b>Scan for driver channels</b> sooner shows how long to wait. While waiting, add a channel manually: follow the <b>Find a channel ID</b> steps above — right-click the channel in Slack, <b>Copy link</b>, paste the <code>C0…</code> ID into the Channel ID box, press <b>Add</b>.</li>
+</ul>
 <h2>Driver messages only</h2>
 <p>The original n8n workflow only acted on <b>driver messages</b> &mdash; messages posted by the driver bot that always start with <code>[Driver Name]</code>. This app does the same:</p>
 <ul>
