@@ -25,7 +25,8 @@
   .alert-item { display: flex; gap: 8px; align-items: center;
     border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
   .alert-item.acked { opacity: 0.55; }
-  main { display: grid; grid-template-columns: var(--col-a, 1fr) 10px var(--col-b, 1fr);
+  main { display: grid;
+         grid-template-columns: minmax(0, var(--col-a, 1fr)) 10px minmax(0, var(--col-b, 1fr));
          gap: 0; padding: 16px 20px; flex: 1; align-items: stretch; }
   /* draggable splitter between the two panels — drag to resize, like a Windows split.
      Double-click it to reset to equal halves. Width is remembered in localStorage. */
@@ -39,7 +40,14 @@
     .splitter { display: none; }
   }
   .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
-           padding: 14px 16px; display: flex; flex-direction: column; }
+           padding: 14px 16px; display: flex; flex-direction: column;
+           /* The splitter fixes the panel widths: content must fit INSIDE, never
+              widen its grid track (which would push a horizontal scrollbar onto
+              the whole page). min-width:0 lets the track shrink below content;
+              overflow:hidden clips anything that still doesn't fit. */
+           min-width: 0; overflow: hidden; }
+  /* flex items in tool rows may shrink to fit a narrow panel */
+  .row > * { min-width: 0; }
   .panel h2 { font-size: 14px; margin: 0 0 10px; color: var(--muted);
               text-transform: uppercase; letter-spacing: .06em; }
   input, textarea, select, button {
@@ -57,7 +65,7 @@
   /* greyed-out token display */
   .token-display { font-family: Consolas, monospace; color: var(--muted);
     background: #12182a; border: 1px dashed var(--border); border-radius: 6px;
-    padding: 8px 10px; user-select: all; }
+    padding: 8px 10px; user-select: all; overflow-wrap: anywhere; }
   /* activity feed — grows with the window (unlike the old fixed 420px box) */
   #feed { flex: 1; min-height: 320px; overflow-y: auto; display: flex; flex-direction: column;
           gap: 6px; font-size: 13px; }
@@ -295,7 +303,7 @@
   #k-graph .chip { display: inline-flex; align-items: center; gap: 4px;
                    cursor: pointer; margin-right: 4px; }
   /* card titles stay one short line — long ones end in an ellipsis */
-  .k-card .k-head b { max-width: 460px; overflow: hidden; text-overflow: ellipsis;
+  .k-card .k-head b { max-width: min(460px, 100%); overflow: hidden; text-overflow: ellipsis;
                       white-space: nowrap; }
   /* Customize panel (graph look & feel sliders) */
   #k-cust { margin: 8px 0 10px; background: var(--panel);
@@ -4884,6 +4892,19 @@ refreshHubIdentity();
   const saved = localStorage.getItem(KEY);
   if (saved) main.style.setProperty('--col-a', saved);
   let dragging = false, startX = 0, startA = 0;
+  // A saved width can be wider than a smaller window: clamp --col-a on load and
+  // whenever the window is resized so the grid never overflows the viewport
+  // (no horizontal page scrollbar). No inline --col-a (default 1fr) always fits.
+  function clampA() {
+    const v = main.style.getPropertyValue('--col-a');
+    if (!v) return;
+    const avail = main.clientWidth - 40;            // subtract main's L/R padding
+    const maxA = Math.max(MIN, avail - SPLIT_W - MIN);
+    const px = parseFloat(v) || 0;
+    if (px > maxA) main.style.setProperty('--col-a', maxA + 'px');
+  }
+  clampA();
+  window.addEventListener('resize', clampA);
   // read a resolved grid column as pixels (computed style always returns used px)
   function colPx(i) {
     const v = getComputedStyle(main).gridTemplateColumns.split(' ')[i];
