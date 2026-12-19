@@ -54,7 +54,7 @@
   #g-cust .c-head button { background: var(--panel2); color: var(--text);
                            border: 1px solid var(--border); border-radius: 6px;
                            padding: 3px 9px; cursor: pointer; }
-  #g-cust .c-body { flex: 1; overflow-y: auto; padding: 10px 14px; font-size: 13px; }
+  #g-cust .c-body { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 10px 14px; font-size: 13px; }
   #g-cust h3 { font-size: 12px; margin: 14px 0 6px; color: var(--accent);
                text-transform: uppercase; letter-spacing: .04em; }
   #g-cust h3:first-child { margin-top: 0; }
@@ -62,7 +62,7 @@
   #g-cust .crow label { width: 118px; flex: none; font-size: 12px;
                         color: var(--muted); overflow: hidden;
                         text-overflow: ellipsis; white-space: nowrap; }
-  #g-cust .crow input[type=range] { flex: 1; accent-color: var(--accent); }
+  #g-cust .crow input[type=range] { flex: 1; min-width: 0; accent-color: var(--accent); }
   #g-cust .crow .val { width: 44px; flex: none; text-align: right;
                        font-size: 12px; color: var(--text); }
   #g-cust .swatch { width: 14px; height: 14px; flex: none; border-radius: 4px;
