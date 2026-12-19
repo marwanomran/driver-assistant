@@ -13,11 +13,14 @@ model on the other end:
 - Destructive ops are reversible: delete trashes a backup first, update backs
   up the old version before overwriting, restore_card brings backups back.
 """
+from typing import Any
+
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from . import db
 from . import knowledge
+from . import spotter
 from .activity import feed
 
 server = MCPServer(
@@ -30,7 +33,10 @@ server = MCPServer(
         "IDs, status and origin are server-assigned — never send them. "
         "delete_card moves a card to trash (restore_card brings it back); "
         "update_card backs up the old version first. Never write HTML — "
-        "sections are structured JSON (paragraph/list/table/links)."
+        "sections are structured JSON (paragraph/list/table/links). "
+        "spotter_* tools search the Spotter TMS site (loads, drivers, fuel, "
+        "payroll, tolls, PO, history); call spotter_status first if a "
+        "Spotter call fails, and spotter_switch_company to change company."
     ),
 )
 
@@ -213,3 +219,192 @@ async def restore_card(card_id: str) -> dict[str, object]:
 async def list_trash() -> dict[str, object]:
     items = knowledge.list_trash()
     return {"ok": True, "count": len(items), "items": items}
+
+
+# ---------------------------------------------------------------- Spotter TMS
+#
+# The AI can search the Spotter TMS site (tms.spotter.ai) through these tools.
+# They talk to the site's own REST API (fleetmanager.spotter.ai) with the
+# stored session — see app/spotter.py for the site map, auth flow, company
+# switching and load-wait strategy. Sessions live in SQLite settings only.
+
+_spot = spotter.SpotterClient()
+
+
+def _scalar_view(obj: Any, max_str: int = 160) -> Any:
+    """Compact view for list output: keep scalars, drop nested structures,
+    truncate long strings. Full records come from the detail tools."""
+    if isinstance(obj, dict):
+        return {k: _scalar_view(v, max_str) for k, v in obj.items()
+                if isinstance(v, (str, int, float, bool, type(None)))}
+    if isinstance(obj, list):
+        return [_scalar_view(v, max_str) for v in obj[:5]]
+    if isinstance(obj, str) and len(obj) > max_str:
+        return obj[:max_str] + "…"
+    return obj
+
+
+def _clip(rows: list, limit: int) -> list:
+    return [_scalar_view(r) for r in (rows or [])[:max(1, min(int(limit or 25), 100))]]
+
+
+async def _spot(fn, *args, **kwargs):
+    """Run a SpotterClient method, translating failures to ToolError."""
+    try:
+        return await fn(*args, **kwargs)
+    except spotter.SpotterError as e:
+        raise ToolError(str(e))
+
+
+@server.tool(name="spotter_status",
+             title="Spotter session health",
+             description="Check the Spotter TMS connection: stored session, "
+                       "current company, available companies and API latency. "
+                       "Call this first when a Spotter tool fails or when you "
+                       "are unsure the site is reachable.",
+             annotations={"readOnlyHint": True})
+async def spotter_status() -> dict[str, object]:
+    return await _spot(_spot.status)
+
+
+@server.tool(name="spotter_login",
+             title="Sign in to Spotter TMS",
+             description="Sign in to Spotter TMS with email + password and store "
+                       "the session. If the account requires a 2FA code or a "
+                       "password change, the tool says so — complete sign-in in "
+                       "the browser, then re-seed the token from there.",
+             annotations={"openWorldHint": True, "idempotentHint": True})
+async def spotter_login(email: str, password: str) -> dict[str, object]:
+    return await _spot(_spot.login, email, password)
+
+
+@server.tool(name="spotter_list_companies",
+             title="List Spotter companies",
+             description="Companies on the Spotter account (multi-company "
+                       "accounts have several; data tools see the active one).",
+             annotations={"readOnlyHint": True})
+async def spotter_list_companies() -> dict[str, object]:
+    companies = await _spot(_spot.companies)
+    return {"ok": True, "count": len(companies), "companies": companies}
+
+
+@server.tool(name="spotter_switch_company",
+             title="Switch Spotter company",
+             description="Switch the active company by name (case-insensitive, "
+                       "substring ok) or numeric id. Other Spotter tools then "
+                       "see that company's data. The browser UI needs a page "
+                       "reload to reflect the switch.",
+             annotations={"openWorldHint": True, "idempotentHint": True})
+async def spotter_switch_company(company: str) -> dict[str, object]:
+    return await _spot(_spot.switch_company, company)
+
+
+@server.tool(name="spotter_search_loads",
+             title="Search Spotter loads",
+             description="Search loads (Loads page). Date window defaults to the "
+                       "last 14 days. Optional status filter, driver-name "
+                       "substring filter. Returns compact rows — use "
+                       "spotter_get_load for one load's full record.",
+             annotations={"readOnlyHint": True})
+async def spotter_search_loads(start_date: str = "", end_date: str = "",
+                               status: str = "", driver: str = "",
+                               limit: int = 25) -> dict[str, object]:
+    data = await _spot(_spot.search_loads, start_date, end_date, status, driver,
+                       page=1, page_size=min(int(limit or 25), 100))
+    return {"ok": True, "count": data["count"], "returned": data["returned"],
+            "loads": _clip(data["loads"], limit)}
+
+
+@server.tool(name="spotter_get_load",
+             title="Read one Spotter load",
+             description="Full record of a single load by numeric id "
+                       "(spotter_search_loads returns ids).",
+             annotations={"readOnlyHint": True})
+async def spotter_get_load(load_id: str) -> dict[str, object]:
+    load = await _spot(_spot.get_load, load_id)
+    return {"ok": True, "load": _scalar_view(load, max_str=400)}
+
+
+@server.tool(name="spotter_list_profiles",
+             title="List Spotter drivers/trucks/trailers",
+             description="Profiles page data: kind = drivers | trucks | "
+                       "trailers. Default statuses mirror the site (drivers "
+                       "ACTIVE+PRE-HIRE, trucks ACTIVE). Compact rows.",
+             annotations={"readOnlyHint": True})
+async def spotter_list_profiles(kind: str = "drivers", status: str = "",
+                                limit: int = 25) -> dict[str, object]:
+    data = await _spot(_spot.list_profiles, kind, status,
+                       page_size=min(int(limit or 25), 100))
+    return {"ok": True, "count": data["count"], "returned": data["returned"],
+            "profiles": _clip(data["profiles"], limit)}
+
+
+@server.tool(name="spotter_fuel_summary",
+             title="Spotter fuel totals",
+             description="Fuel page numbers for a date range (default last 30 "
+                       "days): total spend, miles, and spend/quantity grouped "
+                       "by fuel item (FUEL, DEF, ...).",
+             annotations={"readOnlyHint": True})
+async def spotter_fuel_summary(start_date: str = "", end_date: str = "") -> dict[str, object]:
+    return {"ok": True, **await _spot(_spot.fuel_summary, start_date, end_date)}
+
+
+@server.tool(name="spotter_payroll_adjustments",
+             title="Spotter payroll adjustments",
+             description="Payroll page adjustments for a date range (default "
+                       "last 30 days): amount, concept, driver, pay date, "
+                       "franchise, who added it.",
+             annotations={"readOnlyHint": True})
+async def spotter_payroll_adjustments(start_date: str = "", end_date: str = "") -> dict[str, object]:
+    data = await _spot(_spot.payroll_adjustments, start_date, end_date)
+    return {"ok": True, **{k: v for k, v in data.items() if k != "adjustments"},
+            "adjustments": _clip(data["adjustments"], 50)}
+
+
+@server.tool(name="spotter_tolls",
+             title="Spotter toll transactions",
+             description="Tolls page data for a date range (default last 30 "
+                       "days): amount, plaza, state, posting date, attribution.",
+             annotations={"readOnlyHint": True})
+async def spotter_tolls(start_date: str = "", end_date: str = "") -> dict[str, object]:
+    data = await _spot(_spot.tolls, start_date, end_date)
+    return {"ok": True, "start_date": data["start_date"], "end_date": data["end_date"],
+            "count": data["count"], "total_amount": data["total_amount"],
+            "tolls": _clip(data["tolls"], 50)}
+
+
+@server.tool(name="spotter_po_items",
+             title="Spotter PO items",
+             description="PO page items for a date range (default last 7 days). "
+                       "Compact rows; nested children are dropped.",
+             annotations={"readOnlyHint": True})
+async def spotter_po_items(start_date: str = "", end_date: str = "",
+                           limit: int = 25) -> dict[str, object]:
+    data = await _spot(_spot.po_items, start_date, end_date,
+                       page_size=min(int(limit or 25), 100))
+    return {"ok": True, "count": data["count"], "returned": data["returned"],
+            "items": _clip(data["items"], limit)}
+
+
+@server.tool(name="spotter_history",
+             title="Search Spotter change history",
+             description="History page audit trail: who changed what. Optional "
+                       "search substring; default window last 90 days. Each "
+                       "entry carries a compact {field: prev/new} diff.",
+             annotations={"readOnlyHint": True})
+async def spotter_history(search: str = "", start_date: str = "",
+                          end_date: str = "", limit: int = 25) -> dict[str, object]:
+    data = await _spot(_spot.change_logs, search, start_date, end_date,
+                       page_size=min(int(limit or 25), 100))
+    entries = []
+    for e in (data["entries"] or [])[:max(1, min(int(limit or 25), 100))]:
+        row = _scalar_view(e)
+        diff = e.get("diff") if isinstance(e, dict) else None
+        if isinstance(diff, dict):
+            row["diff"] = {k: {"prev": _scalar_view(v.get("prev")),
+                               "new": _scalar_view(v.get("new"))}
+                           for k, v in list(diff.items())[:12]
+                           if isinstance(v, dict)}
+        entries.append(row)
+    return {"ok": True, "count": data["count"], "returned": len(entries),
+            "entries": entries}
