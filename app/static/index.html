@@ -3369,11 +3369,11 @@ function mSvgChart(days, segFn, fmtVal, tipFn) {
     }).join('');
     const total = totals[i];
     const label = total > 0 && n <= 16
-      ? `<text x="${(x + barW / 2).toFixed(1)}" y="${(y - 5).toFixed(1)}" font-size="13" font-weight="600" `
+      ? `<text x="${(x + barW / 2).toFixed(1)}" y="${(y - 5).toFixed(1)}" font-size="14" font-weight="600" `
         + `text-anchor="middle" style="fill:var(--text)">${escapeHtml(fmtVal(total))}</text>`
       : '';
     const xlab = i % step === 0
-      ? `<text x="${(x + barW / 2).toFixed(1)}" y="${H - 9}" font-size="12" text-anchor="middle" `
+      ? `<text x="${(x + barW / 2).toFixed(1)}" y="${H - 9}" font-size="14" text-anchor="middle" `
         + `style="fill:var(--muted)">${escapeHtml(d.day.slice(5))}</text>`
       : '';
     parts.push(`<g><title>${escapeHtml(tipFn(d))}</title>${segs}${label}${xlab}</g>`);
@@ -3395,14 +3395,14 @@ function renderDailyCharts(days) {
   note.textContent = 'Per-day activity for the selected period (local days). '
     + 'Hover a bar for exact numbers.';
   const callsDiv = document.createElement('div');
-  callsDiv.innerHTML = '<div class="hint" style="font-size:12px;margin:2px 0 2px">AI calls per day</div>'
+  callsDiv.innerHTML = '<div class="hint" style="font-size:14px;margin:2px 0 2px">AI calls per day</div>'
     + mSvgChart(days, d => [{v: d.calls, color: 'var(--accent)'}],
       v => String(v),
       d => `${d.day}: ${d.calls} calls · ${d.prompt_tokens.toLocaleString()} in / `
         + `${d.completion_tokens.toLocaleString()} out tokens`);
   box.appendChild(callsDiv);
   const costDiv = document.createElement('div');
-  costDiv.innerHTML = '<div class="hint" style="font-size:12px;margin:0 0 2px">Expected cost per day '
+  costDiv.innerHTML = '<div class="hint" style="font-size:14px;margin:0 0 2px">Expected cost per day '
     + '<span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:var(--ok);vertical-align:middle"></span> off-peak '
     + '<span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:var(--warn);vertical-align:middle"></span> peak</div>'
     + mSvgChart(days, d => [{v: d.cost_offpeak, color: 'var(--ok)'},
