@@ -164,11 +164,13 @@ def restart_pending() -> Optional[dict]:
 
 
 def check(force: bool = False) -> dict:
-    """Compare local HEAD against origin. Returns a status dict; never raises.
+    """Compare local HEAD against origin, and the running copy against the
+    folder. Returns a status dict; never raises.
 
     Statuses: repo=false (not a git copy) | ok (up to date) | update
-    (behind) | diverged (local commits not on origin) | error.
-    Background calls are throttled unless force=True."""
+    (behind origin — OR the folder already holds newer code than THIS process,
+    i.e. a restart is pending) | diverged (local commits not on origin) |
+    error. Background calls are throttled unless force=True."""
     root = repo_root()
     if not _is_repo(root):
         return {"status": "repo=false", "message": "This copy is not a git "
@@ -192,6 +194,18 @@ def check(force: bool = False) -> dict:
                 "current": ver, "message": f"This copy has {ahead} local commit"
                 f"{'s' if ahead != 1 else ''} not on the remote — resolve them "
                 f"before updating."}
+    pending = restart_pending()
+    if pending:
+        # Folder is up to date with origin, but THIS process still runs older
+        # code (e.g. an external pull landed while the app kept running). The
+        # user-facing fix is a restart: "Update now" fast-forwards (no-op),
+        # then reopens the app on the newer files via the launcher.
+        cur = ver.get("version") or "an older version"
+        return {"status": "update", "behind": 0, "ahead": 0, "current": ver,
+                "restart": True,
+                "message": f"Restart needed — this app is running {cur}, but "
+                           f"the app folder is already on {pending['version']}. "
+                           f"Update now reopens the app on the new version."}
     return {"status": "ok", "behind": 0, "ahead": 0, "current": ver,
             "message": "Up to date."}
 
@@ -206,13 +220,19 @@ def update_gates() -> dict:
     code, porcelain, err = _git(["status", "--porcelain"], cwd=root, timeout=30)
     if code != 0:
         return {"ok": False, "reason": f"git status failed: {err or 'exit ' + str(code)}"}
-    if porcelain:
+    # Only MODIFIED/STAGED tracked files block an update: UNTRACKED files (a
+    # user's own .bat, notes, …) can never be harmed by a fast-forward — if an
+    # incoming commit ever collides with one, the updater script's pull fails
+    # cleanly, reports it and reopens the app anyway. Blocking on untracked
+    # files would make every "Update now" dead-end for perfectly safe trees.
+    lines = [l.strip() for l in porcelain.splitlines() if l.strip()]
+    dirty = [l for l in lines if not l.startswith("??")]
+    if dirty:
         # Name the folder AND the dirty files: "working tree is not clean"
         # alone is a dead end — the user can't tell WHICH copy is dirty.
-        lines = [l.strip() for l in porcelain.splitlines() if l.strip()]
-        shown = "; ".join(lines[:10])
-        if len(lines) > 10:
-            shown += f"; … and {len(lines) - 10} more"
+        shown = "; ".join(dirty[:10])
+        if len(dirty) > 10:
+            shown += f"; … and {len(dirty) - 10} more"
         return {"ok": False, "reason": f"Working tree is not clean — commit "
                 f"or stash the local changes in {root} before updating: "
                 f"{shown}"}
@@ -221,6 +241,14 @@ def update_gates() -> dict:
         return {"ok": False, "reason": f"Local commits diverge from the remote "
                 f"({ahead} ahead) — fast-forward is not possible."}
     if behind == 0:
+        # Restart-only case: the folder IS origin, but THIS process still runs
+        # older code (an external pull landed while the app kept running). The
+        # fix is a restart: "Update now" fast-forwards (no-op) and reopens the
+        # app on the newer files via the launcher. Without a pending restart
+        # there is truly nothing to do.
+        if restart_pending():
+            return {"ok": True, "behind": 0, "ahead": 0, "root": root,
+                    "restart_only": True}
         return {"ok": False, "reason": "Already up to date — nothing to update."}
     code, _, err = _git(["rev-parse", "--verify", "origin/HEAD"], cwd=root, timeout=15)
     if code != 0:

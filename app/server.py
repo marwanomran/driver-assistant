@@ -201,9 +201,12 @@ async def _update_startup_check():
         await asyncio.sleep(3)
         status = updater.check(force=False)
         if status.get("status") == "update":
+            # Use the check's own message: it covers both "N commits behind"
+            # and the restart-pending case (folder newer than this process,
+            # behind == 0), which a fixed "X commit(s) behind" would misstate.
             await feed.publish("update",
-                              f"Update available — {status.get('behind', 0)} commit(s) behind. "
-                              f"Open Settings → Updates to update now.", status)
+                              status.get("message", "Update available.") +
+                              " Open Settings → Updates to update now.", status)
     except Exception:
         pass  # updates must never disturb the app
 

@@ -34,6 +34,15 @@ def _write(path, text):
         fh.write(text)
 
 
+def _pin_running_to_folder():
+    """Pin RUNNING_VERSION to what the CURRENT folder holds.
+
+    check() compares the running copy against the folder (restart-pending),
+    so without pinning, a test repo's versions would always look "behind" the
+    real repo this test process was launched from."""
+    updater.RUNNING_VERSION = dict(updater.version_string())
+
+
 def test_version_and_status_non_repo():
     """A folder that is not a git repo degrades gracefully everywhere."""
     plain = tempfile.mkdtemp(prefix="da_plain_", dir=_tmp)
@@ -72,6 +81,7 @@ def test_git_flow_end_to_end():
     cwd = os.getcwd()
     try:
         os.chdir(work)
+        _pin_running_to_folder()   # folder == running copy -> no restart pending
         ver = updater.version_string()
         assert ver["repo"] is True and ver["tag"] == "v1.0.0", ver
 
@@ -182,6 +192,7 @@ def test_throttle():
     cwd = os.getcwd()
     try:
         os.chdir(work)
+        _pin_running_to_folder()   # folder == running copy -> no restart pending
         st1 = updater.check(force=True)
         assert st1["status"] == "ok", st1
         st2 = updater.check(force=False)   # throttled (just checked)
@@ -217,16 +228,76 @@ def test_running_version_vs_disk():
         assert updater.running_version()["version"] == "v0.9.0"
         pend = updater.restart_pending()
         assert pend is not None and pend["version"] == "v1.0.0", pend
+        # The folder holds newer code than this process -> the update button
+        # must flip: status "update" with restart=True (behind == 0).
         st = updater.check(force=True)
-        assert st["status"] == "ok", st
+        assert st["status"] == "update", st
+        assert st["restart"] is True, st
+        assert st["behind"] == 0, st
         assert st["current"]["version"] == "v0.9.0", st
-        # Folder matches what is running -> nothing pending.
+        # Folder matches what is running -> nothing pending, back to "ok".
         updater.RUNNING_VERSION = dict(updater.version_string())
         assert updater.restart_pending() is None
+        st = updater.check(force=True)
+        assert st["status"] == "ok", st
     finally:
         os.chdir(cwd)
         updater.RUNNING_VERSION = saved
     print("running-vs-disk version reporting OK")
+
+
+def test_gates_restart_only_and_untracked():
+    """Gates: untracked files never block an update; and when the folder is
+    up to date with origin but the RUNNING process is behind (external pull),
+    the gates pass in restart-only mode so "Update now" can reopen the app on
+    the newer files. A genuine behind-origin update still takes priority."""
+    root = tempfile.mkdtemp(prefix="da_gates_", dir=_tmp)
+    bare = os.path.join(root, "remote.git")
+    work = os.path.join(root, "work")
+    _git(["init", "--bare", "-b", "main", bare], root)
+    _git(["clone", bare, work], root)
+    _write(os.path.join(work, "a.txt"), "v1\n")
+    _git(_GIT_FLAGS + ["add", "-A"], work)
+    _git(_GIT_FLAGS + ["commit", "-m", "init"], work)
+    _git(["branch", "-M", "main"], work)
+    _git(["push", "-u", "origin", "main"], work)
+    _git(_GIT_FLAGS + ["tag", "v1.0.0"], work)
+    _git(["push", "origin", "v1.0.0"], work)
+
+    cwd = os.getcwd()
+    saved = updater.RUNNING_VERSION
+    try:
+        os.chdir(work)
+        # Untracked files (a user's own .bat, notes, …) must NOT block.
+        _write(os.path.join(work, "my notes.txt"), "local only\n")
+        _pin_running_to_folder()
+        gates = updater.update_gates()
+        # Nothing to update yet (folder == origin == running) -> blocked.
+        assert gates["ok"] is False and "up to date" in gates["reason"], gates
+        # Folder == origin, but this process runs older code -> restart-only.
+        updater.RUNNING_VERSION = {"version": "v0.9.0", "sha": "abc1234",
+                                   "tag": "v0.9.0", "repo": True}
+        gates = updater.update_gates()
+        assert gates["ok"] is True and gates.get("restart_only") is True, gates
+        st = updater.check(force=True)
+        assert st["status"] == "update" and st["restart"] is True, st
+        assert st["behind"] == 0, st
+        # A genuine behind-origin update still wins over the restart case.
+        seed = os.path.join(root, "seed")
+        _git(["clone", bare, seed], root)
+        _write(os.path.join(seed, "b.txt"), "v2\n")
+        _git(_GIT_FLAGS + ["add", "-A"], seed)
+        _git(_GIT_FLAGS + ["commit", "-m", "v2"], seed)
+        _git(["push", "origin", "main"], seed)
+        st = updater.check(force=True)
+        assert st["status"] == "update" and st["behind"] == 1, st
+        assert "restart" not in st, st
+        gates = updater.update_gates()
+        assert gates["ok"] is True and "restart_only" not in gates, gates
+    finally:
+        os.chdir(cwd)
+        updater.RUNNING_VERSION = saved
+    print("restart-only gates + untracked files OK")
 
 
 if __name__ == "__main__":
@@ -235,4 +306,5 @@ if __name__ == "__main__":
     test_dirty_tree_and_diverged_blocked()
     test_throttle()
     test_running_version_vs_disk()
+    test_gates_restart_only_and_untracked()
     print("\nALL UPDATER TESTS PASSED")
