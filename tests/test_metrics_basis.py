@@ -104,9 +104,26 @@ def test_by_purpose_cost():
     print("by-purpose cost OK")
 
 
+def test_cost_providers():
+    """The same tokens priced on Qwen/Kimi/Claude (flat rates, cache-aware)."""
+    _fresh()
+    epoch = time.time()
+    _insert(epoch, pt=1000, ct=500, cached=0)
+    s = db.metrics_summary(epoch - 1)
+    cp = s["cost_providers"]
+    assert set(cp) == {"qwen", "kimi", "claude"}, cp
+    for p in cp:
+        exp = pricing.provider_cost_usd(p, 1000, 500, 0)
+        assert abs(cp[p] - exp) < 1e-6, (p, cp[p], exp)
+    # sanity: Claude/Kimi (K3 tier) cost more than Qwen for the same tokens
+    assert cp["qwen"] < cp["claude"] and cp["qwen"] < cp["kimi"]
+    print("per-provider cost boxes OK")
+
+
 if __name__ == "__main__":
     test_pricing_uses_processing_time()
     test_week_period_starts_sunday()
     test_by_day_buckets()
     test_by_purpose_cost()
+    test_cost_providers()
     print("\nALL METRICS-BASIS TESTS PASSED")

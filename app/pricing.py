@@ -54,3 +54,31 @@ def call_cost_usd(model: str, prompt_tokens: int, completion_tokens: int,
     miss = max(0, int(prompt_tokens or 0) - cached)
     return (cached * r["hit"][i] + miss * r["miss"][i]
             + int(completion_tokens or 0) * r["out"][i]) / 1_000_000
+
+
+# Other cloud providers, for the Metrics tab's "what if I ran this traffic on
+# X" comparison boxes. USD per 1M tokens, flat rates (no peak/off-peak windows
+# like DeepSeek). Cached input bills at each provider's cache-read rate;
+# `prompt_tokens` again includes cached tokens. Rates checked Dec 2026:
+#   qwen   — qwen-plus tier on Alibaba Model Studio ($0.40 in / $1.20 out,
+#            cache read $0.04). qwen-max is ~4x, qwen-turbo ~10x cheaper.
+#   kimi   — K3 flagship tier on platform.kimi.ai ($3.00 in / $15.00 out,
+#            cache hit $0.30). K2.6 is ~3x cheaper ($0.95 / $4.00).
+#   claude — Sonnet 4.5 on the Anthropic API ($3.00 in / $15.00 out,
+#            cache read $0.30). Haiku 4.5 is ~3x cheaper ($1 / $5).
+PROVIDER_RATES = {
+    "qwen":   {"in": 0.40, "out": 1.20, "cache": 0.04},
+    "kimi":   {"in": 3.00, "out": 15.00, "cache": 0.30},
+    "claude": {"in": 3.00, "out": 15.00, "cache": 0.30},
+}
+
+
+def provider_cost_usd(provider: str, prompt_tokens: int, completion_tokens: int,
+                      cached_tokens: int) -> float:
+    """Expected USD cost of ONE call on a flat-rate provider (qwen/kimi/claude).
+    Unknown providers bill as the cheapest (qwen) so the box never crashes."""
+    r = PROVIDER_RATES.get(provider, PROVIDER_RATES["qwen"])
+    cached = max(0, min(int(cached_tokens or 0), int(prompt_tokens or 0)))
+    miss = max(0, int(prompt_tokens or 0) - cached)
+    return (cached * r["cache"] + miss * r["in"]
+            + int(completion_tokens or 0) * r["out"]) / 1_000_000

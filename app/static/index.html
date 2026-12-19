@@ -4364,9 +4364,10 @@ async function loadDecisions() {
 }
 
 // ---------- metrics ----------
-// Server returns /api/metrics counts for the chosen period. The DeepSeek cost
-// is a hypothetical "what this traffic would cost" figure (the active provider
-// may be local/free) computed from logged tokens at query time.
+// Server returns /api/metrics counts for the chosen period. The cost boxes are
+// hypothetical "what this traffic would cost" figures per provider (the active
+// provider may be local/free), computed from logged tokens at query time:
+// DeepSeek with its peak/off-peak split, plus flat-rate Qwen/Kimi/Claude.
 function fmtUsd(v) {
   if (v === 0) return '$0.000000';
   if (v < 0.0001) return '<$0.0001';
@@ -4394,12 +4395,24 @@ async function loadMetrics() {
   box.appendChild(mStat('Cached input', j.cached_tokens.toLocaleString()));
   box.appendChild(mStat('Expected cost (DeepSeek)', fmtUsd(j.cost_total),
     'peak ' + fmtUsd(j.cost_peak) + ' · off-peak ' + fmtUsd(j.cost_offpeak)));
+  // Same traffic priced on the other cloud providers (flat rates, no
+  // peak/off-peak windows). Keys come from pricing.PROVIDER_RATES.
+  const cp = j.cost_providers || {};
+  box.appendChild(mStat('Expected cost (Qwen)', fmtUsd(cp.qwen || 0),
+    'qwen-plus tier $0.40 in / $1.20 out'));
+  box.appendChild(mStat('Expected cost (Kimi)', fmtUsd(cp.kimi || 0),
+    'K3 tier $3.00 in / $15.00 out'));
+  box.appendChild(mStat('Expected cost (Claude)', fmtUsd(cp.claude || 0),
+    'Sonnet 4.5 $3.00 in / $15.00 out'));
   $('m-cost-note').textContent =
-    'DeepSeek rates (peak Mon–Fri 01:00–04:00 & 06:00–10:00 UTC, half price otherwise; '
-    + 'Chinese public holidays not modelled). Cost is split by the time each call was '
-    + 'processed (review time), evaluated in UTC regardless of the machine\'s timezone.'
-    + ' Shown even when the active provider is local/free — it is an estimate.'
-    + ' Back-filled rows are token estimates from stored text, not exact logs.';
+    'Each box prices the same logged tokens on that provider — a "what if" '
+    + 'estimate, shown even when the active provider is local/free. DeepSeek: '
+    + 'peak Mon–Fri 01:00–04:00 & 06:00–10:00 UTC at peak rates, half price '
+    + 'otherwise (Chinese public holidays not modelled); the daily cost chart '
+    + 'below uses DeepSeek. Qwen/Kimi/Claude are flat rates (rates checked '
+    + 'Dec 2026). Cost is split by the time each call was processed (review '
+    + 'time), evaluated in UTC regardless of the machine\'s timezone. '
+    + 'Back-filled rows are token estimates from stored text, not exact logs.';
   renderDailyCharts(j.by_day || []);
   const p = $('m-purposes');
   p.innerHTML = (j.by_purpose || []).length ? j.by_purpose.map(x =>
@@ -4472,7 +4485,7 @@ function renderDailyCharts(days) {
         + `${d.completion_tokens.toLocaleString()} out tokens`);
   box.appendChild(callsDiv);
   const costDiv = document.createElement('div');
-  costDiv.innerHTML = '<div class="hint" style="font-size:14px;margin:0 0 2px">Expected cost per day '
+  costDiv.innerHTML = '<div class="hint" style="font-size:14px;margin:0 0 2px">Expected cost per day (DeepSeek) '
     + '<span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:var(--ok);vertical-align:middle"></span> off-peak '
     + '<span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:var(--warn);vertical-align:middle"></span> peak</div>'
     + mSvgChart(days, d => [{v: d.cost_offpeak, color: 'var(--ok)'},
