@@ -85,7 +85,10 @@
   <div id="p-body" class="hint">Loading…</div>
 </div>
 
-<script src="/vendor/3d-force-graph.min.js"></script>
+<!-- three-setup.js assigns window.THREE (module scripts and defer scripts
+     run in document order after parsing) so the bundle uses one three.js. -->
+<script type="module" src="/vendor/three-setup.js"></script>
+<script src="/vendor/3d-force-graph.min.js" defer></script>
 <script>
 // Standalone full-window graph (opened by the Knowledge tab's Browser button).
 // Same behaviour as the embedded view, plus a side panel that shows the
@@ -290,7 +293,10 @@ async function init() {
     edges: (j.edges || []).map(e => ({...e})),
   });
 }
-init();
+// The graph bundle is deferred (it needs window.THREE from the module
+// wrapper above), so wait for DOMContentLoaded — which fires after every
+// deferred script has run — before building the graph.
+document.addEventListener('DOMContentLoaded', init);
 </script>
 </body>
 </html>

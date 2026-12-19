@@ -317,6 +317,35 @@ async def vendor_force_graph():
                         headers={"Cache-Control": "public, max-age=86400"})
 
 
+@app.get("/vendor/three.module.js")
+async def vendor_three_module():
+    """three.js r187 module build — the same revision the graph bundle
+    carries internally. three-setup.js exposes it as window.THREE so the
+    bundle and its label sprites share ONE three instance. Module scripts
+    require a JavaScript MIME type, hence the explicit media_type. Cached
+    hard — it never changes."""
+    return FileResponse(os.path.join(STATIC_DIR, "vendor", "three.module.js"),
+                        media_type="text/javascript",
+                        headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/vendor/three.core.js")
+async def vendor_three_core():
+    """Core half of the three.js r187 build (three.module.js imports it)."""
+    return FileResponse(os.path.join(STATIC_DIR, "vendor", "three.core.js"),
+                        media_type="text/javascript",
+                        headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/vendor/three-setup.js")
+async def vendor_three_setup():
+    """The tiny module wrapper that assigns window.THREE. Never cached —
+    it may change between releases."""
+    return FileResponse(os.path.join(STATIC_DIR, "vendor", "three-setup.js"),
+                        media_type="text/javascript",
+                        headers={"Cache-Control": "no-store"})
+
+
 # ---------------- settings ----------------
 
 def _clamp_int(value, lo: int, hi: int, fallback: int) -> int:

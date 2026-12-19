@@ -281,6 +281,7 @@
   <span id="header-version" class="badge off" title="App version — Settings → Updates">…</span>
   <span id="mode-badge" class="badge dry">DRY RUN</span>
   <span class="grow"></span>
+  <button class="small ghost" onclick="openKnowledgeBase()" title="Open the 3D knowledge graph full-size in the browser">&#129504; Knowledge Base</button>
   <button class="small ghost" onclick="openChat()">&#128172; Chat test</button>
   <button class="small ghost" onclick="openGuide()">? Setup guide</button>
   <button class="small ghost" id="header-update-btn" onclick="checkForUpdatesHeader()" title="Check GitHub for a newer version &mdash; same check as Settings &rarr; Updates">&#10227; Check for updates</button>
@@ -846,6 +847,9 @@
   </div>
 </div>
 
+<!-- three-setup.js assigns window.THREE before the bundle loads (module
+     scripts and defer scripts run in document order after parsing). -->
+<script type="module" src="/vendor/three-setup.js"></script>
 <script src="/vendor/3d-force-graph.min.js" defer></script>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -4019,6 +4023,11 @@ function renderHelp() {
     '<h1>' + h.title + '</h1>' + h.html;
   $('help-content').scrollTop = 0;
 }
+// ---------- knowledge base (standalone 3D graph) ----------
+function openKnowledgeBase() {
+  window.open('/graph', '_blank');
+}
+
 // ---------- manual chat test ----------
 let chatHistory = [];
 function openChat() {
