@@ -729,6 +729,9 @@ async def update_settings(payload: dict):
 
 GRAPH_SETTINGS_DEFAULTS = {
     "hues": {},                 # category -> hue shift in degrees (-180..180)
+    "colors": {},               # category -> picked base color "#rrggbb" (empty = default)
+    "bg": "#000000",            # graph background color "#rrggbb"
+    "link_color": "",           # picked structural link color "" = built-in default
     "brightness": 1.0,          # global color brightness multiplier
     "saturation": 1.0,          # global color saturation multiplier
     "base_glow": 0.15,          # emissive luminance of every node at rest
@@ -737,6 +740,7 @@ GRAPH_SETTINGS_DEFAULTS = {
     "bloom_hover": 2.4,         # bloom pass strength, hovering
     "node_size": 4.0,           # nodeRelSize
     "link_width": 0.9,          # structural link width (tag edges = 55% of it)
+    "label_size": 1.0,          # label sprite scale multiplier (0.5..3.0)
 }
 
 _GRAPH_RANGE = (
@@ -744,13 +748,25 @@ _GRAPH_RANGE = (
     ("base_glow", 0.0, 0.6), ("hover_glow", 0.0, 6.0),
     ("bloom_base", 0.0, 3.0), ("bloom_hover", 0.0, 6.0),
     ("node_size", 1.0, 10.0), ("link_width", 0.1, 3.0),
+    ("label_size", 0.5, 3.0),
 )
+
+_HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def _clean_color(value, fallback):
+    """A "#rrggbb" string, or the fallback when invalid/missing."""
+    if isinstance(value, str) and _HEX_COLOR.match(value.strip()):
+        return value.strip().lower()
+    return fallback
 
 
 def _validate_graph_settings(payload) -> dict:
     if not isinstance(payload, dict):
         raise ValueError("settings must be an object")
     out = dict(GRAPH_SETTINGS_DEFAULTS)
+    out["hues"] = dict(GRAPH_SETTINGS_DEFAULTS["hues"])
+    out["colors"] = dict(GRAPH_SETTINGS_DEFAULTS["colors"])
     hues = payload.get("hues")
     if isinstance(hues, dict):
         clean = {}
@@ -761,6 +777,18 @@ def _validate_graph_settings(payload) -> dict:
             except (TypeError, ValueError):
                 continue
         out["hues"] = clean
+    colors = payload.get("colors")
+    if isinstance(colors, dict):
+        clean = {}
+        for k, v in colors.items():
+            k = str(k)[:60]
+            if isinstance(v, str) and _HEX_COLOR.match(v.strip()):
+                clean[k] = v.strip().lower()
+        out["colors"] = clean
+    if "bg" in payload:
+        out["bg"] = _clean_color(payload.get("bg"), GRAPH_SETTINGS_DEFAULTS["bg"])
+    if "link_color" in payload:
+        out["link_color"] = _clean_color(payload.get("link_color"), "")
     for key, lo, hi in _GRAPH_RANGE:
         if key in payload:
             out[key] = round(_clamp_float(payload[key], lo, hi, out[key]), 2)
@@ -2063,8 +2091,12 @@ async def knowledge_card_get(card_id: str):
                             status_code=404)
     title_of = {c.get("id", ""): c.get("title", "")
                 for c in knowledge.list_cards()}
+    cards_of, backlinks = knowledge.reference_context(
+        card_id, card.get("links"))
     return {"ok": True, "card": card,
-            "html": knowledge.render_card_fragment(card, title_of)}
+            "html": knowledge.render_card_fragment(card, title_of,
+                                                  cards_of=cards_of,
+                                                  backlinks=backlinks)}
 
 
 @app.post("/api/knowledge/cards")

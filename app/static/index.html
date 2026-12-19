@@ -385,6 +385,9 @@
                         color: var(--muted); overflow: hidden;
                         text-overflow: ellipsis; white-space: nowrap; }
   #k-cust .crow input[type=range] { flex: 1; accent-color: var(--accent); }
+  #k-cust .crow input[type=color] { width: 36px; height: 22px; flex: none; padding: 0;
+           border: 1px solid var(--border); border-radius: 4px; background: var(--panel2);
+           cursor: pointer; }
   #k-cust .crow .val { width: 44px; flex: none; text-align: right;
                        font-size: 12px; color: var(--text); }
   #k-cust .swatch { width: 14px; height: 14px; flex: none; border-radius: 4px;
@@ -702,7 +705,7 @@
         <div class="row" style="margin-bottom:6px;align-items:center">
           <span id="k-graph-cats" class="grow"></span>
           <button class="small ghost" id="k-graph-rot" onclick="toggleGraphRotate()" title="Slowly spin the graph">Auto-rotate: off</button>
-          <button class="small ghost" onclick="toggleGraphCustomize()" title="Tune colors, glow and sizes — sliders apply live, Save keeps them as the default">Customize</button>
+          <button class="small ghost" onclick="toggleGraphCustomize()" title="Pick actual colors per department, tune hues, glow, sizes and the scene — sliders apply live, Save keeps them as the default">Customize</button>
           <button class="small ghost" onclick="resetGraphView()" title="Fit the whole graph in view">Reset view</button>
           <button class="small" onclick="openBrowserGraph()" title="Open the graph in a new browser window — bigger and easier to use">Browser</button>
         </div>
@@ -2432,7 +2435,7 @@ async function sendReview() {
 // posted). Steps stream via the review-step WS mechanism (review_id ->
 // _stepTargets), tagged per send. Attachments: images (vision), text files
 // and PDFs — via the picker or Ctrl+V.
-const _askS = { history: [], atts: [], busy: false, gen: 0, hlTerms: null };
+const _askS = { history: [], atts: [], busy: false, gen: 0 };
 let _askGsLoaded = false;   // saved graph palette fetched once per page load
 
 function _askStatus(t) { $('ask-session-status').textContent = t; }
@@ -2442,7 +2445,6 @@ function openAskSession() {
   _askS.history = [];
   _askS.atts = [];
   _askS.busy = false;
-  _askS.hlTerms = null;              // rebuilt on first highlighted answer
   if (!_askGsLoaded) { _askGsLoaded = true; loadGraphSettings(); }
   const tw = (() => { try { return localStorage.getItem('askTraceW') || ''; }
                       catch (e) { return ''; } })();
@@ -2552,25 +2554,27 @@ document.addEventListener('paste', (e) => {
   attachAskFiles(files);
 });
 
-// ---- domain-term highlighting in answers --------------------------------
+// ---- domain-term highlighting ------------------------------------------
 // Department terms take their colour from the saved graph Customize palette
 // (_catColor -> _kTunedColor); channel names and the driver-rep app name use
 // one fixed indigo. Matches are wrapped in tinted chips over text nodes only
-// (TreeWalker), so markdown tags and links inside the answer are never broken.
+// (TreeWalker), so markdown tags and links are never broken. Used by Ask AI
+// answers AND the knowledge-card detail view.
 const _ASK_DEPT_CATS = [['dispatch', 'Dispatch'], ['maintenance', 'Maintenance'],
   ['eld', 'ELD'], ['driver rep', 'Driver Rep'], ['driver reps', 'Driver Rep'],
   ['safety', 'Safety'], ['after hours', 'Afterhours'], ['afterhours', 'Afterhours'],
   ['onboarding', 'Onboarding Team']];
 const _ASK_HL_COLOR = '#a5b4fc';
+let _hlTermCache = null;   // built once per page load (departments/channels/rep)
 function _askTermRe(term) {
   const esc = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp('(?<![A-Za-z0-9])' + esc + '(?![A-Za-z0-9])', 'gi');
 }
-async function _askHlTerms() {
-  if (_askS.hlTerms) return _askS.hlTerms;
+async function _hlTerms() {
+  if (_hlTermCache) return _hlTermCache;
   const terms = [];
   for (const [term, cat] of _ASK_DEPT_CATS)
-    terms.push({ re: _askTermRe(term), color: _catColor(cat) });
+    terms.push({ re: _askTermRe(term), cat });
   try {
     const chans = await (await fetch('/api/channels')).json();
     for (const c of (chans || [])) {
@@ -2581,11 +2585,11 @@ async function _askHlTerms() {
   const rep = ($('driver-rep-name') && $('driver-rep-name').value.trim()) || '';
   if (rep) terms.push({ re: _askTermRe(rep), color: _ASK_HL_COLOR });
   terms.sort((a, b) => b.re.source.length - a.re.source.length);  // longest first
-  _askS.hlTerms = terms;
+  _hlTermCache = terms;
   return terms;
 }
-async function highlightAskTerms(el) {
-  const terms = await _askHlTerms();
+async function highlightTerms(el) {
+  const terms = await _hlTerms();
   if (!terms.length) return;
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
   const nodes = [];
@@ -2603,8 +2607,9 @@ async function highlightAskTerms(el) {
         if (m.index > last) frag.appendChild(document.createTextNode(text.slice(last, m.index)));
         const span = document.createElement('span');
         span.className = 'hl';
-        span.style.color = t.color;
-        span.style.background = t.color + '22';
+        const color = t.cat ? _catColor(t.cat) : t.color;   // departments follow the palette
+        span.style.color = color;
+        span.style.background = color + '22';
         span.textContent = m[0];
         frag.appendChild(span);
         last = m.index + m[0].length;
@@ -2717,7 +2722,7 @@ function appendAskAnswer(j) {
   const box = $('ask-session-msgs');
   box.appendChild(div);
   box.scrollTop = box.scrollHeight;
-  highlightAskTerms(body);   // async; no-op if the session closed meanwhile
+  highlightTerms(body);   // async; no-op if the session closed meanwhile
 }
 
 async function sendAskSession() {
@@ -3132,13 +3137,14 @@ function renderKnowledgeList() {
     return;
   }
   list.innerHTML = items.map(c => {
+    const catC = _catColor(c.category);          // saved palette color per category
     const chips = [
-      `<span class="chip">${escapeHtml(c.category || 'Other')}</span>`,
+      `<span class="chip" style="color:${catC}; background:${catC}22; border-color:${catC}55">${escapeHtml(c.category || 'Other')}</span>`,
       ...(c.tags || []).map(t => `<span class="chip">${escapeHtml(t)}</span>`),
       (c.status === 'pending' ? '<span class="chip chip-alert">pending</span>' : ''),
     ].join('');
     const lessons = (c.lessons || []).map(l => `<div>• ${escapeHtml(l)}</div>`).join('');
-    return `<div class="k-card${c.id === _kSelectedId ? ' k-selected' : ''}" id="kcard-${escapeHtml(c.id)}">
+    return `<div class="k-card${c.id === _kSelectedId ? ' k-selected' : ''}" id="kcard-${escapeHtml(c.id)}" style="border-left:3px solid ${catC}">
       <div class="k-head">
         <b>${escapeHtml(c.title || c.id)}</b>
         ${chips}
@@ -3200,6 +3206,7 @@ async function toggleCard(id) {
   }
   det.innerHTML = _kHtml[id];
   det.style.display = 'block';
+  highlightTerms(det);   // department/channel chips inside the card body
 }
 
 async function deleteCard(id) {
@@ -3238,29 +3245,41 @@ function _rebuildCatNorm() {
 _rebuildCatNorm();
 const _catColor = (c) => K_CAT_NORM[String(c || '').toLowerCase().replace(/[^a-z0-9]/g, '')] || K_CAT_COLORS.Other;
 const K_GRAPH_BG = '#000000';
+// Current graph background: the Customize pick when valid, else black.
+function _graphBg() {
+  const bg = _kGS && _kGS.bg;
+  return (typeof bg === 'string' && _HEX6.test(bg)) ? bg : K_GRAPH_BG;
+}
 
 // ---------- customization (Customize panel) ----------
 // Saved look & feel. Loaded from the server (GET /api/graph-settings — the
 // shared default), falling back to this browser's localStorage. Sliders apply
 // live; Save persists them so they become the default for everyone.
 const _kGS_DEFAULTS = {
-  hues: {}, brightness: 1, saturation: 1,
+  hues: {}, colors: {}, bg: '#000000', linkColor: '',
+  brightness: 1, saturation: 1,
   baseGlow: 0.15, hoverGlow: 2, bloomBase: 0.9, bloomHover: 2.4,
-  nodeSize: 4, linkWidth: 0.9,
+  nodeSize: 4, linkWidth: 0.9, labelSize: 1,
 };
-let _kGS = Object.assign({}, _kGS_DEFAULTS, { hues: {} });
+// Fresh state object: hues/colors must NEVER share references with the
+// defaults object, or a pick would leak into "Reset to defaults".
+function _kGSFresh() { return Object.assign({}, _kGS_DEFAULTS, { hues: {}, colors: {} }); }
+let _kGS = _kGSFresh();
 const _kGS_RANGE = {   // slider bounds — the server clamps the same ranges
   brightness: [0.25, 2], saturation: [0, 2],
   baseGlow: [0, 0.6], hoverGlow: [0, 6],
   bloomBase: [0, 3], bloomHover: [0, 6],
   nodeSize: [1, 10], linkWidth: [0.1, 3],
+  labelSize: [0.5, 3],
 };
+const _HEX6 = /^#[0-9a-fA-F]{6}$/;
 // server (snake_case) <-> UI (camelCase) key mapping
 const _kGS_KEYMAP = {
   brightness: 'brightness', saturation: 'saturation',
   base_glow: 'baseGlow', hover_glow: 'hoverGlow',
   bloom_base: 'bloomBase', bloom_hover: 'bloomHover',
   node_size: 'nodeSize', link_width: 'linkWidth',
+  label_size: 'labelSize', link_color: 'linkColor', bg: 'bg',
 };
 const _kGS_SECTIONS = [
   { title: 'Colors', rows: [
@@ -3276,6 +3295,9 @@ const _kGS_SECTIONS = [
   { title: 'Nodes & links', rows: [
     { key: 'nodeSize', label: 'Node size', min: 1, max: 10, step: 0.5 },
     { key: 'linkWidth', label: 'Link width', min: 0.1, max: 3, step: 0.05 },
+  ] },
+  { title: 'Scene', rows: [
+    { key: 'labelSize', label: 'Label size', min: 0.5, max: 3, step: 0.05 },
   ] },
 ];
 
@@ -3311,10 +3333,13 @@ function _kHslToHex(h, s, l) {
   const q = (v) => Math.round((v + m) * 255).toString(16).padStart(2, '0');
   return '#' + q(r) + q(g) + q(b);
 }
-// Effective color for one category: default hue shifted, saturation and
-// brightness scaled. All sliders at default reproduce the original hex.
+// Effective color for one category: a picked color (Customize) becomes the
+// base, otherwise the default hex — then hue shift, saturation and brightness
+// apply on top. All controls at default reproduce the original hex.
 function _kTunedColor(cat) {
-  const base = K_CAT_DEFAULTS[cat] || K_CAT_DEFAULTS.Other;
+  const picked = _kGS.colors && _kGS.colors[cat];
+  const base = (typeof picked === 'string' && _HEX6.test(picked))
+    ? picked : (K_CAT_DEFAULTS[cat] || K_CAT_DEFAULTS.Other);
   const { h, s, l } = _kHexToHsl(base);
   const shift = _kClamp(_kGS.hues[cat] || 0, -180, 180, 0);
   const sat = _kClamp(_kGS.saturation, 0, 2, 1);
@@ -3325,6 +3350,7 @@ function _kApplyGraphTuning() {
   for (const cat in K_CAT_DEFAULTS) K_CAT_COLORS[cat] = _kTunedColor(cat);
   _rebuildCatNorm();
   if (_kGraph) {
+    _kGraph.backgroundColor(_graphBg());
     _kGraph.nodeRelSize(_kClamp(_kGS.nodeSize, 1, 10, 4));
     _kGraph.linkWidth(l => l.kind === 'tag' ? _kGS.linkWidth * 0.55 : _kGS.linkWidth);
     _kGraph.refresh();   // recolor + re-glow with the new palette
@@ -3345,13 +3371,23 @@ function _mixHex(a, b, t) {
 function _graphNodeColor(n) {
   const base = _catColor(n.category);
   if (!_kHover || n.id === _kHover || _kNeighbors.has(n.id)) return base;
-  return _mixHex(base, K_GRAPH_BG, 0.8);          // dim everything else
+  return _mixHex(base, _graphBg(), 0.8);          // dim everything else
 }
 
 function _graphLinkColor(l) {
   const tag = l.kind === 'tag';
   const s = l.source && (l.source.id || l.source);
   const t = l.target && (l.target.id || l.target);
+  const picked = (typeof _kGS.linkColor === 'string' && _HEX6.test(_kGS.linkColor))
+    ? _kGS.linkColor : '';
+  if (picked) {
+    // Picked link color: structural links use it directly; tag edges are a
+    // darker tint; hover-connected brighten; the rest dim toward the bg.
+    if (!_kHover) return tag ? _mixHex(picked, '#0a0e18', 0.72) : picked;
+    if (s === _kHover || t === _kHover)
+      return tag ? _mixHex(picked, '#ffffff', 0.3) : _mixHex(picked, '#ffffff', 0.6);
+    return _mixHex(picked, _graphBg(), 0.8);
+  }
   // Whiter than before: the bloom pass (threshold 0.15) makes baseline links
   // glow softly and hover-connected ones glow brightly.
   if (!_kHover) return tag ? '#2a3450' : '#c2cce6';
@@ -3598,7 +3634,9 @@ function _graphLabel(n) {
   const sp = new THREE.Sprite(new THREE.SpriteMaterial(
       {map: new THREE.CanvasTexture(cv), depthTest: false, transparent: true}));
   const r = Math.cbrt(1 + (n.degree || 0)) * _kClamp(_kGS.nodeSize, 1, 10, 4); // matches nodeRelSize
-  sp.scale.set(w * 3 / 40, 3, 1);
+  const k = _kClamp(_kGS.labelSize, 0.5, 3, 1);   // label-size dial
+  sp.scale.set(w * 3 / 40 * k, 3 * k, 1);
+  sp.userData.labelW = w * 3 / 40;                // unscaled width, for the dial
   sp.position.set(0, r + 2.6, 0);
   sp.renderOrder = 10;
   sp.layers.enable(LABEL_LAYER);   // masked out of the bloom: text stays crisp
@@ -3624,8 +3662,11 @@ function _relayoutLabels() {
       while (q) { if (q.__graphObjType) { type = q.__graphObjType; break; } q = q.parent; }
       if (type === 'node') {
         for (const c of ch.children || [])
-          if (c.isSprite && c.userData.labelOff)
+          if (c.isSprite && c.userData.labelOff) {
             c.position.copy(_kUpVec).multiplyScalar(c.userData.labelOff);
+            const k = _kClamp(_kGS.labelSize, 0.5, 3, 1);   // label-size dial
+            c.scale.set((c.userData.labelW || 2.25) * k, 3 * k, 1);
+          }
         continue;
       }
       find(ch);
@@ -3675,7 +3716,7 @@ async function loadKnowledgeGraph() {
   if (!_kGraph) {
     el.innerHTML = '';
     _kGraph = ForceGraph3D()(el)
-      .backgroundColor(K_GRAPH_BG)
+      .backgroundColor(_graphBg())
       .nodeRelSize(_kClamp(_kGS.nodeSize, 1, 10, 4))
       .nodeResolution(24)                        // smooth "perfect" spheres
       .nodeVal(n => 1 + (n.degree || 0))         // size by link count
@@ -3927,13 +3968,20 @@ function _kCatId(cat) { return String(cat).replace(/[^a-z0-9]/gi, '_'); }
 function buildGraphCustomizePanel() {
   const body = $('k-cust-body');
   if (body.dataset.built) return;
-  let html = '<h3>Category colors</h3><div class="hint" style="margin-bottom:6px">Shift each hue — swatches show the result.</div>';
+  let html = '<h3>Category colors</h3><div class="hint" style="margin-bottom:6px">Pick an actual color, or shift the hue — swatches show the result.</div>';
   for (const cat in K_CAT_DEFAULTS) {
+    const cur = (_kGS.colors && _kGS.colors[cat]) || K_CAT_DEFAULTS[cat] || '#96a0c2';
     html += `<div class="crow"><span class="swatch" id="sw-${_kCatId(cat)}"></span>`
       + `<label title="${escapeHtml(cat)}">${escapeHtml(cat)}</label>`
+      + `<input type="color" class="pick" data-cat="${escapeHtml(cat)}" value="${cur}">`
       + `<input type="range" class="hue" data-cat="${escapeHtml(cat)}" min="-180" max="180" step="1" value="0">`
       + `<span class="val" id="hv-${_kCatId(cat)}">0°</span></div>`;
   }
+  html += '<h3>Scene</h3>';
+  html += `<div class="crow"><label>Graph background</label>`
+    + `<input type="color" id="pick-bg" value="${_graphBg()}"></div>`;
+  html += `<div class="crow"><label>Link color</label>`
+    + `<input type="color" id="pick-link" value="${(typeof _kGS.linkColor === 'string' && _HEX6.test(_kGS.linkColor)) ? _kGS.linkColor : '#c2cce6'}"></div>`;
   for (const sec of _kGS_SECTIONS) {
     html += `<h3>${sec.title}</h3>`;
     for (const r of sec.rows) {
@@ -3945,6 +3993,11 @@ function buildGraphCustomizePanel() {
   }
   body.innerHTML = html;
   body.dataset.built = '1';
+  body.querySelectorAll('input.pick').forEach(inp =>
+    inp.addEventListener('input', () => onGraphPick(inp.dataset.cat, inp.value)));
+  const pbg = $('pick-bg'), plk = $('pick-link');
+  if (pbg) pbg.addEventListener('input', () => { _kGS.bg = pbg.value; _kApplyGraphTuning(); });
+  if (plk) plk.addEventListener('input', () => { _kGS.linkColor = plk.value; _kApplyGraphTuning(); });
   body.querySelectorAll('input.hue').forEach(inp =>
     inp.addEventListener('input', () => onGraphHueShift(inp.dataset.cat, inp.value)));
   for (const sec of _kGS_SECTIONS) {
@@ -3957,14 +4010,23 @@ function buildGraphCustomizePanel() {
 }
 function fillGraphCustomizeInputs() {
   const body = $('k-cust-body');
+  body.querySelectorAll('input.pick').forEach(inp => {
+    const cat = inp.dataset.cat;
+    const cur = (_kGS.colors && _kGS.colors[cat]) || K_CAT_DEFAULTS[cat] || '#96a0c2';
+    inp.value = cur;
+    const sw = $('sw-' + _kCatId(cat));
+    if (sw) sw.style.background = _kTunedColor(cat);
+  });
   body.querySelectorAll('input.hue').forEach(inp => {
     const cat = inp.dataset.cat;
     inp.value = _kGS.hues[cat] || 0;
     const hv = $('hv-' + _kCatId(cat));
     if (hv) hv.textContent = Math.round(_kGS.hues[cat] || 0) + '°';
-    const sw = $('sw-' + _kCatId(cat));
-    if (sw) sw.style.background = _kTunedColor(cat);
   });
+  const pbg = $('pick-bg'), plk = $('pick-link');
+  if (pbg) pbg.value = _graphBg();
+  if (plk) plk.value = (typeof _kGS.linkColor === 'string' && _HEX6.test(_kGS.linkColor))
+    ? _kGS.linkColor : '#c2cce6';
   for (const sec of _kGS_SECTIONS) {
     for (const r of sec.rows) {
       const inp = $('sl-' + r.key);
@@ -3973,6 +4035,13 @@ function fillGraphCustomizeInputs() {
       if (vl) vl.textContent = (+_kGS[r.key]).toFixed(2);
     }
   }
+}
+function onGraphPick(cat, v) {
+  if (!_kGS.colors) _kGS.colors = {};
+  _kGS.colors[cat] = v;
+  const sw = $('sw-' + _kCatId(cat));
+  if (sw) sw.style.background = _kTunedColor(cat);
+  _kApplyGraphTuning();
 }
 function onGraphHueShift(cat, v) {
   _kGS.hues[cat] = _kClamp(v, -180, 180, 0);
@@ -3997,17 +4066,19 @@ function toggleGraphCustomize() {
   _kCustStatus('');
 }
 function resetGraphCustomize() {
-  _kGS = Object.assign({}, _kGS_DEFAULTS, { hues: {} });
+  _kGS = _kGSFresh();
   fillGraphCustomizeInputs();
   _kApplyGraphTuning();
   _kCustStatus('Reset to defaults — press Save to keep');
 }
 async function saveGraphCustomize() {
   const body = JSON.stringify({
-    hues: _kGS.hues, brightness: _kGS.brightness, saturation: _kGS.saturation,
+    hues: _kGS.hues, colors: _kGS.colors, bg: _kGS.bg, link_color: _kGS.linkColor,
+    brightness: _kGS.brightness, saturation: _kGS.saturation,
     base_glow: _kGS.baseGlow, hover_glow: _kGS.hoverGlow,
     bloom_base: _kGS.bloomBase, bloom_hover: _kGS.bloomHover,
     node_size: _kGS.nodeSize, link_width: _kGS.linkWidth,
+    label_size: _kGS.labelSize,
   });
   try { localStorage.setItem('kGraphSettings', body); } catch (e) { /* private mode */ }
   try {
@@ -4022,7 +4093,7 @@ async function saveGraphCustomize() {
   }
 }
 function mergeGraphSettings(s) {
-  _kGS = Object.assign({}, _kGS_DEFAULTS, { hues: {} });
+  _kGS = _kGSFresh();
   if (!s || typeof s !== 'object') return;
   for (const [sk, fk] of Object.entries(_kGS_KEYMAP)) {
     if (s[sk] !== undefined) s[fk] = s[sk];
@@ -4037,6 +4108,16 @@ function mergeGraphSettings(s) {
       if (s.hues[cat] !== undefined) _kGS.hues[cat] = _kClamp(s.hues[cat], -180, 180, 0);
     }
   }
+  if (s.colors && typeof s.colors === 'object') {
+    for (const cat in K_CAT_DEFAULTS) {
+      const v = s.colors[cat];
+      if (typeof v === 'string' && _HEX6.test(v)) _kGS.colors[cat] = v.toLowerCase();
+    }
+  }
+  if (typeof s.bg === 'string' && _HEX6.test(s.bg)) _kGS.bg = s.bg.toLowerCase();
+  if (typeof s.linkColor === 'string'
+      && (s.linkColor === '' || _HEX6.test(s.linkColor)))
+    _kGS.linkColor = s.linkColor.toLowerCase();
 }
 async function loadGraphSettings() {
   let stored = null;
