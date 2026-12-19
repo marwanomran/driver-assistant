@@ -3336,7 +3336,9 @@ async function loadMetrics() {
   const p = $('m-purposes');
   p.innerHTML = (j.by_purpose || []).length ? j.by_purpose.map(x =>
     `<div class="ev"><b>${escapeHtml(x.purpose)}</b> — ${x.calls} calls · `
-    + `${x.prompt_tokens.toLocaleString()} in / ${x.completion_tokens.toLocaleString()} out</div>`
+    + `${x.prompt_tokens.toLocaleString()} in / ${x.completion_tokens.toLocaleString()} out`
+    + (typeof x.cost === 'number' ? ` · expected ${fmtUsd(x.cost)}` : '')
+    + `</div>`
   ).join('') : '<div class="hint">No AI calls logged for this period yet.</div>';
 }
 

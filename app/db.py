@@ -471,8 +471,8 @@ def metrics_summary(since: float) -> dict:
             "COALESCE(SUM(estimated),0) "
             "FROM ai_usage WHERE created_at >= ?", (since,)).fetchone()
         rows = con.execute(
-            "SELECT model, prompt_tokens, completion_tokens, cached_tokens, "
-            "created_at FROM ai_usage WHERE created_at >= ?",
+            "SELECT purpose, model, prompt_tokens, completion_tokens, "
+            "cached_tokens, created_at FROM ai_usage WHERE created_at >= ?",
             (since,)).fetchall()
         purposes = con.execute(
             "SELECT purpose, COUNT(*), COALESCE(SUM(prompt_tokens),0), "
@@ -483,6 +483,7 @@ def metrics_summary(since: float) -> dict:
         con.close()
 
     peak = offpeak = 0.0
+    pcost: dict[str, float] = {}
     days: dict[str, dict] = {}
     for r in rows:
         # Price at the time the call was PROCESSED (review time), not the
@@ -499,6 +500,9 @@ def metrics_summary(since: float) -> dict:
             peak += usd
         else:
             offpeak += usd
+        # Same pricing basis per purpose: price at the call's processing
+        # time, so the purpose rows always add up to the headline cost.
+        pcost[r["purpose"]] = pcost.get(r["purpose"], 0.0) + usd
         # Per-day bucket (local day, matching the period dropdown's buckets).
         key = time.strftime("%Y-%m-%d", time.localtime(epoch))
         d = days.setdefault(key, {
@@ -528,7 +532,9 @@ def metrics_summary(since: float) -> dict:
         "by_day": sorted(days.values(), key=lambda d: d["day"]),
         "by_purpose": [
             {"purpose": p["purpose"], "calls": p[1], "prompt_tokens": p[2],
-             "completion_tokens": p[3]} for p in purposes],
+             "completion_tokens": p[3],
+             "cost": round(pcost.get(p["purpose"], 0.0), 6)}
+            for p in purposes],
     }
 
 

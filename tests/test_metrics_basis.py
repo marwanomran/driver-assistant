@@ -26,13 +26,13 @@ def _fresh():
 
 
 def _insert(created_at, message_ts=None, model="deepseek-chat",
-            pt=1000, ct=500, cached=0):
+            pt=1000, ct=500, cached=0, purpose="classify"):
     con = db._conn()
     con.execute(
         "INSERT INTO ai_usage(created_at,provider,model,purpose,"
         "prompt_tokens,completion_tokens,cached_tokens,estimated,message_ts) "
         "VALUES(?,?,?,?,?,?,?,0,?)",
-        (created_at, "test", model, "classify", pt, ct, cached, message_ts))
+        (created_at, "test", model, purpose, pt, ct, cached, message_ts))
     con.commit()
     con.close()
 
@@ -86,8 +86,27 @@ def test_by_day_buckets():
     print("per-day chart buckets OK")
 
 
+def test_by_purpose_cost():
+    """Each purpose row carries the expected cost, priced on the same basis
+    (processing time, UTC), and the purpose rows sum to the headline total."""
+    _fresh()
+    epoch = time.time()
+    _insert(epoch, purpose="classify")
+    _insert(epoch, purpose="chat", pt=2000)
+    s = db.metrics_summary(epoch - 1)
+    bp = {x["purpose"]: x for x in s["by_purpose"]}
+    assert set(bp) == {"classify", "chat"}, bp
+    exp_classify = pricing.call_cost_usd("deepseek-chat", 1000, 500, 0, epoch)
+    exp_chat = pricing.call_cost_usd("deepseek-chat", 2000, 500, 0, epoch)
+    assert abs(bp["classify"]["cost"] - exp_classify) < 1e-6, bp
+    assert abs(bp["chat"]["cost"] - exp_chat) < 1e-6, bp
+    assert abs(sum(x["cost"] for x in s["by_purpose"]) - s["cost_total"]) < 1e-6
+    print("by-purpose cost OK")
+
+
 if __name__ == "__main__":
     test_pricing_uses_processing_time()
     test_week_period_starts_sunday()
     test_by_day_buckets()
+    test_by_purpose_cost()
     print("\nALL METRICS-BASIS TESTS PASSED")
