@@ -44,11 +44,13 @@
   }
   .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
            padding: 14px 16px; display: flex; flex-direction: column;
-           /* The splitter fixes the panel widths: content must fit INSIDE, never
-              widen its grid track (which would push a horizontal scrollbar onto
-              the whole page). min-width:0 lets the track shrink below content;
-              overflow:hidden clips anything that still doesn't fit. */
-           min-width: 0; overflow: hidden; }
+           /* The splitter fixes the panel widths: content must never widen its
+              grid track (which would push a horizontal scrollbar onto the whole
+              page). min-width:0 lets the track shrink below content;
+              overflow-x:clip clips anything that still doesn't fit sideways.
+              Vertical stays visible: long lists (History) grow the panel and
+              the page scrolls, instead of trapping an inner scrollbar. */
+           min-width: 0; overflow-x: clip; overflow-y: visible; }
   /* flex items in tool rows may shrink to fit a narrow panel */
   .row > * { min-width: 0; }
   .panel h2 { font-size: 14px; margin: 0 0 10px; color: var(--muted);
@@ -134,14 +136,9 @@
   .chan { display: flex; justify-content: space-between; align-items: center;
           padding: 6px 10px; background: var(--panel2); border-radius: 6px; margin-bottom: 6px; }
   .chan .meta { color: var(--muted); font-size: 12px; }
-  /* decisions */
-  #decisions { max-height: 320px; overflow-y: auto; }
-  .dec { padding: 8px 10px; border-bottom: 1px solid var(--border); font-size: 13px; }
-  .dec .q { font-weight: 600; }
-  .dec .act { font-size: 11px; padding: 2px 8px; border-radius: 10px; }
-  .act-log { background: #22304a; color: var(--muted); }
-  .act-dry-runlog, .act-dry-run-delayed { background: #3a2f14; color: var(--warn); }
-  .act-dry-run-alert { background: #3d1a1a; color: var(--err); }
+  /* History reuses the .bubble cards (bubbleHtml) and grows with the page —
+     no inner scrollbar, no height cap; this only spaces the cards apart. */
+  #decisions .bubble { margin-bottom: 8px; }
   .hint { color: var(--muted); font-size: 12px; margin: 4px 0 10px; }
   .tabbar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
   .tabbar button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
@@ -4315,19 +4312,48 @@ async function saveDecisionSettings() {
 }
 
 // ---------- history ----------
+// Each decision is rendered with the SAME bubble card as the Live feed
+// (bubbleHtml), so both views look identical: time, #channel, status pill,
+// Review + open in Slack, the message, "from <sender>", an "AI thinking"
+// disclosure, classification chips, reasoning and an outcome box. The payload
+// is registered under the bubble key ("channel_id:ts") so Review works on
+// history entries too; a live-feed payload for the same message wins.
+const HIST_STATUS = { log: 'done', alert: 'alerted', 'alert-failed': 'failed',
+                      delayed: 'queued', fired: 'alerted', 'fired-sound-only': 'done',
+                      'cancelled-answered': 'rechecked', error: 'failed' };
+function histOutcome(act, qt) {
+  switch (act) {
+    case 'alert': case 'fired': return `ALERT NOW (${qt}) posted`;
+    case 'alert-failed': return `ALERT NOW (${qt}) — failed to post`;
+    case 'delayed': return 'waiting for the thread re-check';
+    case 'fired-sound-only': return 'sound played — no Slack post';
+    case 'cancelled-answered': return 'cancelled — answered in thread';
+    case 'dry-run(alert)': return `[DRY-RUN] would ALERT NOW (${qt})`;
+    case 'dry-run(delayed)': return '[DRY-RUN] would wait before alerting';
+    case 'dry-run-fire': return `[DRY-RUN] would fire (${qt})`;
+    default: return `logged — no action needed (${qt})`;
+  }
+}
 async function loadDecisions() {
-  const r = await fetch('/api/decisions?limit=100');
+  const r = await fetch('/api/decisions?limit=1000000'); // all history - grows with the page
   const items = await r.json();
   $('decisions').innerHTML = items.length ? items.map(d => {
     const c = d.classification || {};
-    return `<div class="dec">
-      <div><span class="q">${escapeHtml(c.query_type || '?')}</span>
-        <span class="act act-${d.action}">${escapeHtml(d.action)}</span>
-        <span class="meta" style="color:var(--muted);font-size:11px">${new Date(d.created_at*1000).toLocaleString()} · #${escapeHtml(d.channel_name || d.channel_id || '?')}</span></div>
-      <div>${escapeHtml((d.text || '').slice(0, 200))}</div>
-      <div style="color:var(--muted);font-size:12px">${escapeHtml(c.reasoning || '')}</div>
-      ${d.link ? `<a href="${escapeHtml(d.link)}" target="_blank" style="font-size:12px">open in Slack</a>` : ''}
-    </div>`;
+    const act = d.action || 'log';
+    const qt = c.query_type || '?';
+    const status = act.startsWith('dry-run') ? 'dryrun' : (HIST_STATUS[act] || 'done');
+    const res = { ...c }; delete res.reasoning; delete res.error; // reasoning -> "AI thinking"
+    const b = {
+      key: `${d.channel_id || ''}:${d.ts || ''}`,
+      created: d.created_at, channel_name: d.channel_name,
+      status, text: d.text, sender: d.sender, link: d.link,
+      thinking: c.reasoning || '',
+      result: Object.keys(res).length ? res : null,
+      outcome: act === 'error' ? '' : histOutcome(act, qt),
+      error: act === 'error' ? (c.error || 'classification failed') : '',
+    };
+    if (!bubbleData.has(b.key)) bubbleData.set(b.key, b);
+    return `<div class="bubble st-${status}" data-key="${escapeHtml(b.key)}">${bubbleHtml(b)}</div>`;
   }).join('') : '<div class="hint">No decisions yet.</div>';
 }
 
