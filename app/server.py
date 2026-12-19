@@ -2435,6 +2435,82 @@ async def knowledge_manual(payload: dict):
             "count": len(saved)}
 
 
+@app.post("/api/knowledge/ask")
+async def knowledge_ask(payload: dict):
+    """Ask AI — READ-ONLY Q&A over the vault + Slack search.
+
+    Payload: {question, review_id?}
+
+    The active chat provider runs as a read-only tool agent
+    (knowledge_agent.run_ask): it searches and reads vault cards first, and
+    searches Slack MESSAGES + FILES (legacy search.messages / search.files —
+    scope search:read only) when the vault does not cover the question.
+    Nothing is ever written — no cards, no Slack posts; write tools are
+    refused by the loop even if the model calls them anyway. Decision models
+    are refused with a clear error.
+
+    When the client sends a review_id, every agent step is broadcast live
+    over the WebSocket as transient "review-step" events tagged with it, so
+    the Ask popup shows the AI's work round by round.
+    """
+    question = str(payload.get("question") or "").strip()
+    if not question:
+        return JSONResponse({"ok": False, "error": "question is required"},
+                            status_code=400)
+    cfg = pipeline.provider_cfg()
+    if cfg.get("kind") == "decision":
+        return JSONResponse(
+            {"ok": False,
+             "error": f"{cfg.get('label', 'active')} is a decision model — it "
+                      "cannot answer questions. Pick a chat provider in "
+                      "Settings to use Ask AI."},
+            status_code=400)
+
+    # Live step log (same mechanism as the review popup): tagged with this
+    # review_id, nothing persisted — the response is the answer.
+    rid = str(payload.get("review_id") or "").strip() or uuid.uuid4().hex
+
+    async def on_step(step):
+        await feed.publish_transient(
+            "review-step", "", {"review_id": rid, "step": step})
+
+    uname = _current_user_name()
+
+    # Provider hand-over mirrors review: with fallback ON, a failing provider
+    # hands over to the next enabled chat provider (logged in the feed).
+    attempts = [cfg]
+    if pipeline.provider_fallback_enabled():
+        attempts = [c for _n, c in pipeline.enabled_provider_chain()
+                    if c.get("kind") != "decision"] or [cfg]
+
+    agent = None
+    agent_err: Exception | None = None
+    for acfg in attempts:
+        try:
+            agent = await knowledge_agent.run_ask(
+                acfg, question[:2000], uname, on_step=on_step)
+            break
+        except AIError as e:
+            agent_err = e
+            if acfg is not attempts[-1]:
+                await feed.publish(
+                    "error",
+                    f"{acfg.get('label') or '?'} failed ({e}) — trying the "
+                    f"next chat provider for Ask AI")
+    if agent is None:
+        await feed.publish("error", f"Ask AI failed: {agent_err}")
+        return JSONResponse({"ok": False, "error": str(agent_err)},
+                            status_code=400)
+
+    await feed.publish("knowledge",
+                       f"Ask AI answered: "
+                       f"{(agent.get('final') or '(no answer)')[:80]}")
+    return {"ok": True, "answer": agent.get("final", ""),
+            "sources": agent.get("sources") or [],
+            "rounds": agent.get("rounds", 0),
+            "review_id": rid}
+
+
 @app.post("/api/knowledge/cards/{card_id}/update")
 async def knowledge_card_update(card_id: str, payload: dict):
     """Update an existing knowledge card with new information.

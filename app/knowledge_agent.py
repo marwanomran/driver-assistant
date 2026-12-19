@@ -7,6 +7,12 @@ BEFORE writing (instead of being handed the whole vault as prompt context),
 and can UPDATE an existing card when the message refines it, or CREATE a new
 one when the knowledge is genuinely new.
 
+The Ask AI button runs the same loop in READ-ONLY mode over a smaller tool
+set (search_cards / read_card / list_cards + search_slack): the model answers
+a question from the vault first, and searches Slack messages + files (legacy
+search.messages / search.files — scope search:read only) when the vault does
+not cover it. It never writes anything — no cards, no Slack posts.
+
 The server enforces every safety rule between steps — identical to MCP, via
 the shared knowledge.create_card_from_ai / update_card_from_ai helpers:
 JSON-only writes, controlled vocabulary, server-assigned ids/status/origin,
@@ -121,6 +127,36 @@ TOOLS = [
 
 WRITE_TOOLS = ("create_card", "update_card")
 
+# Slack search tool — legacy search.messages + search.files, which need only
+# the `search:read` scope the user token already has. Read-only: nothing is
+# ever posted or modified by this tool.
+SEARCH_SLACK_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "search_slack",
+        "description": "Search Slack MESSAGES and FILES (legacy search — "
+                       "needs only search:read). Use when the vault does not "
+                       "cover the question. Returns compact message rows "
+                       "(text, channel, permalink) and file rows (title, "
+                       "type, permalink). Read-only — nothing is posted. "
+                       "Results reflect the search filters set in the Slack UI.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string",
+                          "description": "Search keywords"},
+                "limit": {"type": "integer",
+                          "description": "Max results per side (1-20)"},
+            },
+            "required": ["query"],
+        },
+    },
+}
+
+# Ask AI runs read-only: the three vault read tools + Slack search. No write
+# tool is offered, and the loop refuses any write call that slips through.
+ASK_TOOLS = [TOOLS[0], TOOLS[1], TOOLS[2], SEARCH_SLACK_SCHEMA]
+
 _MAX_TOOL_RESULT_CHARS = 3000   # per tool result fed back to the model
 _MAX_TRANSCRIPT_LINE = 600      # per line in the audit transcript
 
@@ -202,6 +238,38 @@ def build_agent_prompts(channel_name: str, sender: str, message_text: str,
     return system, "\n".join(lines)
 
 
+ASK_SYSTEM_PROMPT = """You are Driver Assistant's Ask AI. You answer ONE question for a dispatcher, using the vault first and Slack second.
+
+Tools:
+- search_cards(query, limit): keyword search over existing cards. Start every question here.
+- read_card(card_id): full content of one card.
+- list_cards(limit, category, tag): compact index of all cards.
+- search_slack(query, limit): search Slack MESSAGES and FILES (legacy search). Use ONLY when the vault does not cover the question. Read-only.
+
+How to work:
+1. Search the vault (1-3 searches). Read the best candidate(s) with read_card.
+2. If the vault answers the question -> answer from the cards. Done.
+3. If the vault does not cover it -> call search_slack with focused keywords (try 1-2 variations), then answer from the results.
+4. If neither covers it -> say plainly that you could not find an answer. Never invent facts, numbers or links.
+
+Reply rules:
+- Answer in the user's language, concise and practical.
+- Cite where each part came from: card titles, or Slack channel names / file names.
+- NEVER write, update or delete anything — this mode is read-only.
+- If tools are unavailable, answer with what you can say and note the limitation."""
+
+
+def build_ask_prompts(question: str, user_name: str) -> tuple:
+    """(system, user) prompts for the read-only Ask AI loop. The question is
+    the only user input; the model fetches knowledge itself via tools."""
+    lines = ["Answer this question.", ""]
+    lines.append(str(question or "").strip()[:2000])
+    lines.append("")
+    lines.append("Search the vault first. Use search_slack only when the vault "
+                 "does not cover it. Read-only mode — never write anything.")
+    return ASK_SYSTEM_PROMPT, "\n".join(lines)
+
+
 # ---------------------------------------------------------------- tool results
 
 def _compact_row(card: dict) -> dict:
@@ -273,6 +341,87 @@ def _tool_list(args: dict) -> dict:
             "cards": [_compact_row(c) for c in cards]}
 
 
+async def _tool_search_slack(args: dict) -> dict:
+    """search_slack execution — legacy Slack search (messages + files).
+
+    Needs the configured token (or a captured browser session) only; the
+    legacy endpoints require just `search:read`. Errors are fed back to the
+    model so it can answer from the vault instead.
+    """
+    from . import slack_client
+    from .pipeline import pipeline
+    token = pipeline.slack_token()
+    if not token and not slack_client.get_session():
+        return {"ok": False,
+                "error": "Slack is not configured — add the token in Settings"}
+    q = str(args.get("query") or "").strip()
+    if not q:
+        return {"ok": False, "error": "query is required"}
+    limit = max(1, min(int(args.get("limit") or 8), 20))
+    client = slack_client.SlackReadOnlyClient(token)
+    # Permalinks need the workspace domain (auth.test, cached); "" is fine —
+    # rows then simply carry no link.
+    try:
+        domain = (await pipeline._workspace_info(client)).get("domain", "")
+    except Exception:
+        domain = ""
+    try:
+        data = await client.search(q, count=limit, domain=domain)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    n_m, n_f = len(data["messages"]), len(data["files"])
+    return {"ok": True, "messages": data["messages"], "files": data["files"],
+            "errors": data["errors"],
+            "note": (f"{n_m} message(s), {n_f} file(s) — legacy search "
+                     "respects the filters set in the Slack UI")}
+
+
+# Ask AI collects citation candidates from read tool results so the answer
+# can show WHERE it came from (cards, Slack messages, files). Deduped + capped.
+_SOURCE_CAP = 12
+
+
+def _source_key(s: dict) -> str:
+    ident = s.get("id") or s.get("permalink") or s.get("title") or "?"
+    return f"{s.get('type')}:{ident}"
+
+
+def _collect_sources(name: str, result: dict, sources: list) -> None:
+    """Record citation candidates from one read tool result (dedup, capped)."""
+    if not isinstance(result, dict) or not result.get("ok"):
+        return
+    if len(sources) >= _SOURCE_CAP:
+        return
+    seen = {_source_key(s) for s in sources}
+
+    def add(entry: dict) -> None:
+        key = _source_key(entry)
+        if key not in seen and len(sources) < _SOURCE_CAP:
+            seen.add(key)
+            sources.append(entry)
+
+    if name == "search_cards":
+        for c in result.get("cards") or []:
+            add({"type": "card", "id": str(c.get("id") or ""),
+                 "title": str(c.get("title") or "")})
+    elif name == "read_card":
+        card = result.get("card") or {}
+        add({"type": "card", "id": str(card.get("id") or ""),
+             "title": str(card.get("title") or "")})
+    elif name == "search_slack":
+        for m in result.get("messages") or []:
+            add({"type": "slack_message",
+                 "channel_id": str(m.get("channel_id") or ""),
+                 "channel_name": str(m.get("channel_name") or ""),
+                 "ts": str(m.get("ts") or ""),
+                 "permalink": str(m.get("permalink") or ""),
+                 "preview": _short(str(m.get("text") or ""), 120)})
+        for f in result.get("files") or []:
+            add({"type": "slack_file",
+                 "title": str(f.get("title") or f.get("name") or ""),
+                 "permalink": str(f.get("permalink") or "")})
+
+
 def _tool_write(name: str, args: dict, user_name: str,
                 writes: list, max_writes: int) -> dict:
     """create_card / update_card execution — the SAME validated helpers the
@@ -299,10 +448,16 @@ def _tool_write(name: str, args: dict, user_name: str,
                      else "updated — old version backed up in trash")}
 
 
-def _run_tool(name: str, args, user_name: str,
-              writes: list, max_writes: int) -> dict:
+async def _run_tool(name: str, args, user_name: str,
+                    writes: list, max_writes: int,
+                    read_only: bool = False) -> dict:
     """Dispatch one tool call. `args` is None when the arguments were not
-    valid JSON — that is fed back as an error so the model can retry."""
+    valid JSON — that is fed back as an error so the model can retry.
+
+    `read_only` (Ask AI mode) refuses any write tool the model calls anyway,
+    so the loop can never touch the vault even if the model ignores the
+    offered tool list. Slack search is async (httpx); everything else is not.
+    """
     if args is None:
         return {"ok": False, "error": "arguments were not valid JSON"}
     if name == "search_cards":
@@ -311,6 +466,12 @@ def _run_tool(name: str, args, user_name: str,
         return _tool_read(args)
     if name == "list_cards":
         return _tool_list(args)
+    if name == "search_slack":
+        return await _tool_search_slack(args)
+    if read_only and name in WRITE_TOOLS:
+        return {"ok": False,
+                "error": ("read-only mode — create_card/update_card are not "
+                          "available here; answer the question instead")}
     if name in WRITE_TOOLS:
         return _tool_write(name, args, user_name, writes, max_writes)
     return {"ok": False, "error": f"unknown tool: {name}"}
@@ -353,6 +514,8 @@ def _step_detail(name: str, args) -> str:
         if name == "list_cards":
             bits = [str(args[k]) for k in ("category", "tag") if args.get(k)]
             return ", ".join(bits) or "all cards"
+        if name == "search_slack":
+            return f'Slack: "{_short(str(args.get("query") or ""), 80)}"'
         if name in WRITE_TOOLS:
             card = args.get("card") or {}
             title = _short(str(card.get("title") or ""), 60)
@@ -377,6 +540,9 @@ def _result_detail(name: str, result: dict) -> str:
             return f"card {_short(str((result.get('card') or {}).get('title') or ''), 60)}"
         if name == "list_cards":
             return f"{result.get('returned', 0)} of {result.get('count', 0)} cards"
+        if name == "search_slack":
+            return (f"{len(result.get('messages') or [])} message(s), "
+                    f"{len(result.get('files') or [])} file(s)")
         if name in WRITE_TOOLS:
             return _short(str(result.get("note") or result.get("id") or "saved"),
                           _STEP_DETAIL_CAP)
@@ -399,16 +565,22 @@ async def _emit_step(on_step, step: dict) -> None:
 # ---------------------------------------------------------------- the loop
 
 async def _run_loop(cfg, messages, writes, transcript, user_name,
-                    max_rounds, max_writes, out, on_step=None) -> tuple:
+                    max_rounds, max_writes, out, on_step=None,
+                    tools=TOOLS, read_only=False, sources=None,
+                    purpose="agent-cards") -> tuple:
     """Model <-> tools until the model replies without tool calls (or the
-    round cap is hit). Returns (final message dict, rounds used)."""
+    round cap is hit). Returns (final message dict, rounds used).
+
+    `tools` picks the offered schema list (ASK_TOOLS for Ask AI); `read_only`
+    refuses write tools even if the model calls them anyway; `sources`
+    (optional list) collects citation candidates from read results."""
     rounds = 0
     msg = {"content": "", "tool_calls": []}
     last_thinking = ""
     while rounds < max_rounds:
         rounds += 1
-        msg = await chat_tools(cfg, messages, TOOLS, timeout=120, out=out,
-                               purpose="agent-cards")
+        msg = await chat_tools(cfg, messages, tools, timeout=120, out=out,
+                               purpose=purpose)
         thinking = str((out or {}).get("thinking") or "")
         if thinking and thinking != last_thinking:
             last_thinking = thinking
@@ -428,9 +600,12 @@ async def _run_loop(cfg, messages, writes, transcript, user_name,
                               f"{_short(raw_args if isinstance(raw_args, str) else json.dumps(raw_args), 400)}")
             await _emit_step(on_step, {"type": "tool", "tool": name or "?",
                                        "detail": _step_detail(name, args)})
-            result = _run_tool(name, args, user_name, writes, max_writes)
+            result = await _run_tool(name, args, user_name, writes,
+                                     max_writes, read_only)
             result_text = json.dumps(result, ensure_ascii=False)
             transcript.append(f"  result: {_short(result_text, _MAX_TRANSCRIPT_LINE)}")
+            if sources is not None:
+                _collect_sources(name, result, sources)
             await _emit_step(on_step,
                              {"type": "result", "tool": name or "?",
                               "ok": bool(isinstance(result, dict)
@@ -505,6 +680,45 @@ async def run_review(cfg, channel_name: str, sender: str, message_text: str,
                              ai=ai_meta)
     return {"final": msg.get("content") or "",
             "writes": writes,
+            "transcript": "\n".join(transcript),
+            "rounds": rounds,
+            "thinking": out.get("thinking", "")}
+
+
+async def run_ask(cfg, question: str, user_name: str,
+                  max_rounds: int = 6, out: dict | None = None,
+                  on_step=None) -> dict:
+    """READ-ONLY Q&A over the vault + Slack search (the Ask AI button).
+
+    `on_step` is an optional async callback receiving one dict per visible
+    step (thinking / tool / result / final) for live UI display; it is fully
+    fail-safe. `sources` collects citation candidates (cards, Slack messages,
+    files) from every read tool result.
+
+    Returns {"final": str, "sources": [...], "transcript": str, "rounds": int,
+    "thinking": str}. Nothing is ever written — the loop refuses write tools
+    even if the model calls them anyway.
+    Raises ai_client.AIError when the provider call itself fails.
+    """
+    out = out if out is not None else {}
+    system, user = build_ask_prompts(question, user_name)
+    messages = [{"role": "system", "content": system},
+                {"role": "user", "content": user}]
+    transcript = ["=== knowledge agent run (ask) ==="]
+    writes: list = []
+    sources: list = []
+
+    msg, rounds = await _run_loop(cfg, messages, writes, transcript,
+                                  user_name, max_rounds, 0, out, on_step,
+                                  tools=ASK_TOOLS, read_only=True,
+                                  sources=sources, purpose="agent-ask")
+
+    transcript.append(f"[final] {_short(msg.get('content') or '(no reply)', _MAX_TRANSCRIPT_LINE)}")
+    await _emit_step(on_step, {"type": "final",
+                               "text": _short(msg.get("content") or "(no reply)",
+                                              _STEP_DETAIL_CAP)})
+    return {"final": msg.get("content") or "",
+            "sources": sources,
             "transcript": "\n".join(transcript),
             "rounds": rounds,
             "thinking": out.get("thinking", "")}

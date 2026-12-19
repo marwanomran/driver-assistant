@@ -262,9 +262,15 @@
   .review-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px;
                  border-bottom: 1px solid var(--border); background: var(--panel2); }
   .review-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
-  #manual-modal, #update-modal, #sanitize-modal, #diff-modal, #log-modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
+  #manual-modal, #update-modal, #sanitize-modal, #diff-modal, #log-modal, #ask-modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
                   align-items: center; justify-content: center; z-index: 60; }
-  #manual-modal.open, #update-modal.open, #sanitize-modal.open, #diff-modal.open, #log-modal.open { display: flex; }
+  #manual-modal.open, #update-modal.open, #sanitize-modal.open, #diff-modal.open, #log-modal.open, #ask-modal.open { display: flex; }
+  /* Ask AI answer pane (rendered after the step log) */
+  .ask-answer { background: var(--panel2); border: 1px solid var(--border); border-radius: 10px;
+                padding: 10px 12px; font-size: 13px; line-height: 1.55;
+                white-space: pre-wrap; overflow-wrap: anywhere; }
+  .ask-answer ul { margin: 4px 0 0; padding-left: 18px; }
+  .ask-answer li { margin: 2px 0; }
   /* unified diff view: green = added, red = removed, in ONE view */
   .diff-view { max-height: 58vh; overflow: auto; border: 1px solid var(--border); border-radius: 8px;
                padding: 8px 10px; background: var(--bg2, #14161a); font-size: 12.5px; line-height: 1.6; }
@@ -630,6 +636,7 @@
     <div class="tabpane" id="pane-knowledge">
       <div class="row">
         <span class="hint grow">Knowledge Vault &mdash; case cards your AI writes from messages you mark with <b>Review</b> in Live activity. A card's lessons are automatically folded into classification and reply suggestions.</span>
+        <button class="small" onclick="openAsk()" title="Ask a question — the AI answers from your cards, and searches Slack messages & files when the vault does not cover it (read-only)">Ask AI</button>
         <button class="small" onclick="openManual()">Add manually</button>
         <button class="small" onclick="loadKnowledge()">Refresh</button>
         <button class="small ghost" onclick="toggleGraphView()" title="Show how cards relate to each other">Graph</button>
@@ -827,6 +834,26 @@
           <button class="primary small" id="manual-update-send" onclick="sendManualUpdate()">Send update to AI</button>
           <span id="manual-update-status" class="hint grow"></span>
         </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="ask-modal" onclick="if (event.target === this) closeAsk()">
+  <div id="ask-box" class="review-box">
+    <div class="review-head">
+      <b>&#129300; Ask AI</b>
+      <span class="hint grow">Answers come from your cards first &mdash; and from Slack messages &amp; files when the vault does not cover it. Read-only: nothing is saved or posted.</span>
+      <button class="small ghost" onclick="closeAsk()">X close</button>
+    </div>
+    <div class="review-body">
+      <label class="hint">Your question</label>
+      <textarea id="ask-question" rows="3" placeholder="e.g. How do we handle a reefer temp alarm on a loaded trailer?"></textarea>
+      <div id="ask-log" class="step-log"></div>
+      <div id="ask-answer" class="ask-answer" style="display:none"></div>
+      <div class="row">
+        <button class="primary small" id="ask-send" onclick="sendAsk()">Ask</button>
+        <span id="ask-status" class="hint grow"></span>
       </div>
     </div>
   </div>
@@ -2296,6 +2323,93 @@ async function sendReview() {
     $('review-status').textContent = 'Error: ' + e.message;
     addStepTo(log, { type: 'error', text: 'Error: ' + e.message });
     $('review-send').disabled = false;
+  }
+}
+
+// Ask AI: READ-ONLY Q&A — the agent answers from the vault, and searches
+// Slack messages + files (legacy search) when the vault does not cover it.
+// Same step-log mechanism as review (review_id -> _stepTargets). Nothing is
+// saved or posted: the answer pane is the result.
+let _askBusy = false;
+
+function openAsk() {
+  $('ask-question').value = '';
+  $('ask-status').textContent = '';
+  $('ask-send').disabled = false;
+  const ans = $('ask-answer');
+  ans.innerHTML = '';
+  ans.style.display = 'none';
+  const log = $('ask-log');
+  log.innerHTML = '';
+  log.classList.remove('open');
+  $('ask-modal').classList.add('open');
+  $('ask-question').focus();
+}
+
+function closeAsk() { $('ask-modal').classList.remove('open'); }
+
+// One answer -> pane with the text + clickable sources: cards, Slack messages
+// (deep-linked to the desktop app via the click handler above), Slack files.
+function renderAskAnswer(j) {
+  const pane = $('ask-answer');
+  pane.innerHTML = '<b>Answer</b><div style="margin-top:4px">'
+    + escapeHtml(String(j.answer || '(no answer)')) + '</div>';
+  const sources = (j.sources || []).filter(Boolean);
+  if (sources.length) {
+    const rows = sources.map(s => {
+      const t = String(s.type || '');
+      if (t === 'card')
+        return `<li>Card: ${escapeHtml(s.title || s.id || '?')}</li>`;
+      if (t === 'slack_message') {
+        const where = s.channel_name ? '#' + escapeHtml(s.channel_name)
+                                     : escapeHtml(s.channel_id || '?');
+        const link = s.permalink
+          ? ` <a href="${escapeHtml(s.permalink)}" target="_blank" rel="noopener">open in Slack</a>`
+          : '';
+        return `<li>Slack message in ${where}${link} — ${escapeHtml(s.preview || '')}</li>`;
+      }
+      if (t === 'slack_file') {
+        const link = s.permalink
+          ? ` <a href="${escapeHtml(s.permalink)}" target="_blank" rel="noopener">open</a>`
+          : '';
+        return `<li>Slack file: ${escapeHtml(s.title || s.name || '?')}${link}</li>`;
+      }
+      return `<li>${escapeHtml(JSON.stringify(s))}</li>`;
+    }).join('');
+    pane.innerHTML += `<div style="margin-top:8px"><b>Sources</b>`
+      + `<ul>${rows}</ul></div>`;
+  }
+  pane.style.display = 'block';
+}
+
+async function sendAsk() {
+  const question = $('ask-question').value.trim();
+  if (!question) { $('ask-status').textContent = 'Type a question first.'; return; }
+  if (_askBusy) return;
+  _askBusy = true;
+  const rid = stepId('ask');
+  $('ask-send').disabled = true;
+  $('ask-status').textContent = 'The AI is searching your cards — and Slack when the vault does not cover it… (a few seconds)';
+  $('ask-answer').style.display = 'none';
+  const log = $('ask-log');
+  beginStepLog(rid, log);
+  addStepTo(log, { type: 'start', text: 'Ask started…' });
+  try {
+    const r = await fetch('/api/knowledge/ask', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({question, review_id: rid})});
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'ask failed');
+    renderAskAnswer(j);
+    $('ask-status').textContent = 'Answered — read-only, nothing was saved. Ask a follow-up if needed.';
+    addStepTo(log, { type: 'final', text: 'Answer ready.' });
+    $('ask-send').disabled = false;   // allow follow-up questions
+  } catch (e) {
+    $('ask-status').textContent = 'Error: ' + e.message;
+    addStepTo(log, { type: 'error', text: 'Error: ' + e.message });
+    $('ask-send').disabled = false;
+  } finally {
+    _askBusy = false;
   }
 }
 
@@ -4587,6 +4701,7 @@ const HELP_TOPICS = [
   ['prompts', 'Prompts & questions'],
   ['reply', 'Suggest reply'],
   ['knowledge', 'Knowledge Vault'],
+  ['ask', 'Ask AI (vault + Slack search)'],
   ['hub', 'Knowledge Hub (sync)'],
   ['activity', 'Live activity feed'],
   ['updates', 'Updating the app'],
@@ -4848,6 +4963,19 @@ knowledge: { title: 'Knowledge Vault', html: `
   <li><b>Graph</b> shows how cards relate (edges come from the cards' own link lists). Tap a node to jump to that card.</li>
   <li>Newly saved cards appear in the Live activity feed as knowledge events.</li>
 </ul>` },
+
+ask: { title: 'Ask AI (vault + Slack search)', html: `
+<p><b>Ask AI</b> (Knowledge tab) answers your questions from your own knowledge base &mdash; and when the vault does not cover it, it searches your Slack workspace. It is <b>read-only</b>: it never writes cards and never posts anything to Slack.</p>
+<h2>How it works</h2>
+<ul>
+  <li>Press <b>Ask AI</b> on the Knowledge tab, type your question, press <b>Ask</b>.</li>
+  <li>The AI first searches and reads your <b>knowledge cards</b>. If the vault covers the answer, it answers from the cards.</li>
+  <li>If the vault does not cover it, the AI searches <b>Slack messages and files</b> (legacy search &mdash; needs only the <code>search:read</code> scope your token already has) and answers from the results.</li>
+  <li>The popup shows every step live (searching cards, searching Slack, &hellip;), then the answer with its <b>Sources</b>: card titles, Slack messages (click &ldquo;open in Slack&rdquo; to jump straight to the message in the desktop app) and files.</li>
+  <li>Needs a <b>chat</b> provider (Strata, LM Studio chat, cloud chat) &mdash; decision models can't answer questions. If the active provider fails and fallback is on, the next chat provider takes over.</li>
+  <li>Slack search results reflect the search filters set in the Slack UI, and only cover the channels/files your token can see.</li>
+</ul>
+<p>Nothing is saved from an Ask run &mdash; the answer lives only in the popup. Ask follow-up questions while it is open.</p>` },
 
 activity: { title: 'Live activity feed', html: `
 <p>Every driver message gets <b>one bubble</b> that is created the moment it is detected and then <b>updated in place</b> as its story unfolds — you never see the same message twice. Inside a bubble:</p>

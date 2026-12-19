@@ -1,9 +1,10 @@
 """Slack API client — READ-ONLY.
 
-Only read methods are ever called: conversations.list, conversations.history
-and conversations.replies. There is deliberately NO post/message send method
-anywhere in this codebase: the app cannot write to Slack until the user flips
-go-live and a posting path is explicitly added after approval.
+Only read methods are ever called: conversations.list, conversations.history,
+conversations.replies and the legacy search endpoints (search.messages /
+search.files, scope search:read). There is deliberately NO post/message send
+method anywhere in this codebase: the app cannot write to Slack until the user
+flips go-live and a posting path is explicitly added after approval.
 """
 from typing import Optional
 
@@ -219,6 +220,58 @@ class SlackReadOnlyClient:
         async with httpx.AsyncClient(timeout=20) as c:
             data = await self._call_method(c, "conversations.replies", params)
         return data.get("messages", [])
+
+    async def search(self, query: str, count: int = 8, domain: str = "") -> dict:
+        """Legacy search over messages AND files — read-only.
+
+        Uses the legacy `search.messages` / `search.files` endpoints, which
+        need only the `search:read` scope. (The Real-time Search API —
+        assistant.search.context — needs granular search:read.* scopes the
+        user token usually lacks.) With user tokens, results reflect the
+        search filters set in the Slack UI.
+
+        Returns {"messages": [...], "files": [...], "errors": [...]} — one
+        side failing never breaks the other. Message rows carry channel id /
+        name, ts and a permalink (needs `domain` from auth.test; "" when
+        unknown). Compact rows keep the payload small for AI tool results.
+        """
+        q = str(query or "").strip()[:500]
+        limit = max(1, min(int(count or 8), 20))
+        out: dict = {"messages": [], "files": [], "errors": []}
+        if not q:
+            out["errors"].append("empty query")
+            return out
+        async with httpx.AsyncClient(timeout=20) as c:
+            try:
+                data = await self._call_method(c, "search.messages",
+                                               {"query": q, "count": limit})
+                for m in ((data.get("messages") or {}).get("matches") or []):
+                    ch = m.get("channel") or {}
+                    cid = str(ch.get("id") or "")
+                    ts = str(m.get("ts") or "")
+                    out["messages"].append({
+                        "text": str(m.get("text") or "")[:400],
+                        "channel_id": cid,
+                        "channel_name": str(ch.get("name") or ""),
+                        "ts": ts,
+                        "permalink": self.permalink(cid, ts, domain),
+                    })
+            except RuntimeError as e:
+                out["errors"].append(f"messages: {e}")
+            try:
+                data = await self._call_method(c, "search.files",
+                                               {"query": q, "count": limit})
+                for f in ((data.get("files") or {}).get("matches") or []):
+                    out["files"].append({
+                        "title": str(f.get("title") or f.get("name") or "")[:200],
+                        "name": str(f.get("name") or "")[:200],
+                        "type": str(f.get("filetype") or f.get("mimetype") or ""),
+                        "permalink": str(f.get("permalink")
+                                         or f.get("url_private") or ""),
+                    })
+            except RuntimeError as e:
+                out["errors"].append(f"files: {e}")
+        return out
 
     @staticmethod
     def permalink(channel_id: str, ts: str, domain: str = "") -> str:
