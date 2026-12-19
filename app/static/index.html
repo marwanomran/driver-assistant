@@ -2654,10 +2654,36 @@ function renderKnowledgeList() {
   }).join('');
 }
 
+// Green-glow selection helpers. _kSelect highlights one card (green ring +
+// one-shot pulse) and switches the glow off any other card; _kClearSelected
+// removes the highlight entirely. renderKnowledgeList re-applies the class to
+// _kSelectedId on every re-render, so the glow survives list refreshes.
+function _kSelect(id) {
+  document.querySelectorAll('.k-card.k-selected').forEach(el =>
+    el.classList.remove('k-selected'));
+  _kSelectedId = id;
+  const el = document.getElementById('kcard-' + id);
+  if (!el) return;
+  el.classList.add('k-selected');
+  el.classList.remove('k-pulse');
+  void el.offsetWidth;                  // force reflow so the animation restarts
+  el.classList.add('k-pulse');
+}
+function _kClearSelected() {
+  _kSelectedId = null;
+  document.querySelectorAll('.k-card.k-selected').forEach(el =>
+    el.classList.remove('k-selected', 'k-pulse'));
+}
+
 async function toggleCard(id) {
   const det = document.getElementById('kdet-' + id);
   if (!det) return;
-  if (det.style.display !== 'none') { det.style.display = 'none'; return; }
+  if (det.style.display !== 'none') {
+    det.style.display = 'none';
+    if (_kSelectedId === id) _kClearSelected();   // collapsed -> glow goes away
+    return;
+  }
+  _kSelect(id);                                   // opening -> green glow on this card
   if (!_kHtml[id]) {
     det.innerHTML = '<div class="hint">Loading…</div>';
     det.style.display = 'block';
@@ -3116,7 +3142,10 @@ function toggleGraphView() {
   _kGraphOn = !_kGraphOn;
   $('k-graph').style.display = _kGraphOn ? 'block' : 'none';
   if (_kGraphOn) { loadGraphSettings(); loadKnowledgeGraph(); }
-  else if (_kGraph) _kGraph.pauseAnimation();   // hidden: stop the render loop
+  else {
+    if (_kGraph) _kGraph.pauseAnimation();      // hidden: stop the render loop
+    _kClearSelected();                          // graph closed -> highlight goes with it
+  }
 }
 
 async function loadKnowledgeGraph() {
@@ -3541,11 +3570,7 @@ async function openCardFromGraph(id) {
   const el = document.getElementById('kcard-' + id);
   if (!el) return;
   el.scrollIntoView({behavior: 'smooth', block: 'center'});
-  // Green glow pulse on the opened card; restart the one-shot animation even
-  // when the same node is clicked twice (class already present after the first).
-  el.classList.remove('k-pulse');
-  void el.offsetWidth;                  // force reflow so the animation restarts
-  el.classList.add('k-pulse');
+  _kSelect(id);                          // green glow + pulse, switches off any other card
   const det = document.getElementById('kdet-' + id);
   if (det && det.style.display === 'none') toggleCard(id);
 }
