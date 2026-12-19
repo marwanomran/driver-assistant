@@ -3345,11 +3345,11 @@ async function loadMetrics() {
 // expected cost per day stacked peak/off-peak. Buckets come from /api/metrics
 // `by_day` (local days); hover a bar for the full numbers.
 function mSvgChart(days, segFn, fmtVal, tipFn) {
-  const W = 960, H = 250, padL = 12, padR = 12, padT = 24, padB = 28;
+  const W = 960, H = 300, padL = 12, padR = 12, padT = 24, padB = 28;
   const plotW = W - padL - padR, plotH = H - padT - padB;
   const n = days.length;
   const slot = plotW / n;
-  const barW = Math.min(46, Math.max(4, slot * 0.7));
+  const barW = Math.min(56, Math.max(4, slot * 0.7));
   const totals = days.map(d => segFn(d).reduce((a, s) => a + s.v, 0));
   // Real maximum of the data — NOT floored at 1: cost totals are dollars
   // (fractions of a dollar), and a floor of 1 would shrink every bar to a
@@ -3402,7 +3402,7 @@ function renderDailyCharts(days) {
         + `${d.completion_tokens.toLocaleString()} out tokens`);
   box.appendChild(callsDiv);
   const costDiv = document.createElement('div');
-  costDiv.innerHTML = '<div class="hint" style="font-size:12px;margin:6px 0 2px">Expected cost per day '
+  costDiv.innerHTML = '<div class="hint" style="font-size:12px;margin:0 0 2px">Expected cost per day '
     + '<span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:var(--ok);vertical-align:middle"></span> off-peak '
     + '<span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:var(--warn);vertical-align:middle"></span> peak</div>'
     + mSvgChart(days, d => [{v: d.cost_offpeak, color: 'var(--ok)'},
