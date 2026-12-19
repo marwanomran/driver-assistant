@@ -2563,7 +2563,8 @@ document.addEventListener('paste', (e) => {
 const _ASK_DEPT_CATS = [['dispatch', 'Dispatch'], ['maintenance', 'Maintenance'],
   ['eld', 'ELD'], ['driver rep', 'Driver Rep'], ['driver reps', 'Driver Rep'],
   ['safety', 'Safety'], ['after hours', 'Afterhours'], ['afterhours', 'Afterhours'],
-  ['onboarding', 'Onboarding Team']];
+  ['onboarding team', 'Onboarding Team'], ['onboarding', 'Onboarding'],
+  ['payment', 'Payment']];
 const _ASK_HL_COLOR = '#a5b4fc';
 let _hlTermCache = null;   // built once per page load (departments/channels/rep)
 function _askTermRe(term) {
@@ -3231,6 +3232,7 @@ const K_CAT_DEFAULTS = {
   Dispatch: '#2e63ff', Maintenance: '#ff9b26', ELD: '#a84dff',
   'Driver Rep': '#21f39b', Safety: '#ff2e55',
   'Onboarding Team': '#84ff3f', Afterhours: '#ff4fd8',
+  Payment: '#22d3ee', Onboarding: '#ffd23f',
   Other: '#96a0c2',
 };
 // Effective palette — rebuilt from the defaults whenever the Customize panel

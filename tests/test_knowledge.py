@@ -150,7 +150,7 @@ def test_save_read_delete_manifest():
     assert card["id"] in m["cards"]
     assert m["cards"][card["id"]]["category"] == "Dispatch"
     # categories outside the allowed list normalize to "Other"
-    odd = knowledge.validate_card({"title": "Odd", "category": "Payment"},
+    odd = knowledge.validate_card({"title": "Odd", "category": "Fleet"},
                                   existing_ids=set())
     assert odd["category"] == "Other"
     # derived index regenerated

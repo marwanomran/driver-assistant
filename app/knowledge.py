@@ -33,7 +33,7 @@ CARDS_DIRNAME = "cards"
 # validation keeps cards inside them — consistent vocabulary is what makes
 # keyword retrieval work. Categories mirror the dispatch departments.
 CATEGORIES = ["Dispatch", "Maintenance", "ELD", "Driver Rep", "Safety",
-              "Onboarding Team", "Afterhours", "Other"]
+              "Onboarding Team", "Afterhours", "Payment", "Onboarding", "Other"]
 TAGS = ["load", "unload", "lumper", "payment", "detention", "tarp", "reefer",
         "breakdown", "maintenance", "paperwork", "scheduling", "dispatch",
         "driver", "customer", "safety", "hazmat", "route", "etdr", "hrs",
