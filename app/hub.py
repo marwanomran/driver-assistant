@@ -25,11 +25,17 @@ import hashlib
 import json
 import os
 import secrets
+import shutil
 import time
 
 from . import config, knowledge
 
 HUB_DIR = os.path.join(config.DATA_DIR, "hub")
+# The standalone launcher (start_hub.bat) sets DA_DATA_DIR to
+# C:\Users\<user>\DriverAssistantHub; its hub/ folder holds the accounts and
+# inbox submissions created before this app started acting as the hub.
+LEGACY_HUB_SUBDIR = "DriverAssistantHub"
+_MIGRATION_FLAG = "_migrated.json"
 SESSION_TTL_SECONDS = 7 * 24 * 3600          # 7 days
 _PBKDF2_ROUNDS = 200_000
 ROLES = ("viewer", "approver", "admin")      # ascending power
@@ -43,8 +49,80 @@ _CONTENT_FIELDS = ("type", "title", "category", "driver", "channel", "tags",
 
 
 def hub_mode() -> bool:
-    """True when this instance runs as the home server (hub)."""
-    return os.environ.get("DA_HUB_MODE", "") == "1"
+    """True when this instance is the hub.
+
+    Either explicitly (DA_HUB_MODE=1 — the separate 8411 launcher) or because
+    this machine is the hub host per the sync-domain check (app-as-hub mode:
+    the app itself serves the hub endpoints — login, inbox, approve/deny).
+    The host check is cached (hub_host.hub_state), so this stays cheap.
+    """
+    if os.environ.get("DA_HUB_MODE", "") == "1":
+        return True
+    try:
+        from . import db
+        domain = str(db.get_setting("sync_domain", "") or "").strip()
+    except Exception:
+        domain = ""
+    if not domain:
+        domain = config.DEFAULT_SYNC_DOMAIN
+    try:
+        from . import hub_host
+        return bool(hub_host.hub_state(domain)["hosted"])
+    except Exception:
+        return False
+
+
+def legacy_hub_dir() -> str:
+    """The standalone launcher's hub state folder (start_hub.bat's
+    DA_DATA_DIR points at C:\\Users\\<user>\\DriverAssistantHub)."""
+    return os.path.join(os.path.expanduser("~"), LEGACY_HUB_SUBDIR, "hub")
+
+
+def migrate_legacy_hub() -> dict:
+    """One-time carry-over of the legacy standalone-hub state into HUB_DIR.
+
+    When this machine becomes the hub itself (app-as-hub mode), the accounts,
+    machine tokens, sessions and inbox submissions created by the separate
+    8411 launcher must not be lost. Copies users/machines/sessions and the
+    inbox folder once: a flag file prevents repeats, and an existing
+    users.json in the target means the hub is already set up — left as is.
+    The source folder is never modified. Returns a report dict.
+    """
+    src = legacy_hub_dir()
+    report = {"migrated": False, "reason": "no legacy hub folder"}
+    if not os.path.isdir(src):
+        return report
+    if os.path.exists(os.path.join(HUB_DIR, _MIGRATION_FLAG)):
+        report["reason"] = "legacy state already migrated"
+        return report
+    if os.path.exists(os.path.join(HUB_DIR, "users.json")):
+        report["reason"] = "hub dir already has users — left as is"
+        return report
+    try:
+        os.makedirs(HUB_DIR, exist_ok=True)
+        copied = []
+        for name in ("users.json", "machines.json", "sessions.json"):
+            s = os.path.join(src, name)
+            if os.path.isfile(s):
+                shutil.copy2(s, os.path.join(HUB_DIR, name))
+                copied.append(name)
+        inbox_src = os.path.join(src, "inbox")
+        if os.path.isdir(inbox_src):
+            inbox_dst = os.path.join(HUB_DIR, "inbox")
+            os.makedirs(inbox_dst, exist_ok=True)
+            for fn in sorted(os.listdir(inbox_src)):
+                s = os.path.join(inbox_src, fn)
+                if os.path.isfile(s):
+                    shutil.copy2(s, os.path.join(inbox_dst, fn))
+                    copied.append(f"inbox/{fn}")
+        with open(os.path.join(HUB_DIR, _MIGRATION_FLAG), "w",
+                  encoding="utf-8") as fh:
+            json.dump({"migrated_at": time.time(), "source": src,
+                       "copied": copied}, fh)
+        report.update(migrated=True, source=src, copied=copied)
+    except OSError as e:
+        report["reason"] = f"migration failed: {e}"
+    return report
 
 
 # ---------------------------------------------------------------- storage

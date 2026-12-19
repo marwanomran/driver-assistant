@@ -139,12 +139,15 @@ def start_server_thread() -> None:
 
 
 def _hub_autostart() -> None:
-    """Auto-start the Knowledge Hub when this machine IS the hub host.
+    """Report whether this machine IS the hub host (app-as-hub mode).
 
     The hub website configured in Settings (sync_domain) is resolved; if its
     IP is one of this machine's own (any adapter, or the public egress IP —
-    the NAT case), the hub belongs here and start_hub.bat is run, exactly
-    like the manual launcher. Best-effort: never blocks or crashes the app.
+    the NAT case), the hub belongs here and THIS app acts as the hub: its
+    Hub tab serves login/inbox/approve/deny and hub state lives in its own
+    data dir. The separate 8411 launcher is deliberately NOT started — a
+    second hub process with a different data dir would split-brain the hub
+    state. Best-effort: never blocks or crashes the app.
     """
     try:
         from app import hub_host
@@ -154,23 +157,10 @@ def _hub_autostart() -> None:
             return
         matches, reason = hub_host.is_hub_host(domain)
         print(f"[hub-autostart] {reason}", flush=True)
-        if not matches:
-            return
-        if hub_host.hub_listening():
-            print("[hub-autostart] Knowledge Hub already running on 8411",
-                  flush=True)
-            return
-        bat = os.path.join(APP_DIR, "start_hub.bat")
-        if not os.path.exists(bat):
-            print("[hub-autostart] start_hub.bat not found next to the app "
-                  "- skipping", flush=True)
-            return
-        env = dict(os.environ, DA_AUTO_HUB="1")
-        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-        subprocess.Popen(["cmd", "/c", bat], cwd=APP_DIR, env=env,
-                         creationflags=flags)
-        print("[hub-autostart] starting Knowledge Hub - this machine is the "
-              "hub host", flush=True)
+        if matches:
+            print("[hub-autostart] this machine is the hub host — the app "
+                  "itself acts as the hub; not launching the separate 8411 "
+                  "process (would split-brain the hub state)", flush=True)
     except Exception as e:
         print(f"[hub-autostart] check failed: {e}", flush=True)
 

@@ -14,6 +14,7 @@ import os
 import re
 import socket
 import subprocess
+import time
 import urllib.request
 
 HUB_PORT = 8411
@@ -105,6 +106,36 @@ def is_hub_host(domain: str):
     return False, (f"{domain} -> {', '.join(sorted(ips))}; this machine: "
                    f"local {', '.join(sorted(local)) or 'none'}, "
                    f"public {public or 'unknown'} - not the hub host")
+
+
+CACHE_TTL_SECONDS = 300
+_HOST_CACHE: dict = {}
+
+
+def hub_state(domain: str) -> dict:
+    """is_hub_host for a domain, cached per-domain for CACHE_TTL_SECONDS.
+
+    DNS resolution and the egress-IP probe are network calls; callers that
+    poll (the Hub-tab visibility check, /api/hub/status) must not hammer
+    them. Returns {"hosted": bool, "reason": str} — same decision as
+    is_hub_host, throttled. A changed domain is simply a new cache key.
+    """
+    domain = (domain or "").strip()
+    if not domain:
+        return {"hosted": False, "reason": "no sync domain configured"}
+    now = time.monotonic()
+    hit = _HOST_CACHE.get(domain)
+    if hit is not None and now - hit.get("checked_at", 0.0) < CACHE_TTL_SECONDS:
+        return {"hosted": hit["hosted"], "reason": hit["reason"]}
+    matches, reason = is_hub_host(domain)
+    _HOST_CACHE[domain] = {"hosted": bool(matches), "reason": reason,
+                           "checked_at": now}
+    return {"hosted": bool(matches), "reason": reason}
+
+
+def reset_hub_cache() -> None:
+    """Drop cached host checks (called when the sync domain changes)."""
+    _HOST_CACHE.clear()
 
 
 def hub_listening(port: int = HUB_PORT) -> bool:

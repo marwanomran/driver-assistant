@@ -22,6 +22,7 @@ from . import db
 from .activity import feed
 from . import ai_client
 from . import hub
+from . import hub_host
 from . import knowledge
 from . import knowledge_agent
 from . import mcp_server
@@ -172,6 +173,10 @@ async def _startup():
     # background (saved preset, no screens). Silent when Strata is up, not
     # installed, or has no saved model yet — those cases only note the feed.
     asyncio.create_task(_ensure_strata_running())
+    # Pre-compute the app-as-hub check (cached) so Hub-tab visibility
+    # resolves promptly; carry over the legacy standalone-hub state once if
+    # this machine is now the hub host.
+    asyncio.create_task(_warm_hub_host_state())
     # Keep the MCP session manager's task group alive for the app's lifetime
     # (the mounted sub-app's own lifespan never runs under Starlette).
     global _mcp_stack
@@ -189,6 +194,23 @@ async def _update_startup_check():
                               f"Open Settings → Updates to update now.", status)
     except Exception:
         pass  # updates must never disturb the app
+
+
+async def _warm_hub_host_state():
+    """Pre-compute the app-as-hub check so the Hub tab appears promptly, and
+    migrate the legacy standalone-hub state once if this machine is now the
+    hub host. Best-effort: never disturbs the app."""
+    try:
+        state = await asyncio.to_thread(hub_host.hub_state,
+                                        _effective_sync_domain())
+    except Exception:
+        return
+    print(f"[hub-host] {state['reason']}", flush=True)
+    if state["hosted"]:
+        report = await asyncio.to_thread(hub.migrate_legacy_hub)
+        if report.get("migrated"):
+            print(f"[hub-host] migrated legacy hub state "
+                  f"({', '.join(report['copied'])})", flush=True)
 
 
 async def _ensure_strata_running():
@@ -554,6 +576,7 @@ async def update_settings(payload: dict):
         if d and not re.match(r"^https?://", d, re.IGNORECASE):
             d = "https://" + d
         db.set_setting("sync_domain", d[:300])
+        hub_host.reset_hub_cache()  # re-check app-as-hub for the new domain
     if "sync_enabled" in payload:
         db.set_setting("sync_enabled", bool(payload["sync_enabled"]))
     if "sync_token" in payload:
@@ -2456,11 +2479,16 @@ def _hub_gate(request: Request, minimum: str):
 @app.get("/api/hub/status")
 async def hub_status(request: Request):
     """What this machine is (hub or client), whether setup/login is needed,
-    and the local sync configuration state."""
+    and the local sync configuration state. `hosted_here` says whether THIS
+    machine is the hub host (app-as-hub mode) — the UI shows the Hub tab
+    only then."""
     users = hub.list_users()
     state = hub.read_hub_state()
+    host = hub_host.hub_state(_effective_sync_domain())
     return {"ok": True,
             "hub_mode": hub.hub_mode(),
+            "hosted_here": host["hosted"],
+            "hosted_reason": host["reason"],
             "setup_needed": hub.hub_mode() and not users,
             "session": _hub_session(request),
             "sync": {"enabled": bool(db.get_setting("sync_enabled", False)),

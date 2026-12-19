@@ -15,7 +15,7 @@ os.environ["DA_DATA_DIR"] = _tmp
 os.environ["DA_DB"] = os.path.join(_tmp, "test.db")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app import hub, knowledge  # noqa: E402
+from app import hub, hub_host, knowledge  # noqa: E402
 
 
 def _fresh_hub():
@@ -43,12 +43,52 @@ def _card(cid, title="Lumper fee", lessons=("Charge lumper with receipt",),
 
 def test_hub_mode_flag():
     os.environ.pop("DA_HUB_MODE", None)
-    assert hub.hub_mode() is False
-    os.environ["DA_HUB_MODE"] = "1"
-    assert hub.hub_mode() is True
-    os.environ["DA_HUB_MODE"] = ""
-    assert hub.hub_mode() is False
+    _real_state = hub_host.hub_state
+    try:
+        # No env flag + host check says "not the hub host" -> client machine.
+        hub_host.hub_state = lambda d: {"hosted": False, "reason": "fake"}
+        assert hub.hub_mode() is False
+        # Host check says this machine IS the hub host -> app-as-hub mode.
+        hub_host.hub_state = lambda d: {"hosted": True, "reason": "fake"}
+        assert hub.hub_mode() is True
+        # Explicit env flag wins regardless of the host check.
+        os.environ["DA_HUB_MODE"] = "1"
+        hub_host.hub_state = lambda d: {"hosted": False, "reason": "fake"}
+        assert hub.hub_mode() is True
+        os.environ["DA_HUB_MODE"] = ""
+        assert hub.hub_mode() is False
+    finally:
+        os.environ.pop("DA_HUB_MODE", None)
+        hub_host.hub_state = _real_state
     print("hub mode flag OK")
+
+
+def test_migrate_legacy_hub():
+    hubd = _fresh_hub()
+    src = os.path.join(_tmp, "legacy_src")
+    os.makedirs(os.path.join(src, "inbox"))
+    with open(os.path.join(src, "users.json"), "w") as f:
+        f.write('{"users": []}')
+    with open(os.path.join(src, "inbox", "c1.json"), "w") as f:
+        f.write("{}")
+    _real_legacy = hub.legacy_hub_dir
+    hub.legacy_hub_dir = lambda: src
+    try:
+        rep = hub.migrate_legacy_hub()
+        assert rep["migrated"] is True
+        assert "users.json" in rep["copied"]
+        assert "inbox/c1.json" in rep["copied"]
+        assert os.path.exists(os.path.join(hubd, "users.json"))
+        assert os.path.exists(os.path.join(hubd, "inbox", "c1.json"))
+        # second call: the flag file prevents re-migration
+        rep2 = hub.migrate_legacy_hub()
+        assert rep2["migrated"] is False
+        # the source folder is never modified
+        assert os.path.exists(os.path.join(src, "users.json"))
+        assert os.path.exists(os.path.join(src, "inbox", "c1.json"))
+    finally:
+        hub.legacy_hub_dir = _real_legacy
+    print("legacy migration OK")
 
 
 # ---------------------------------------------------------------- accounts

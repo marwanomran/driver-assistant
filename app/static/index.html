@@ -303,7 +303,7 @@
       <button data-tab="history" onclick="tab('history')">History</button>
       <button data-tab="metrics" onclick="tab('metrics')">Metrics</button>
       <button data-tab="knowledge" onclick="tab('knowledge')">Knowledge</button>
-      <button data-tab="hub" onclick="tab('hub')">Hub</button>
+      <button data-tab="hub" onclick="tab('hub')" style="display:none">Hub</button>
     </div>
 
     <div class="tabpane active" id="pane-channels">
@@ -2493,9 +2493,19 @@ function _hubFetch(path, opts = {}) {
   return fetch(path, Object.assign({}, opts, {headers}));
 }
 
+function applyHubTabVisibility(j) {
+  // The Hub tab only exists when this machine hosts the hub — either the
+  // app itself is the hub (app-as-hub mode: hosted_here) or the separate
+  // 8411 launcher is running (hub_mode). Otherwise hidden: no dead UI.
+  const hosted = !!j.hosted_here || !!j.hub_mode;
+  const btn = document.querySelector('.tabbar button[data-tab="hub"]');
+  if (btn) btn.style.display = hosted ? '' : 'none';
+}
+
 async function refreshHubIdentity() {
   // Lightweight: only who am I / am I allowed to sanitize. Run at startup so
-  // the Sanitize button on Knowledge cards appears without opening the Hub tab.
+  // the Sanitize button on Knowledge cards appears without opening the Hub
+  // tab. Also gates the Hub tab: shown only when this machine is the hub.
   try {
     const r = await _hubFetch('/api/hub/status');
     const j = await r.json();
@@ -2507,6 +2517,7 @@ async function refreshHubIdentity() {
     }
     _hubCanSanitize = !!_hubUser &&
       ['approver', 'admin'].includes(String(_hubUser.role || ''));
+    applyHubTabVisibility(j);
   } catch (e) { /* offline — stay unknown */ }
 }
 
@@ -2523,6 +2534,7 @@ async function loadHubStatus() {
     }
     _hubCanSanitize = !!_hubUser &&
       ['approver', 'admin'].includes(String(_hubUser.role || ''));
+    applyHubTabVisibility(j);
 
     const sync = j.sync || {};
     const parts = [_hubMode ? 'Hub mode — this machine IS the hub.'
