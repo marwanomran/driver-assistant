@@ -9,6 +9,7 @@ resolution and the driver->contract/statement/PO flow against a fake client
 Run: python -m pytest tests/test_spotter.py -q  (or: python tests/test_spotter.py)
 """
 import asyncio
+import json
 import os
 import sys
 import tempfile
@@ -24,8 +25,9 @@ from app import db  # noqa: E402
 db.init_db()
 
 from app import spotter  # noqa: E402
-from app.mcp_server import _clip, _scalar_view  # noqa: E402
+from app.mcp_server import _clip, _compact_payload, _scalar_view  # noqa: E402
 from app.spotter import SpotterClient, SpotterError, _d  # noqa: E402
+from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 from datetime import date  # noqa: E402
 
 
@@ -63,6 +65,129 @@ def test_clip_limits_rows():
     rows = [{"id": i} for i in range(200)]
     assert len(_clip(rows, 25)) == 25
     assert len(_clip(rows, 500)) == 100  # hard cap
+
+
+# ------------------------------------------------- v3.38 compact views + fields
+
+# Fixture rows mirror the real Spotter API shapes (verified live, read-only).
+DRIVER_ROW = {"id": 25353, "fullName": "Gwendolyn Sims", "status": "ACTIVE",
+              "teamName": "Agnius", "company": "AmongUs",
+              "truck": {"unitId": "SET-C201"},
+              "trailer": {"unitId": "SET-PTLZ260616"},
+              "safetyScore": {"latestSafetyScore": 91}}
+TRUCK_ROW = {"id": 5, "status": "ACTIVE", "teamName": "Agnius",
+             "truckProfile": {"unitId": "SET-C201", "make": "Volvo",
+                              "model": "VNL", "year": 2021},
+             "driverA": {"fixedName": "Gwendolyn Sims"},
+             "trailer": {"unitId": "SET-PTLZ260616"}}
+TRUCK_ROW_2 = {"id": 6, "status": "ACTIVE", "teamName": "Agnius",
+               "truckProfile": {"unitId": "SET-7507", "make": "Freightliner"},
+               "driverA": {"fixedName": "Allexus Hollingsworth"}}
+LOAD_ROW = {"id": 900, "status": "DISPATCHED", "brokerageId": 77,
+            "loadTrips": [{"driverA": "Gwendolyn Sims", "truck": "SET-C201",
+                           "trailer": "SET-PTLZ260616", "price": 2500.0,
+                           "tripStops": [{"city": "Hartselle"},
+                                         {"city": "Fargo"}]}]}
+ASSIGN_ROW = {"unitId": "SET-C201", "trailerUnitId": "SET-PTLZ260616",
+              "driverAFullName": "Gwendolyn Sims", "truckStatus": "OPERATING",
+              "currentLocation": "Fargo, ND"}
+
+
+def test_truck_view_lifts_nested_unit_id():
+    out = spotter.truck_view(TRUCK_ROW)
+    assert out["unitId"] == "SET-C201"          # truckProfile.unitId
+    assert out["driverA"] == "Gwendolyn Sims"   # driverA.fixedName
+    assert out["trailerUnitId"] == "SET-PTLZ260616"
+    assert set(out) == set(spotter.view_fields("trucks"))
+
+
+def test_driver_view_lifts_nested_truck_trailer():
+    out = spotter.driver_view(DRIVER_ROW)
+    assert out["name"] == "Gwendolyn Sims"
+    assert out["truck"] == "SET-C201"
+    assert out["trailer"] == "SET-PTLZ260616"
+    assert out["safetyScore"] == 91
+
+
+def test_load_view_first_and_last_stop():
+    out = spotter.load_view(LOAD_ROW)
+    assert out["origin"] == "Hartselle"
+    assert out["destination"] == "Fargo"
+    assert out["truck"] == "SET-C201"
+    assert out["price"] == 2500.0
+
+
+def test_view_fields_matches_view_keys():
+    for entity, fn in spotter._VIEWS.items():
+        assert set(spotter.view_fields(entity)) == set(fn({}).keys()), entity
+    assert spotter.view_fields("no-such-entity") == ()
+
+
+def test_row_matches_finds_nested_values():
+    # nested unit numbers (truckProfile.unitId) must match, not just top-level
+    assert spotter.row_matches(TRUCK_ROW, "c201")
+    assert spotter.row_matches(TRUCK_ROW, "gwendolyn")
+    assert spotter.row_matches(DRIVER_ROW, "ACTIVE")
+    assert spotter.row_matches(TRUCK_ROW, "")          # empty matches all
+    assert not spotter.row_matches(TRUCK_ROW, "zzz-no-such")
+
+
+def test_compact_payload_single_value_fast_path():
+    p = _compact_payload("trucks", [TRUCK_ROW], 1, "unitId", 25, "profiles")
+    assert p == {"value": "SET-C201", "field": "unitId", "matched": 1}
+    assert len(json.dumps(p)) <= 80                    # a few tokens, not a row
+
+
+def test_compact_payload_multi_field_list_shape():
+    p = _compact_payload("trucks", [TRUCK_ROW, TRUCK_ROW_2], 2,
+                         "unitId,driverA", 25, "profiles")
+    assert p["count"] == 2 and p["returned"] == 2
+    assert p["profiles"][0] == {"unitId": "SET-C201",
+                                "driverA": "Gwendolyn Sims"}
+    assert p["profiles"][1]["unitId"] == "SET-7507"
+
+
+def test_compact_payload_no_fields_drops_empties():
+    p = _compact_payload("trucks", [TRUCK_ROW], 1, "", 25, "profiles")
+    row = p["profiles"][0]
+    assert "unitId" in row
+    assert set(row) <= set(spotter.view_fields("trucks"))  # whitelist only
+    assert all(v is not None and v != "" for v in row.values())
+    assert "truckProfile" not in row                       # nesting dropped
+
+
+def test_compact_payload_unknown_field_lists_valid():
+    try:
+        _compact_payload("trucks", [TRUCK_ROW], 1, "color", 25, "profiles")
+    except ToolError as e:
+        assert "color" in str(e)
+        assert "unitId" in str(e)                      # valid names for retry
+    else:
+        raise AssertionError("expected ToolError")
+
+
+class FakeAssignClient(SpotterClient):
+    """Serves fake equipment-assignment rows (endpoint has no server filter)."""
+
+    def __init__(self, rows):
+        super().__init__()
+        self._rows = rows
+
+    async def get(self, path, params=None):
+        if path == "api/v0.0.3/equipment-assignment/":
+            return self._rows
+        raise AssertionError(f"unexpected path: {path}")
+
+
+def test_assignments_client_side_search():
+    other = {"unitId": "SET-7507", "driverAFullName": "Allexus Hollingsworth",
+             "truckStatus": "OPERATING"}
+    c = FakeAssignClient([ASSIGN_ROW, other])
+    out = asyncio.run(c.assignments("C201"))
+    assert out["count"] == 1
+    assert out["assignments"][0]["unitId"] == "SET-C201"
+    out_all = asyncio.run(c.assignments(""))
+    assert out_all["count"] == 2
 
 
 # ---------------------------------------------------------------- session gate

@@ -34,9 +34,12 @@ server = MCPServer(
         "delete_card moves a card to trash (restore_card brings it back); "
         "update_card backs up the old version first. Never write HTML — "
         "sections are structured JSON (paragraph/list/table/links). "
-        "spotter_* tools search the Spotter TMS site (loads, drivers, fuel, "
-        "payroll, tolls, PO, history); call spotter_status first if a "
-        "Spotter call fails, and spotter_switch_company to change company."
+        "spotter_* tools search the Spotter TMS site (loads, drivers, trucks, "
+        "trailers, assignments, fuel, payroll, tolls, PO, history); call "
+        "spotter_status first if a Spotter call fails, and spotter_switch_company "
+        "to change company. To find ONE value cheaply, pass `search` (one "
+        "substring) and `fields` (comma-separated columns) — a single field with "
+        "a single match returns just that value instead of whole rows."
     ),
 )
 
@@ -79,10 +82,8 @@ async def get_vocabulary() -> dict[str, object]:
 
 @server.tool(name="list_cards",
              title="List knowledge cards",
-             description="List vault cards (manifest index, newest-updated "
-                         "first). Optional category/tag filters; limit 0 = all. "
-                         "Titles are shortened for compactness — read_card "
-                         "returns the full title.",
+             description="List vault cards (newest-updated first). Optional "
+                         "category/tag filters; limit 0 = all. Titles shortened.",
              annotations={"readOnlyHint": True})
 async def list_cards(limit: int = 0, category: str = "", tag: str = "") -> dict[str, object]:
     cards = knowledge.list_cards()
@@ -111,9 +112,8 @@ async def read_card(card_id: str) -> dict[str, object]:
 
 @server.tool(name="search_cards",
              title="Search cards",
-             description="Keyword search over the vault (title x2, lessons x1, "
-                         "category +3, tags +2). Pending cards are skipped. "
-                         "Titles are shortened — read_card returns the full title.",
+             description="Keyword search over the vault (title, lessons, "
+                         "category, tags weighted). Pending cards skipped.",
              annotations={"readOnlyHint": True})
 async def search_cards(query: str, limit: int = 5) -> dict[str, object]:
     q = str(query or "").strip()
@@ -129,10 +129,9 @@ async def search_cards(query: str, limit: int = 5) -> dict[str, object]:
 
 @server.tool(name="create_card",
              title="Create a card",
-             description="Create a new vault card from JSON: type, title, "
-                         "category, driver, channel, tags, lessons, sections, "
-                         "links, user_notes. The id/status/origin are "
-                         "server-assigned — do not send them.",
+             description="Create a vault card from JSON (type, title, category, "
+                         "driver, tags, lessons, sections, links). id/status/"
+                         "origin are server-assigned — do not send them.",
              annotations={"openWorldHint": False})
 async def create_card(card: dict) -> dict[str, object]:
     user = _user()
@@ -149,10 +148,8 @@ async def create_card(card: dict) -> dict[str, object]:
 
 @server.tool(name="update_card",
              title="Update a card",
-             description="Update an existing card by id. Send the fields you "
-                         "want to change (or the full card); untouched fields "
-                         "keep their values. The old version is backed up to "
-                         "trash first, so the change is reversible.",
+             description="Update a card by id; send only the fields to change. "
+                         "The old version is backed up to trash first (reversible).",
              annotations={"idempotentHint": True})
 async def update_card(card_id: str, card: dict) -> dict[str, object]:
     cid = str(card_id or "").strip()
@@ -248,7 +245,42 @@ def _clip(rows: list, limit: int) -> list:
     return [_scalar_view(r) for r in (rows or [])[:max(1, min(int(limit or 25), 100))]]
 
 
-async def _spot(fn, *args, **kwargs):
+def _compact_payload(entity: str, rows: list, count: int, fields: str,
+                     limit: int, key: str) -> dict[str, object]:
+    """Build a list-tool payload: compact-view each row for `entity`, apply the
+    `fields` whitelist, and return just the requested value(s).
+
+    - No `fields`: the entity's compact view with empty values dropped (small).
+    - `fields` given: only those keys are kept. Exactly one field + exactly one
+      matched row returns the bare scalar ({value, field, matched}) — a few
+      tokens instead of the whole row.
+    - Unknown field names raise a ToolError listing the valid ones so the model
+      self-corrects. This is the single place list tools slim their output."""
+    view = spotter._VIEWS.get(entity)
+    if view is None:
+        return {"count": count, "returned": len(rows or []), key: _clip(rows, limit)}
+    wanted = [f.strip() for f in (fields or "").split(",") if f.strip()]
+    allowed = set(spotter.view_fields(entity))
+    if wanted:
+        unknown = [f for f in wanted if f not in allowed]
+        if unknown:
+            raise ToolError(f"unknown field(s) for {entity}: {unknown}. "
+                            f"valid fields: {', '.join(sorted(allowed))}")
+    matched = len(rows or [])
+    viewed = [view(r) for r in (rows or [])[:max(1, min(int(limit or 25), 100))]
+              if isinstance(r, dict)]
+    if wanted:
+        if len(wanted) == 1 and matched == 1:
+            return {"value": viewed[0].get(wanted[0]), "field": wanted[0],
+                    "matched": 1}
+        return {"count": count, "returned": len(viewed),
+                key: [{k: v.get(k) for k in wanted} for v in viewed]}
+    return {"count": count, "returned": len(viewed),
+            key: [{k: v for k, v in row.items() if v is not None and v != ""}
+                  for row in viewed]}
+
+
+async def _call_spot(fn, *args, **kwargs):
     """Run a SpotterClient method, translating failures to ToolError."""
     try:
         return await fn(*args, **kwargs)
@@ -258,143 +290,164 @@ async def _spot(fn, *args, **kwargs):
 
 @server.tool(name="spotter_status",
              title="Spotter session health",
-             description="Check the Spotter TMS connection: stored session, "
-                       "current company, available companies and API latency. "
-                       "Call this first when a Spotter tool fails or when you "
-                       "are unsure the site is reachable.",
+             description="Spotter TMS connection health: session, active "
+                       "company, available companies, API latency. Call first "
+                       "when a Spotter tool fails.",
              annotations={"readOnlyHint": True})
 async def spotter_status() -> dict[str, object]:
-    return await _spot(_spot.status)
+    return await _call_spot(_spot.status)
 
 
 @server.tool(name="spotter_login",
              title="Sign in to Spotter TMS",
-             description="Sign in to Spotter TMS with email + password and store "
-                       "the session. If the account requires a 2FA code or a "
-                       "password change, the tool says so — complete sign-in in "
-                       "the browser, then re-seed the token from there.",
+             description="Sign in to Spotter TMS (email + password) and store "
+                       "the session. 2FA or password-change cases say so; "
+                       "finish them in the browser, then re-seed the token.",
              annotations={"openWorldHint": True, "idempotentHint": True})
 async def spotter_login(email: str, password: str) -> dict[str, object]:
-    return await _spot(_spot.login, email, password)
+    return await _call_spot(_spot.login, email, password)
 
 
 @server.tool(name="spotter_list_companies",
              title="List Spotter companies",
-             description="Companies on the Spotter account (multi-company "
-                       "accounts have several; data tools see the active one).",
+             description="Companies on the Spotter account; data tools see the "
+                       "active one.",
              annotations={"readOnlyHint": True})
 async def spotter_list_companies() -> dict[str, object]:
-    companies = await _spot(_spot.companies)
+    companies = await _call_spot(_spot.companies)
     return {"ok": True, "count": len(companies), "companies": companies}
 
 
 @server.tool(name="spotter_switch_company",
              title="Switch Spotter company",
-             description="Switch the active company by name (case-insensitive, "
-                       "substring ok) or numeric id. Other Spotter tools then "
-                       "see that company's data. The browser UI needs a page "
-                       "reload to reflect the switch.",
+             description="Switch the active company (name substring or id). "
+                       "Browser UI needs a reload to reflect the switch.",
              annotations={"openWorldHint": True, "idempotentHint": True})
 async def spotter_switch_company(company: str) -> dict[str, object]:
-    return await _spot(_spot.switch_company, company)
+    return await _call_spot(_spot.switch_company, company)
 
 
 @server.tool(name="spotter_search_loads",
              title="Search Spotter loads",
-             description="Search loads (Loads page). Date window defaults to the "
-                       "last 14 days. Optional status filter, driver-name "
-                       "substring filter. Returns compact rows — use "
-                       "spotter_get_load for one load's full record.",
+             description="Search loads (default last 14 days). `search` matches "
+                        "any field server-side; `fields` picks columns. One "
+                        "field + one match returns just the value. "
+                        "spotter_get_load reads one full record.",
              annotations={"readOnlyHint": True})
 async def spotter_search_loads(start_date: str = "", end_date: str = "",
                                status: str = "", driver: str = "",
+                               search: str = "", fields: str = "",
                                limit: int = 25) -> dict[str, object]:
-    data = await _spot(_spot.search_loads, start_date, end_date, status, driver,
-                       page=1, page_size=min(int(limit or 25), 100))
-    return {"ok": True, "count": data["count"], "returned": data["returned"],
-            "loads": _clip(data["loads"], limit)}
+    data = await _call_spot(_spot.search_loads, start_date, end_date, status, driver,
+                       page=1, page_size=min(int(limit or 25), 100), search=search)
+    return {"ok": True, **_compact_payload("loads", data["loads"], data["count"],
+                                           fields, limit, "loads")}
 
 
 @server.tool(name="spotter_get_load",
              title="Read one Spotter load",
              description="Full record of a single load by numeric id "
-                       "(spotter_search_loads returns ids).",
+                        "(spotter_search_loads returns ids).",
              annotations={"readOnlyHint": True})
 async def spotter_get_load(load_id: str) -> dict[str, object]:
-    load = await _spot(_spot.get_load, load_id)
+    load = await _call_spot(_spot.get_load, load_id)
     return {"ok": True, "load": _scalar_view(load, max_str=400)}
 
 
 @server.tool(name="spotter_list_profiles",
              title="List Spotter drivers/trucks/trailers",
-             description="Profiles page data: kind = drivers | trucks | "
-                       "trailers. Default statuses mirror the site (drivers "
-                       "ACTIVE+PRE-HIRE, trucks ACTIVE). Compact rows.",
+             description="Profiles: kind = drivers | trucks | trailers. `search` "
+                        "filters server-side (name, unit number, etc.); `fields` "
+                        "picks columns. One field + one match returns just the "
+                        "value (e.g. truck unitId).",
              annotations={"readOnlyHint": True})
 async def spotter_list_profiles(kind: str = "drivers", status: str = "",
+                                search: str = "", fields: str = "",
                                 limit: int = 25) -> dict[str, object]:
-    data = await _spot(_spot.list_profiles, kind, status,
-                       page_size=min(int(limit or 25), 100))
-    return {"ok": True, "count": data["count"], "returned": data["returned"],
-            "profiles": _clip(data["profiles"], limit)}
+    data = await _call_spot(_spot.list_profiles, kind, status,
+                       page_size=min(int(limit or 25), 100), search=search)
+    entity = str(kind or "").strip().lower()
+    return {"ok": True, **_compact_payload(entity, data["profiles"], data["count"],
+                                           fields, limit, "profiles")}
+
+
+@server.tool(name="spotter_assignments",
+             title="Spotter equipment assignments",
+             description="Who is on which truck/trailer right now. `search` "
+                        "matches driver name, unit number, location; `fields` "
+                        "picks columns. One field + one match returns just the "
+                        "value.",
+             annotations={"readOnlyHint": True})
+async def spotter_assignments(search: str = "", fields: str = "",
+                              limit: int = 25) -> dict[str, object]:
+    data = await _call_spot(_spot.assignments, search, limit)
+    return {"ok": True, **_compact_payload("assignments", data["assignments"],
+                                           data["count"], fields, limit,
+                                           "assignments")}
 
 
 @server.tool(name="spotter_fuel_summary",
              title="Spotter fuel totals",
-             description="Fuel page numbers for a date range (default last 30 "
-                       "days): total spend, miles, and spend/quantity grouped "
-                       "by fuel item (FUEL, DEF, ...).",
+             description="Fuel totals for a date range (default last 30 days): "
+                        "spend, miles, grouped by fuel item.",
              annotations={"readOnlyHint": True})
 async def spotter_fuel_summary(start_date: str = "", end_date: str = "") -> dict[str, object]:
-    return {"ok": True, **await _spot(_spot.fuel_summary, start_date, end_date)}
+    return {"ok": True, **await _call_spot(_spot.fuel_summary, start_date, end_date)}
 
 
 @server.tool(name="spotter_payroll_adjustments",
              title="Spotter payroll adjustments",
-             description="Payroll page adjustments for a date range (default "
-                       "last 30 days): amount, concept, driver, pay date, "
-                       "franchise, who added it.",
+             description="Payroll adjustments for a date range (default last 30 "
+                        "days). `fields` picks columns; one field + one match "
+                        "returns just the value.",
              annotations={"readOnlyHint": True})
-async def spotter_payroll_adjustments(start_date: str = "", end_date: str = "") -> dict[str, object]:
-    data = await _spot(_spot.payroll_adjustments, start_date, end_date)
-    return {"ok": True, **{k: v for k, v in data.items() if k != "adjustments"},
-            "adjustments": _clip(data["adjustments"], 50)}
+async def spotter_payroll_adjustments(start_date: str = "", end_date: str = "",
+                                      fields: str = "") -> dict[str, object]:
+    data = await _call_spot(_spot.payroll_adjustments, start_date, end_date)
+    base = {k: v for k, v in data.items() if k != "adjustments"}
+    return {"ok": True, **base,
+            **_compact_payload("adjustments", data["adjustments"], data["count"],
+                               fields, 50, "adjustments")}
 
 
 @server.tool(name="spotter_tolls",
              title="Spotter toll transactions",
-             description="Tolls page data for a date range (default last 30 "
-                       "days): amount, plaza, state, posting date, attribution.",
+             description="Toll transactions for a date range (default last 30 "
+                        "days). `fields` picks columns; one field + one match "
+                        "returns just the value.",
              annotations={"readOnlyHint": True})
-async def spotter_tolls(start_date: str = "", end_date: str = "") -> dict[str, object]:
-    data = await _spot(_spot.tolls, start_date, end_date)
+async def spotter_tolls(start_date: str = "", end_date: str = "",
+                        fields: str = "") -> dict[str, object]:
+    data = await _call_spot(_spot.tolls, start_date, end_date)
     return {"ok": True, "start_date": data["start_date"], "end_date": data["end_date"],
-            "count": data["count"], "total_amount": data["total_amount"],
-            "tolls": _clip(data["tolls"], 50)}
+            "total_amount": data["total_amount"],
+            **_compact_payload("tolls", data["tolls"], data["count"], fields, 50, "tolls")}
 
 
 @server.tool(name="spotter_po_items",
              title="Spotter PO items",
-             description="PO page items for a date range (default last 7 days). "
-                       "Compact rows; nested children are dropped.",
+             description="PO items for a date range (default last 7 days). "
+                        "`search` filters client-side; `fields` picks columns. "
+                        "One field + one match returns just the value.",
              annotations={"readOnlyHint": True})
 async def spotter_po_items(start_date: str = "", end_date: str = "",
+                           search: str = "", fields: str = "",
                            limit: int = 25) -> dict[str, object]:
-    data = await _spot(_spot.po_items, start_date, end_date,
-                       page_size=min(int(limit or 25), 100))
-    return {"ok": True, "count": data["count"], "returned": data["returned"],
-            "items": _clip(data["items"], limit)}
+    data = await _call_spot(_spot.po_items, start_date, end_date,
+                       page_size=min(int(limit or 25), 100), search=search)
+    return {"ok": True, **_compact_payload("po", data["items"], data["count"],
+                                           fields, limit, "items")}
 
 
 @server.tool(name="spotter_history",
              title="Search Spotter change history",
-             description="History page audit trail: who changed what. Optional "
-                       "search substring; default window last 90 days. Each "
-                       "entry carries a compact {field: prev/new} diff.",
+             description="Audit trail: who changed what. Optional `search`; "
+                        "default window last 90 days. Each entry carries a "
+                        "compact {field: prev/new} diff.",
              annotations={"readOnlyHint": True})
 async def spotter_history(search: str = "", start_date: str = "",
                           end_date: str = "", limit: int = 25) -> dict[str, object]:
-    data = await _spot(_spot.change_logs, search, start_date, end_date,
+    data = await _call_spot(_spot.change_logs, search, start_date, end_date,
                        page_size=min(int(limit or 25), 100))
     entries = []
     for e in (data["entries"] or [])[:max(1, min(int(limit or 25), 100))]:

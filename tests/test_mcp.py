@@ -27,12 +27,18 @@ from app import mcp_server
 EXPECTED_TOOLS = {"get_vocabulary", "list_cards", "read_card", "search_cards",
                   "create_card", "update_card", "delete_card", "restore_card",
                   "list_trash",
-                  # Spotter TMS connector (v3.36+)
+                  # Spotter TMS connector (v3.36+; assignments added v3.38)
                   "spotter_status", "spotter_login", "spotter_list_companies",
                   "spotter_switch_company", "spotter_search_loads",
                   "spotter_get_load", "spotter_list_profiles",
-                  "spotter_fuel_summary", "spotter_payroll_adjustments",
-                  "spotter_tolls", "spotter_po_items", "spotter_history"}
+                  "spotter_assignments", "spotter_fuel_summary",
+                  "spotter_payroll_adjustments", "spotter_tolls",
+                  "spotter_po_items", "spotter_history"}
+
+# Context-cost guardrail (v3.38): every tool's schema + description ships in
+# the model context each turn. Measured ~7.3K chars after trimming; the cap
+# catches accidental re-bloat. Was ~11.2K before v3.38.
+SCHEMA_CHAR_BUDGET = 8000
 
 
 def _fresh_vault():
@@ -69,8 +75,15 @@ async def _main():
                     info = await session.initialize()
                     assert info.server_info.name == "driver-assistant-knowledge"
 
-                    names = {t.name for t in (await session.list_tools()).tools}
+                    tools = (await session.list_tools()).tools
+                    names = {t.name for t in tools}
                     assert names == EXPECTED_TOOLS, names
+
+                    # context-cost guardrail: schema + description budget
+                    total = sum(len(json.dumps(t.input_schema or {}, default=str))
+                                + len(t.description or "") for t in tools)
+                    assert total <= SCHEMA_CHAR_BUDGET, \
+                        f"tool schema budget exceeded: {total} chars"
 
                     # vocabulary
                     p = _payload(await session.call_tool("get_vocabulary", {}))
