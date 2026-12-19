@@ -108,6 +108,10 @@ let query = '';             // title filter (dims non-matches)
 let rotating = false;
 let rotId = null;           // rAF handle for the rotate loop
 let graphFitted = false;    // auto-fit runs once; later reloads must not re-yank the view
+let press = null;           // {x, y, t} of the last left-button press on the graph
+let quickTap = false;       // quick-tap rescue listeners already attached?
+let lastClickId = null;     // dedupe: node id the library's own click handler already fired
+let lastClickT = 0;
 
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
@@ -179,10 +183,58 @@ function onHover(node) {
 
 function onClick(node) {
   if (!node) return;
+  lastClickId = node.id;
+  lastClickT = performance.now();
   const d = 170;
   graph.cameraPosition({x: node.x + d * 0.6, y: node.y + d * 0.5,
                         z: node.z + d * 0.8}, 750);
   openCard(node.id);
+}
+
+// Quick-tap rescue: the graph library treats ANY pointer movement while a mouse
+// button is held as a drag and then suppresses the click, so a fast click with a
+// little hand jitter never opens the card. We track presses on the graph; on
+// release of a quick tap (<=12px, <=400ms) we re-raycast the node under the
+// pointer and open it ourselves — unless the library already fired the click
+// (id+time dedupe), so a normal click still opens exactly once.
+function quickTapRescue(ev) {
+  if (!graph) return;
+  // Raycast against the CANVAS rect — the same geometry the library uses for
+  // its own click detection.
+  const cv = document.getElementById('graph').querySelector('canvas');
+  const r = (cv || document.getElementById('graph')).getBoundingClientRect();
+  if (!r.width || !r.height) return;
+  const rc = new THREE.Raycaster();
+  rc.setFromCamera(new THREE.Vector2(
+    ((ev.clientX - r.left) / r.width) * 2 - 1,
+    -((ev.clientY - r.top) / r.height) * 2 + 1), graph.camera());
+  let node = null;
+  for (const h of rc.intersectObjects(graph.scene().children, true)) {
+    let o = h.object;
+    while (o) {
+      if (o.__graphObjType === 'node') { node = o.__data; break; }
+      o = o.parent;
+    }
+    if (node) break;
+  }
+  if (!node || !nodeVisible(node)) return;        // hidden by a category filter
+  if (node.id === lastClickId && performance.now() - lastClickT < 150) return;
+  onClick(node);
+}
+
+function attachQuickTap(el) {
+  el.addEventListener('pointerdown', e => {
+    if (e.button === 0) press = {x: e.clientX, y: e.clientY, t: performance.now()};
+  }, true);
+  el.addEventListener('pointerup', e => {
+    const p = press;
+    press = null;
+    if (!p || e.button !== 0) return;
+    const dx = e.clientX - p.x, dy = e.clientY - p.y;
+    if (dx * dx + dy * dy > 144 || performance.now() - p.t > 400) return; // deliberate drag / long hold
+    setTimeout(() => quickTapRescue(e), 60);      // let the library's own click (rAF) run first
+  }, true);
+  el.addEventListener('pointercancel', () => { press = null; }, true);
 }
 
 // Show the card in the side panel + ask the hub window (if open) to open it.
@@ -312,6 +364,7 @@ async function init() {
       graph.zoomToFit(600, 60);
     })
     .cooldownTime(3000);
+  if (!quickTap) { quickTap = true; attachQuickTap(document.getElementById('graph')); }
   // The bundle only understands graphData.links — an `edges` key would leave
   // links undefined and crash the render loop. Raw data.edges stays for hover.
   graph.graphData({

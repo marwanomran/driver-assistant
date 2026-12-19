@@ -2205,6 +2205,12 @@ let _kRotId = null;         // rAF handle for the rotate loop
 let _kHover = null;         // hovered node id -> its neighbours stay bright
 let _kNeighbors = new Set();
 let _kGraphFitted = false;  // auto-fit runs once; later reloads must not re-yank the view
+let _kPress = null;         // {x, y, t} of the last left-button press on the graph
+let _kQuickTap = false;     // quick-tap rescue listeners already attached?
+let _kLastClickId = null;   // dedupe: node id the library's own click handler already fired
+let _kLastClickT = 0;
+let _kGraphRO = null;       // ResizeObserver keeping the canvas matched to the #k-cy pane
+let _kGraphSize = { w: 0, h: 0 };   // last canvas size applied to the graph
 
 async function loadKnowledge() {
   try {
@@ -2732,6 +2738,14 @@ async function loadKnowledgeGraph() {
         _kGraph.zoomToFit(600, 40);
       })
       .cooldownTime(3000);
+    if (!_kQuickTap) { _kQuickTap = true; _attachQuickTap(el); }
+    // The library defaults its canvas to WINDOW size; in the hub it must match
+    // the #k-cy pane instead (and stay matched on pane/window resize).
+    _kGraphSyncSize();
+    if (!_kGraphRO && typeof ResizeObserver !== 'undefined') {
+      _kGraphRO = new ResizeObserver(() => _kGraphSyncSize());
+      _kGraphRO.observe(el);
+    }
   }
   // The bundle only understands graphData.links — an `edges` key would leave
   // links undefined and crash the render loop. Raw j.edges stays in _kGraphData.
@@ -2756,10 +2770,73 @@ function _graphHover(node) {
 
 function _graphClick(node) {
   if (!node) return;
+  _kLastClickId = node.id;
+  _kLastClickT = performance.now();
   const d = 170;                                 // glide the camera to the node
   _kGraph.cameraPosition({x: node.x + d * 0.6, y: node.y + d * 0.5,
                           z: node.z + d * 0.8}, 750);
   openCardFromGraph(node.id);
+}
+
+// Quick-tap rescue: the graph library treats ANY pointer movement while a mouse
+// button is held as a drag and then suppresses the click, so a fast click with a
+// little hand jitter never opens the card. We track presses on the graph; on
+// release of a quick tap (<=12px, <=400ms) we re-raycast the node under the
+// pointer and open it ourselves — unless the library already fired the click
+// (id+time dedupe), so a normal click still opens exactly once.
+function _quickTapRescue(ev) {
+  if (!_kGraph) return;
+  // Raycast against the CANVAS rect — the same geometry the library uses for
+  // its own click detection (the pane container can be sized differently).
+  const cv = $('k-cy').querySelector('canvas');
+  const r = (cv || $('k-cy')).getBoundingClientRect();
+  if (!r.width || !r.height) return;
+  const rc = new THREE.Raycaster();
+  rc.setFromCamera(new THREE.Vector2(
+    ((ev.clientX - r.left) / r.width) * 2 - 1,
+    -((ev.clientY - r.top) / r.height) * 2 + 1), _kGraph.camera());
+  let node = null;
+  for (const h of rc.intersectObjects(_kGraph.scene().children, true)) {
+    let o = h.object;
+    while (o) {
+      if (o.__graphObjType === 'node') { node = o.__data; break; }
+      o = o.parent;
+    }
+    if (node) break;
+  }
+  if (!node || !_graphNodeVisible(node)) return;   // hidden by a category filter
+  if (node.id === _kLastClickId && performance.now() - _kLastClickT < 150) return;
+  _graphClick(node);
+}
+
+function _attachQuickTap(el) {
+  el.addEventListener('pointerdown', e => {
+    if (e.button === 0) _kPress = {x: e.clientX, y: e.clientY, t: performance.now()};
+  }, true);
+  el.addEventListener('pointerup', e => {
+    const p = _kPress;
+    _kPress = null;
+    if (!p || e.button !== 0) return;
+    const dx = e.clientX - p.x, dy = e.clientY - p.y;
+    if (dx * dx + dy * dy > 144 || performance.now() - p.t > 400) return; // deliberate drag / long hold
+    setTimeout(() => _quickTapRescue(e), 60);      // let the library's own click (rAF) run first
+  }, true);
+  el.addEventListener('pointercancel', () => { _kPress = null; }, true);
+}
+
+// Keep the canvas matched to the #k-cy container: the library defaults to WINDOW
+// size, which overflows the fixed-height pane and misaligns click raycasts.
+// Re-framing only happens when the size really changes after the initial fit
+// (window/pane resize) — reloads and node drags still never move the camera.
+function _kGraphSyncSize() {
+  const el = $('k-cy');
+  if (!_kGraph || !el) return;
+  const w = el.clientWidth, h = el.clientHeight;
+  if (!w || !h || (w === _kGraphSize.w && h === _kGraphSize.h)) return;
+  _kGraphSize = { w, h };
+  const refit = _kGraphFitted;
+  _kGraph.width(w).height(h);
+  if (refit) _kGraph.zoomToFit(600, 40);
 }
 
 function renderGraphCats(nodes) {
