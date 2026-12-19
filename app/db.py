@@ -167,6 +167,7 @@ def init_db(migrate: bool = True) -> None:
             prompt_tokens INTEGER NOT NULL DEFAULT 0,
             completion_tokens INTEGER NOT NULL DEFAULT 0,
             cached_tokens INTEGER NOT NULL DEFAULT 0,
+            estimated INTEGER NOT NULL DEFAULT 0,  -- 1 = backfilled estimate
             message_ts TEXT              -- driver message ts that triggered it
         );
         CREATE INDEX IF NOT EXISTS idx_ai_usage_created ON ai_usage(created_at);
@@ -184,6 +185,11 @@ def init_db(migrate: bool = True) -> None:
     acols = {r["name"] for r in con.execute("PRAGMA table_info(alerts)").fetchall()}
     if "message_ts" not in acols:
         con.execute("ALTER TABLE alerts ADD COLUMN message_ts TEXT DEFAULT ''")
+    # Migration: 'estimated' flag on ai_usage — marks rows backfilled from
+    # stored message/classification text before real token logging existed.
+    ucols = {r["name"] for r in con.execute("PRAGMA table_info(ai_usage)").fetchall()}
+    if "estimated" not in ucols:
+        con.execute("ALTER TABLE ai_usage ADD COLUMN estimated INTEGER NOT NULL DEFAULT 0")
     con.commit()
     con.close()
     _schema_done = True
@@ -365,6 +371,62 @@ def log_ai_usage(provider: str, model: str, purpose: str, usage: dict,
         pass
 
 
+# Backfill estimates: decisions logged BEFORE real token logging existed carry
+# the message text and the classification JSON, so their token counts can be
+# ESTIMATED from text size (~4 chars per token) and priced like real calls.
+# One estimate per counted message; messages with a real logged call (same
+# message_ts) are never touched. Guarded by a settings key + the message_ts
+# dedupe, so re-running is always safe.
+EST_PROMPT_OVERHEAD_CHARS = 600   # knowledge-injection block + message framing
+
+
+def backfill_estimated_usage() -> int:
+    """Insert estimated ai_usage rows for historical decisions that predate
+    token logging, so the Metrics tab tells one consistent story. Idempotent
+    and never raises (telemetry must not break startup). Returns rows added."""
+    try:
+        if get_setting("metrics_backfill"):
+            return 0
+        sp = get_setting("system_prompt", "") or ""
+        prov = get_setting("active_provider", "") or ""
+        providers = get_setting("providers", {})
+        model = ""
+        if isinstance(providers, dict):
+            model = (providers.get(prov) or {}).get("model", "") or ""
+        ph = ",".join("?" for _ in FIRE_ACTIONS)
+        con = _conn()
+        try:
+            rows = con.execute(
+                "SELECT ts, text, classification, created_at FROM decisions "
+                f"WHERE classification IS NOT NULL AND action NOT IN ({ph}) "
+                "AND ts NOT IN (SELECT message_ts FROM ai_usage "
+                "WHERE message_ts IS NOT NULL)",
+                (*FIRE_ACTIONS,)).fetchall()
+            n = 0
+            for r in rows:
+                pt = max(1, (len(sp) + len(r["text"] or "")
+                             + EST_PROMPT_OVERHEAD_CHARS) // 4)
+                ct = max(1, len(r["classification"] or "") // 4)
+                con.execute(
+                    "INSERT INTO ai_usage(created_at,provider,model,purpose,"
+                    "prompt_tokens,completion_tokens,cached_tokens,estimated,"
+                    "message_ts) VALUES(?,?,?,?,?,?,0,1,?)",
+                    (r["created_at"], prov, model, "classify", pt, ct, r["ts"]))
+                n += 1
+            # Same connection: mark done BEFORE commit so a failure leaves no
+            # half-state (rows uncommitted -> next run redoes them, deduped).
+            con.execute(
+                "INSERT INTO settings(key,value) VALUES('metrics_backfill',?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (json.dumps("v1"),))
+            con.commit()
+            return n
+        finally:
+            con.close()
+    except Exception:
+        return 0
+
+
 def period_start(period: str) -> float:
     """Epoch seconds where the named period begins (local-time buckets)."""
     now = time.time()
@@ -395,7 +457,8 @@ def metrics_summary(since: float) -> dict:
             (since, *FIRE_ACTIONS)).fetchone()[0]
         totals = con.execute(
             "SELECT COUNT(*), COALESCE(SUM(prompt_tokens),0), "
-            "COALESCE(SUM(completion_tokens),0), COALESCE(SUM(cached_tokens),0) "
+            "COALESCE(SUM(completion_tokens),0), COALESCE(SUM(cached_tokens),0), "
+            "COALESCE(SUM(estimated),0) "
             "FROM ai_usage WHERE created_at >= ?", (since,)).fetchone()
         rows = con.execute(
             "SELECT model, prompt_tokens, completion_tokens, cached_tokens, "
@@ -428,6 +491,7 @@ def metrics_summary(since: float) -> dict:
     return {
         "messages_sent": messages,
         "ai_calls": totals[0],
+        "estimated_calls": totals[4],
         "prompt_tokens": totals[1],
         "completion_tokens": totals[2],
         "cached_tokens": totals[3],

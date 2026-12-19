@@ -153,6 +153,10 @@ async def _startup():
     # default" is actually true. Later restarts skip it.
     first_run = db.get_setting("dry_run") is None
     _seed_defaults()
+    # One-time: estimate token counts for decisions logged before the Metrics
+    # tab's token logging existed, so counts and costs tell one story.
+    # Idempotent + never raises; a no-op once the settings guard is set.
+    db.backfill_estimated_usage()
     # Recreate feed bubbles for still-pending delayed alerts (queue is in
     # SQLite and survives restarts; the bubbles were in memory only).
     await pipeline.restore_queued_bubbles()

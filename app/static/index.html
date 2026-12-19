@@ -525,7 +525,7 @@
 
     <div class="tabpane" id="pane-metrics">
       <div class="row">
-        <span class="hint grow">AI usage &mdash; how many driver messages were sent to the AI, the tokens each call logged, and what the traffic <i>would</i> cost on DeepSeek (rates vary by time of day). Counts start when this feature ships; older traffic has no token log.</span>
+        <span class="hint grow">AI usage &mdash; how many driver messages were sent to the AI, the tokens each call logged, and what the traffic <i>would</i> cost on DeepSeek (rates vary by time of day). Messages from before token logging started are back-filled with <b>estimated</b> token counts (message + classification size), priced the same way.</span>
         <select id="m-period" onchange="loadMetrics()">
           <option value="today">Today</option>
           <option value="7d">Last 7 days</option>
@@ -3315,7 +3315,8 @@ async function loadMetrics() {
   box.innerHTML = '';
   box.appendChild(mStat('Driver messages sent to AI', j.messages_sent));
   box.appendChild(mStat('AI calls', j.ai_calls,
-    j.ai_calls ? (Math.round(j.prompt_tokens / Math.max(1, j.ai_calls)) + ' in-tokens/call avg') : ''));
+    (j.ai_calls ? (Math.round(j.prompt_tokens / Math.max(1, j.ai_calls)) + ' in-tokens/call avg') : '')
+    + (j.estimated_calls ? ' · ' + j.estimated_calls + ' estimated (pre-logging backfill)' : '')));
   box.appendChild(mStat('Input tokens', j.prompt_tokens.toLocaleString()));
   box.appendChild(mStat('Output tokens', j.completion_tokens.toLocaleString()));
   box.appendChild(mStat('Cached input', j.cached_tokens.toLocaleString()));
@@ -3324,7 +3325,8 @@ async function loadMetrics() {
   $('m-cost-note').textContent =
     'DeepSeek rates (peak Mon–Fri 01:00–04:00 & 06:00–10:00 UTC, half price otherwise; '
     + 'Chinese public holidays not modelled). Cost is split by each message\'s send time.'
-    + ' Shown even when the active provider is local/free — it is an estimate.';
+    + ' Shown even when the active provider is local/free — it is an estimate.'
+    + ' Back-filled rows are token estimates from stored text, not exact logs.';
   const p = $('m-purposes');
   p.innerHTML = (j.by_purpose || []).length ? j.by_purpose.map(x =>
     `<div class="ev"><b>${escapeHtml(x.purpose)}</b> — ${x.calls} calls · `
