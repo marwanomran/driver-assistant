@@ -149,9 +149,9 @@
 // pitch-black void and stay bright enough to catch the bloom's glow.
 const K_CAT_DEFAULTS = {
   Dispatch: '#2e63ff', Maintenance: '#ff9b26', ELD: '#a84dff',
-  'Driver Rep': '#21f39b', Safety: '#ff2e55', Payment: '#ffd426',
-  Scheduling: '#26e8ff', 'Onboarding Team': '#84ff3f',
-  Afterhours: '#ff4fd8', Other: '#96a0c2',
+  'Driver Rep': '#21f39b', Safety: '#ff2e55',
+  'Onboarding Team': '#84ff3f', Afterhours: '#ff4fd8',
+  Other: '#96a0c2',
 };
 // Effective palette — rebuilt from the defaults whenever the Customize panel
 // changes tuning, so "Reset to defaults" always has pristine values.
@@ -480,10 +480,17 @@ function glowFrame() {
       while (q) { if (q.__graphObjType) { type = q.__graphObjType; break; } q = q.parent; }
       if (type === 'node' && ch.material && ch.material.emissive &&
           ch.material !== glowMat && !seen.has(ch.material)) {
+        // Dim detection by STATE, not luminance: dark jewel tones (the blue
+        // Dispatch node has low linear luminance) used to be mistaken for
+        // dimmed nodes and never glowed. Mirror nodeColor()'s dim rules.
+        const d = ch.__data || {};
+        const title = String(d.title || '').toLowerCase();
+        const dimmed = (query && !title.includes(query)) ||
+                       (!!hover && d.id !== hover && !neighbors.has(d.id));
+        if (dimmed) continue;                        // dimmed node — keep it dark
         seen.add(ch.material);
         const c = ch.material.color;
         const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
-        if (lum < 0.15) continue;                    // dimmed node — keep it dark
         ch.material.emissive.copy(c).multiplyScalar(Math.min(K_GS.baseGlow / Math.max(lum, 1e-4), 2.5));
       }
       walk(ch);
