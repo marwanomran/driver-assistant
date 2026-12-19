@@ -2652,7 +2652,7 @@ function renderKnowledgeList() {
         <button class="small ghost" onclick="toggleCard('${escapeHtml(c.id)}')">View</button>
         <button class="small ghost" onclick="openUpdate('${escapeHtml(c.id)}')">Update</button>
         ${_hubCanSanitize ? `<button class="small ghost" onclick="sanitizePreview({card_id: '${escapeHtml(c.id)}'})" title="AI proposes a cleaner/merged version — preview first, nothing saves without confirmation">Sanitize</button>` : ''}
-        <button class="small ghost" onclick="deleteCard('${escapeHtml(c.id)}')">Delete</button>
+        ${_hubIsHost ? `<button class="small ghost" onclick="deleteCard('${escapeHtml(c.id)}')">Delete</button>` : ''}
       </div>
       <div class="k-lessons">${lessons}</div>
       <div class="k-detail" id="kdet-${escapeHtml(c.id)}" style="display:none"></div>
@@ -3605,6 +3605,7 @@ let _hubSession = localStorage.getItem('hub_session') || '';
 let _hubUser = null;          // {username, role} or null
 let _hubMode = false;
 let _hubCanSanitize = false;  // logged in with approver+ on this machine
+let _hubIsHost = false;       // this machine hosts the hub (IP/domain check)
 let _sanitizeProposal = null; // {card_id, drop_ids, card} pending Apply
 
 function _hubFetch(path, opts = {}) {
@@ -3621,6 +3622,12 @@ function applyHubTabVisibility(j) {
   const hosted = !!j.hosted_here || !!j.hub_mode;
   const btn = document.querySelector('.tabbar button[data-tab="hub"]');
   if (btn) btn.style.display = hosted ? '' : 'none';
+  // Knowledge-card Delete is hub-only too (the server enforces it as well);
+  // re-render the list when the verdict changes so buttons appear/disappear.
+  if (hosted !== _hubIsHost) {
+    _hubIsHost = hosted;
+    if (_kCache.length) renderKnowledgeList();
+  }
 }
 
 async function refreshHubIdentity() {
@@ -4803,7 +4810,7 @@ knowledge: { title: 'Knowledge Vault', html: `
 <p>Everything is stored as plain JSON files under <code>Documents\\DriverAssistant\\knowledge\\</code> &mdash; one file per card, plus an index and HTML views. The app never touches your settings or history when building the vault, and you can back up or move the folder freely.</p>
 <h2>Browsing cards</h2>
 <ul>
-  <li>The <b>Knowledge</b> tab lists every card with its category, tags and lessons. Use the search box to filter, <b>View</b> to see the full card, <b>Delete</b> to remove one.</li>
+  <li>The <b>Knowledge</b> tab lists every card with its category, tags and lessons. Use the search box to filter, <b>View</b> to see the full card, <b>Delete</b> to remove one (the Delete button only appears on the hub machine — client machines cannot delete cards).</li>
   <li><b>Graph</b> shows how cards relate (edges come from the cards' own link lists). Tap a node to jump to that card.</li>
   <li>Newly saved cards appear in the Live activity feed as knowledge events.</li>
 </ul>` },

@@ -2021,6 +2021,15 @@ async def knowledge_card_save(payload: dict):
 
 @app.delete("/api/knowledge/cards/{card_id}")
 async def knowledge_card_delete(card_id: str):
+    # Deletes are hub-only: the hub machine is the source of truth, and a
+    # client that deleted a card would just re-pull it on the next sync (or
+    # lose it everywhere via the delete-propagating sync). "Hub machine" =
+    # the sync domain resolves to this machine's IP, or DA_HUB_MODE=1.
+    if not hub.hub_mode():
+        return JSONResponse(
+            {"ok": False,
+             "error": "cards can only be deleted on the hub machine"},
+            status_code=403)
     card = knowledge.read_card(card_id)
     title = (card or {}).get("title", "")
     removed = knowledge.delete_card(card_id)

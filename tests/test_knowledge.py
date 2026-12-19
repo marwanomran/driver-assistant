@@ -134,7 +134,7 @@ def test_fallback_card_keeps_text():
 def test_save_read_delete_manifest():
     _fresh_vault()
     card = knowledge.validate_card({
-        "title": "Lumper fee case", "category": "Payment",
+        "title": "Lumper fee case", "category": "Dispatch",
         "tags": ["lumper", "payment"],
         "lessons": ["Charge lumper only with a receipt"],
         "sections": [{"type": "paragraph", "heading": "Case",
@@ -148,7 +148,11 @@ def test_save_read_delete_manifest():
     assert os.path.exists(os.path.join(knowledge.cards_dir(), f"{card['id']}.html"))
     m = knowledge.load_manifest()
     assert card["id"] in m["cards"]
-    assert m["cards"][card["id"]]["category"] == "Payment"
+    assert m["cards"][card["id"]]["category"] == "Dispatch"
+    # categories outside the allowed list normalize to "Other"
+    odd = knowledge.validate_card({"title": "Odd", "category": "Payment"},
+                                  existing_ids=set())
+    assert odd["category"] == "Other"
     # derived index regenerated
     idx = os.path.join(knowledge.vault_dir(), "index.html")
     assert os.path.exists(idx)
