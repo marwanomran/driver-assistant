@@ -191,6 +191,71 @@ def _kill_port_listener() -> None:
         pass
 
 
+# ---------------- native window icon ----------------
+# pywebview only honours a window icon on the GTK/Qt backends, so on Windows
+# the icon is installed manually: once the host window exists, WM_SETICON
+# gives it app/static/icon.ico (taskbar + titlebar). A daemon thread polls
+# for this process's visible window and applies the icon to any NEW host
+# window it sees (the runtime may recreate the HWND during startup).
+
+
+def _window_icon_path() -> str | None:
+    here = os.path.dirname(os.path.abspath(__file__))
+    for cand in (os.path.join(here, "app", "static", "icon.ico"),
+                 os.path.join(APP_DIR, "app", "static", "icon.ico")):
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+def _apply_window_icon() -> None:
+    """Windows-only: install the app icon on the pywebview host window."""
+    if os.name != "nt":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    path = _window_icon_path()
+    if not path:
+        return
+    user32 = ctypes.windll.user32
+    user32.LoadImageW.restype = wintypes.HANDLE
+    user32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR,
+                                  wintypes.UINT, ctypes.c_int, ctypes.c_int,
+                                  wintypes.UINT]
+    h_icon = user32.LoadImageW(None, path, 1, 0, 0,
+                               0x00000010)          # IMAGE_ICON + LR_LOADFROMFILE
+    if not h_icon:
+        return
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND,
+                                                ctypes.POINTER(wintypes.DWORD)]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.SendMessageW.restype = wintypes.LPARAM
+    user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT,
+                                    wintypes.WPARAM, wintypes.LPARAM]
+    pid = os.getpid()
+    seen: set = set()
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def _visit(hwnd, _lparam):
+        proc = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(proc))
+        if proc.value != pid or not user32.IsWindowVisible(hwnd):
+            return True
+        if user32.GetWindowTextLengthW(hwnd) <= 0 or hwnd in seen:
+            return True
+        seen.add(hwnd)
+        user32.SendMessageW(hwnd, 0x0080, 1, h_icon)   # WM_SETICON / ICON_BIG
+        user32.SendMessageW(hwnd, 0x0080, 0, h_icon)   # WM_SETICON / ICON_SMALL
+        return True
+
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        user32.EnumWindows(_visit, 0)
+        time.sleep(0.5)
+
+
 def main() -> int:
     owned_server = False
     if not _server_up():
@@ -231,6 +296,8 @@ def main() -> int:
                 background_color="#0f1420",
                 js_api=SLACK_API_OBJ,
             )
+            threading.Thread(target=_apply_window_icon, name="window-icon",
+                             daemon=True).start()
             webview.start(debug=False)
             # Window closed -> this process exits and its daemon server thread
             # dies with it. If ANOTHER process owns the server (another
