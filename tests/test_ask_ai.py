@@ -1,23 +1,28 @@
-"""Tests for the Ask AI flow (read-only Q&A over the vault + Slack search).
+"""Tests for the Ask AI chat-session flow (read-only vault + Slack search).
 
-Exercises the real /api/knowledge/ask endpoint, knowledge_agent.run_ask and
+Exercises the real /api/ask/chat endpoint, knowledge_agent.run_chat and
 SlackReadOnlyClient.search in-process with stubbed providers: no port, no
 network, no real model. Throwaway DATA_DIR so the real vault and DB are
 never touched.
 
 Scenarios:
-  A: endpoint — agent answers from the vault; sources cite the card; the
-     vault is NOT written; steps broadcast tagged with the review_id
-  B: endpoint — vault miss -> search_slack; sources cite the Slack message
+  A: endpoint — agent answers from the vault; history turns are replayed;
+     sources cite the card; the vault is NOT written; steps broadcast
+     tagged with the review_id
+  B: endpoint — vault miss -> search_slack; sources cite Slack results
   C: read-only gate — a create_card call is refused, nothing is saved
-  D: ask mode offers exactly the read tools + search_slack (no write tools)
-  E: endpoint — empty question / decision-model provider -> 400
-  F: slack_client.search — compact rows + permalink; one side failing
+  D: chat mode offers exactly the read tools + search_slack (no writes)
+  E: endpoint guards — empty message without attachments / decision model
+     -> 400; attachments-only message is accepted
+  F: attachments — image -> vision content part; text inlined; PDF text
+     extracted; 8-attachment cap
+  G: slack_client.search — compact rows + permalink; one side failing
      never breaks the other
 
 Run: python -m pytest tests/test_ask_ai.py -q  (or: python tests/test_ask_ai.py)
 """
 import asyncio
+import base64
 import json
 import os
 import sys
@@ -85,11 +90,49 @@ def _make_card(title, category="Dispatch", channel="Reefer 22933"):
     return card
 
 
-async def _ask(client, question="How long is a reefer hold?", rid=None):
-    body = {"question": question}
+def _pdf_bytes(text):
+    """Minimal valid one-page PDF with extractable text (for the PDF case)."""
+    stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode()
+    objs = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n"
+        + stream + b"\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for i, body in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref_pos = len(out)
+    out += b"xref\n0 6\n0000000000 65535 f \n"
+    for off in offsets:
+        out += f"{off:010d} 00000 n \n".encode()
+    out += (b"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n"
+            + str(xref_pos).encode() + b"\n%%EOF")
+    return bytes(out)
+
+
+def _img_att(name="shot.png", mime="image/png"):
+    raw = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR"
+        "42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+    return {"kind": "image", "name": name, "mime": mime,
+            "data": base64.b64encode(raw).decode()}
+
+
+async def _chat(client, message, history=None, attachments=None, rid=None):
+    body = {"message": message}
+    if history is not None:
+        body["history"] = history
+    if attachments is not None:
+        body["attachments"] = attachments
     if rid:
         body["review_id"] = rid
-    return await client.post("/api/knowledge/ask", json=body)
+    return await client.post("/api/ask/chat", json=body)
 
 
 async def _main():
@@ -98,15 +141,15 @@ async def _main():
     _real_tools = knowledge_agent.chat_tools
     _real_ws = pipeline._workspace_info
     _real_search = slack_client.SlackReadOnlyClient.search
-    _real_token = pipeline.slack_token
     pipeline.provider_cfg = lambda: {"kind": "chat", "label": "stub"}
     pipeline.provider_fallback_enabled = lambda: False
 
     transport = httpx.ASGITransport(app=server.app)
     async with httpx.AsyncClient(transport=transport,
                                  base_url="http://127.0.0.1:8000") as client:
-        # ---- A: endpoint — the agent answers from the vault; the card is
-        #      cited as a source; NOTHING is written (read-only)
+        # ---- A: endpoint — the agent answers from the vault; history turns
+        #      are replayed; the card is cited as a source; NOTHING is
+        #      written (read-only)
         _fresh_vault()
         _make_card("Reefer hold at dock for 10 minutes")
         before = len(knowledge.list_cards())
@@ -126,7 +169,12 @@ async def _main():
                            "check the unit before moving the trailer."),
             ])
             knowledge_agent.chat_tools = stub
-            r = await _ask(client, rid="ask-test-a")
+            history = [{"role": "user", "content": "What is our reefer "
+                                                   "policy?"},
+                       {"role": "assistant", "content": "Checking the "
+                                                        "vault now."}]
+            r = await _chat(client, "How long is a reefer hold?",
+                            history=history, rid="ask-test-a")
             j = r.json()
             assert r.status_code == 200 and j.get("ok"), j
             assert "10 minutes" in j["answer"], j
@@ -134,6 +182,12 @@ async def _main():
             types = [s["type"] for _, d in captured for s in [d["step"]]]
             assert "tool" in types and types[-1] == "final", types
             assert all(d.get("review_id") == "ask-test-a" for _, d in captured)
+            # history turns replayed before the current message
+            sent = stub.calls[0]["messages"]
+            roles = [m["role"] for m in sent]
+            assert roles[:4] == ["system", "user", "assistant", "user"], roles
+            assert sent[1]["content"] == "What is our reefer policy?", sent[1]
+            assert sent[2]["content"] == "Checking the vault now.", sent[2]
             # the cited card appears as a source
             assert any(s["type"] == "card"
                        for s in j["sources"]), j["sources"]
@@ -142,7 +196,8 @@ async def _main():
             assert not knowledge.read_changelog(), "changelog was written!"
             kinds = {e["kind"] for e in db.load_feed_events(500)}
             assert "review-step" not in kinds, kinds
-            print("A ok: answered from the vault; card cited; nothing written")
+            print("A ok: answered from the vault; history replayed; card "
+                  "cited; nothing written")
         finally:
             server.feed.publish_transient = real_pt
 
@@ -178,7 +233,7 @@ async def _main():
                 _text_turn("Slack says: hold at the dock for 10 minutes."),
             ])
             knowledge_agent.chat_tools = stub
-            r = await _ask(client, question="What is the hold policy?")
+            r = await _chat(client, "What is the hold policy?")
             j = r.json()
             assert r.status_code == 200 and j.get("ok"), j
             assert "10 minutes" in j["answer"], j
@@ -202,34 +257,81 @@ async def _main():
             _text_turn("Could not write — answering instead: hold 10 minutes."),
         ])
         knowledge_agent.chat_tools = stub
-        result = await knowledge_agent.run_ask(
-            {"kind": "chat"}, "how long is the hold?", "tester")
+        result = await knowledge_agent.run_chat(
+            {"kind": "chat"}, [], "how long is the hold?", "tester")
         assert knowledge.read_card("case-sneaky-card") is None
         assert not knowledge.read_changelog()
         assert "read-only mode" in result["transcript"], result["transcript"]
-        assert "writes" not in result, result.keys()  # ask mode never writes
-        print("C ok: write tool refused in ask mode; vault untouched")
+        assert "writes" not in result, result.keys()  # chat mode never writes
+        print("C ok: write tool refused in chat mode; vault untouched")
 
-        # ---- D: ask mode offers exactly the read tools + search_slack
+        # ---- D: chat mode offers exactly the read tools + search_slack
         _fresh_vault()
         stub = StubTools([_text_turn("no tools here")])
         knowledge_agent.chat_tools = stub
-        await knowledge_agent.run_ask({"kind": "chat"}, "q", "tester")
+        await knowledge_agent.run_chat({"kind": "chat"}, [], "q", "tester")
         names = [t["function"]["name"] for t in stub.calls[0]["tools"]]
         assert names == ["search_cards", "read_card", "list_cards",
                          "search_slack"], names
         print("D ok: only read tools + search_slack are offered")
 
-        # ---- E: endpoint guards — empty question / decision provider -> 400
-        r = await _ask(client, question="   ")
+        # ---- E: endpoint guards — empty message (no attachments) /
+        #      decision provider -> 400; attachments-only is accepted
+        r = await _chat(client, "   ")
         assert r.status_code == 400, r.status_code
         pipeline.provider_cfg = lambda: {"kind": "decision", "label": "Jev"}
-        r = await _ask(client, question="anything")
+        r = await _chat(client, "anything")
         assert r.status_code == 400, r.status_code
-        pipeline.provider_cfg = _real_cfg
-        print("E ok: empty question and decision model are refused")
+        pipeline.provider_cfg = lambda: {"kind": "chat", "label": "stub"}
+        # attachments only, no text -> not refused
+        stub = StubTools([_text_turn("Looking at the picture: a reefer "
+                                    "alarm panel.")])
+        knowledge_agent.chat_tools = stub
+        r = await _chat(client, "", attachments=[_img_att()])
+        j = r.json()
+        assert r.status_code == 200 and j.get("ok"), j
+        print("E ok: empty message and decision model refused; "
+              "attachments-only accepted")
 
-        # ---- F: slack_client.search — compact rows + permalink; one side
+        # ---- F: attachments — image -> vision part; text inlined; PDF
+        #      extracted; 8-attachment cap
+        _fresh_vault()
+        stub = StubTools([_text_turn("ok")])
+        knowledge_agent.chat_tools = stub
+        txt = {"kind": "text", "name": "notes.txt", "mime": "text/plain",
+               "data": base64.b64encode(b"hold policy: 10 minutes").decode()}
+        pdf = {"kind": "pdf", "name": "policy.pdf", "mime": "application/pdf",
+               "data": base64.b64encode(_pdf_bytes("reefer hold ten minutes"))
+                      .decode()}
+        r = await _chat(client, "Check these", attachments=[_img_att(), txt,
+                                                            pdf])
+        j = r.json()
+        assert r.status_code == 200 and j.get("ok"), j
+        sent = stub.calls[0]["messages"]
+        content = sent[-1]["content"]
+        assert isinstance(content, list), "multi-part message expected"
+        kinds = [p.get("type") for p in content]
+        imgs = [p for p in content if p.get("type") == "image_url"]
+        assert len(imgs) == 1, kinds
+        url = imgs[0]["image_url"]["url"]
+        assert url.startswith("data:image/png;base64,"), url[:40]
+        joined = " ".join(p.get("text", "") for p in content
+                          if p.get("type") == "text")
+        assert "[attached text file: notes.txt]" in joined, joined
+        assert "hold policy: 10 minutes" in joined, joined
+        assert "[attached PDF: policy.pdf]" in joined, joined
+        assert "reefer hold ten minutes" in joined, joined
+        # cap: 9 attachments -> only 8 ride along (server truncates)
+        nine = [_img_att(f"i{i}.png") for i in range(9)]
+        stub = StubTools([_text_turn("ok")])
+        knowledge_agent.chat_tools = stub
+        r = await _chat(client, "many", attachments=nine)
+        assert r.status_code == 200, r.status_code
+        content = stub.calls[0]["messages"][-1]["content"]
+        assert sum(1 for p in content if p.get("type") == "image_url") == 8
+        print("F ok: image/text/PDF attachments processed; 8-cap enforced")
+
+        # ---- G: slack_client.search — compact rows + permalink; one side
         #      failing never breaks the other
         sc = slack_client.SlackReadOnlyClient("xoxb-test-token")
 
@@ -255,7 +357,7 @@ async def _main():
         assert len(m["text"]) <= 400, len(m["text"])
         assert data["files"] == []
         assert data["errors"] and "messages" not in data["errors"][0], data
-        print("F ok: search returns compact rows; file-side failure "
+        print("G ok: search returns compact rows; file-side failure "
               "surfaced in errors only")
 
     pipeline.provider_cfg = _real_cfg
@@ -263,7 +365,6 @@ async def _main():
     knowledge_agent.chat_tools = _real_tools
     pipeline._workspace_info = _real_ws
     slack_client.SlackReadOnlyClient.search = _real_search
-    pipeline.slack_token = _real_token
     print("\nAll Ask AI tests passed.")
 
 

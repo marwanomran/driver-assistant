@@ -238,7 +238,7 @@ def build_agent_prompts(channel_name: str, sender: str, message_text: str,
     return system, "\n".join(lines)
 
 
-ASK_SYSTEM_PROMPT = """You are Driver Assistant's Ask AI. You answer ONE question for a dispatcher, using the vault first and Slack second.
+CHAT_SYSTEM_PROMPT = """You are Driver Assistant's Ask AI chat session. You hold a conversation with a dispatcher, using the vault first and Slack second.
 
 Tools:
 - search_cards(query, limit): keyword search over existing cards. Start every question here.
@@ -248,26 +248,16 @@ Tools:
 
 How to work:
 1. Search the vault (1-3 searches). Read the best candidate(s) with read_card.
-2. If the vault answers the question -> answer from the cards. Done.
+2. If the vault answers the question -> answer from the cards.
 3. If the vault does not cover it -> call search_slack with focused keywords (try 1-2 variations), then answer from the results.
 4. If neither covers it -> say plainly that you could not find an answer. Never invent facts, numbers or links.
+5. Images and attached files in the user's message are part of the question — read them carefully.
 
 Reply rules:
 - Answer in the user's language, concise and practical.
 - Cite where each part came from: card titles, or Slack channel names / file names.
-- NEVER write, update or delete anything — this mode is read-only.
+- NEVER write, update or delete anything — this session is read-only.
 - If tools are unavailable, answer with what you can say and note the limitation."""
-
-
-def build_ask_prompts(question: str, user_name: str) -> tuple:
-    """(system, user) prompts for the read-only Ask AI loop. The question is
-    the only user input; the model fetches knowledge itself via tools."""
-    lines = ["Answer this question.", ""]
-    lines.append(str(question or "").strip()[:2000])
-    lines.append("")
-    lines.append("Search the vault first. Use search_slack only when the vault "
-                 "does not cover it. Read-only mode — never write anything.")
-    return ASK_SYSTEM_PROMPT, "\n".join(lines)
 
 
 # ---------------------------------------------------------------- tool results
@@ -685,10 +675,22 @@ async def run_review(cfg, channel_name: str, sender: str, message_text: str,
             "thinking": out.get("thinking", "")}
 
 
-async def run_ask(cfg, question: str, user_name: str,
-                  max_rounds: int = 6, out: dict | None = None,
-                  on_step=None) -> dict:
-    """READ-ONLY Q&A over the vault + Slack search (the Ask AI button).
+# Chat-session history caps: the client holds the session, so a long
+# conversation can grow — keep the loop bounded and each turn small.
+_CHAT_HISTORY_CAP = 40      # past turns replayed
+_CHAT_MSG_CAP = 4000        # chars per replayed turn
+
+
+async def run_chat(cfg, history: list, user_content, user_name: str,
+                   max_rounds: int = 6, out: dict | None = None,
+                   on_step=None) -> dict:
+    """READ-ONLY multi-turn chat session (the Ask AI modal).
+
+    `history` is the client-held conversation so far (OpenAI-style text
+    turns: role user/assistant). `user_content` is the CURRENT user message:
+    a plain string, or a list of OpenAI content parts (text / image_url)
+    when attachments ride along. The loop is stateless — the caller keeps
+    the session and closing the modal discards it.
 
     `on_step` is an optional async callback receiving one dict per visible
     step (thinking / tool / result / final) for live UI display; it is fully
@@ -701,17 +703,29 @@ async def run_ask(cfg, question: str, user_name: str,
     Raises ai_client.AIError when the provider call itself fails.
     """
     out = out if out is not None else {}
-    system, user = build_ask_prompts(question, user_name)
-    messages = [{"role": "system", "content": system},
-                {"role": "user", "content": user}]
-    transcript = ["=== knowledge agent run (ask) ==="]
+    messages = [{"role": "system", "content": CHAT_SYSTEM_PROMPT}]
+    for m in (history or [])[-_CHAT_HISTORY_CAP:]:
+        if not isinstance(m, dict):
+            continue
+        role = str(m.get("role") or "").strip()
+        content = m.get("content")
+        if isinstance(content, list):      # tolerate part-lists in history
+            content = " ".join(str(p.get("text") or "")
+                               for p in content
+                               if isinstance(p, dict)
+                               and p.get("type") == "text")
+        content = str(content or "").strip()
+        if role in ("user", "assistant") and content:
+            messages.append({"role": role, "content": content[:_CHAT_MSG_CAP]})
+    messages.append({"role": "user", "content": user_content})
+    transcript = ["=== knowledge agent chat session ==="]
     writes: list = []
     sources: list = []
 
     msg, rounds = await _run_loop(cfg, messages, writes, transcript,
                                   user_name, max_rounds, 0, out, on_step,
                                   tools=ASK_TOOLS, read_only=True,
-                                  sources=sources, purpose="agent-ask")
+                                  sources=sources, purpose="agent-chat")
 
     transcript.append(f"[final] {_short(msg.get('content') or '(no reply)', _MAX_TRANSCRIPT_LINE)}")
     await _emit_step(on_step, {"type": "final",

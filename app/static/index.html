@@ -262,15 +262,31 @@
   .review-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px;
                  border-bottom: 1px solid var(--border); background: var(--panel2); }
   .review-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
-  #manual-modal, #update-modal, #sanitize-modal, #diff-modal, #log-modal, #ask-modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
+  #manual-modal, #update-modal, #sanitize-modal, #diff-modal, #log-modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
                   align-items: center; justify-content: center; z-index: 60; }
-  #manual-modal.open, #update-modal.open, #sanitize-modal.open, #diff-modal.open, #log-modal.open, #ask-modal.open { display: flex; }
-  /* Ask AI answer pane (rendered after the step log) */
-  .ask-answer { background: var(--panel2); border: 1px solid var(--border); border-radius: 10px;
-                padding: 10px 12px; font-size: 13px; line-height: 1.55;
-                white-space: pre-wrap; overflow-wrap: anywhere; }
-  .ask-answer ul { margin: 4px 0 0; padding-left: 18px; }
-  .ask-answer li { margin: 2px 0; }
+  #manual-modal.open, #update-modal.open, #sanitize-modal.open, #diff-modal.open, #log-modal.open { display: flex; }
+  /* Ask AI chat session: multi-turn, attachments, ephemeral (close = gone) */
+  #ask-session-modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
+                  align-items: center; justify-content: center; z-index: 60; }
+  #ask-session-modal.open { display: flex; }
+  #ask-session-box { width: min(680px, 94vw); height: min(640px, 90vh); background: var(--panel);
+          border: 1px solid var(--border); border-radius: 12px; display: flex;
+          flex-direction: column; overflow: hidden; }
+  #ask-session-msgs { flex: 1; overflow-y: auto; padding: 12px 14px; display: flex;
+          flex-direction: column; gap: 8px; }
+  #ask-session-msgs .msg-src { font-size: 12px; color: var(--muted); margin-top: 6px;
+          border-top: 1px dashed var(--border); padding-top: 4px; }
+  #ask-session-msgs .msg-src ul { margin: 2px 0 0; padding-left: 16px; }
+  .ask-atts { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 14px 6px; }
+  .ask-atts:empty { display: none; }
+  .att-chip { display: inline-flex; align-items: center; gap: 6px; background: var(--panel2);
+          border: 1px solid var(--border); border-radius: 8px; padding: 3px 8px; font-size: 12px; }
+  .att-chip img { width: 28px; height: 28px; object-fit: cover; border-radius: 4px; }
+  .att-chip button { border: 0; background: transparent; color: var(--muted); cursor: pointer;
+          font-size: 12px; padding: 0 2px; }
+  .ask-input-row { display: flex; gap: 8px; padding: 8px 14px 12px; align-items: flex-end;
+          border-top: 1px solid var(--border); }
+  .ask-input-row textarea { flex: 1; resize: none; height: 56px; }
   /* unified diff view: green = added, red = removed, in ONE view */
   .diff-view { max-height: 58vh; overflow: auto; border: 1px solid var(--border); border-radius: 8px;
                padding: 8px 10px; background: var(--bg2, #14161a); font-size: 12.5px; line-height: 1.6; }
@@ -350,7 +366,7 @@
   <span id="mode-badge" class="badge dry">DRY RUN</span>
   <span class="grow"></span>
   <button class="small ghost" onclick="openKnowledgeBase()" title="Open the 3D knowledge graph full-size in the browser">&#129504; Knowledge Base</button>
-  <button class="small ghost" onclick="openChat()">&#128172; Chat test</button>
+  <button class="small ghost" onclick="openAskSession()" title="Open an Ask AI chat session — answers from your knowledge base, and Slack search when the vault does not cover it (read-only). Attach images, text files or PDFs">&#129300; Ask AI</button>
   <button class="small ghost" onclick="openGuide()">? Setup guide</button>
   <button class="small ghost" id="header-update-btn" onclick="checkForUpdatesHeader()" title="Check GitHub for a newer version &mdash; same check as Settings &rarr; Updates">&#10227; Check for updates</button>
   <span id="conn-label" style="color:var(--muted);font-size:12px">connecting…</span>
@@ -573,6 +589,7 @@
       <textarea id="prompt-text" rows="12" style="width:100%"></textarea>
       <div class="row" style="margin-top:8px">
         <button class="primary small" onclick="savePrompt()">Save classification prompt</button>
+        <button class="small" onclick="openChat()" title="Throwaway window to test the active chat provider — history dies with the window">💬 Chat test</button>
         <button class="small ghost" onclick="loadPrompt()">Reload both</button>
       </div>
 
@@ -636,7 +653,7 @@
     <div class="tabpane" id="pane-knowledge">
       <div class="row">
         <span class="hint grow">Knowledge Vault &mdash; case cards your AI writes from messages you mark with <b>Review</b> in Live activity. A card's lessons are automatically folded into classification and reply suggestions.</span>
-        <button class="small" onclick="openAsk()" title="Ask a question — the AI answers from your cards, and searches Slack messages & files when the vault does not cover it (read-only)">Ask AI</button>
+        <button class="small" onclick="openAskSession()" title="Open an Ask AI chat session — the AI answers from your cards, and searches Slack messages & files when the vault does not cover it (read-only). Attach images, text files or PDFs">&#129300; Ask AI</button>
         <button class="small" onclick="openManual()">Add manually</button>
         <button class="small" onclick="loadKnowledge()">Refresh</button>
         <button class="small ghost" onclick="toggleGraphView()" title="Show how cards relate to each other">Graph</button>
@@ -839,22 +856,26 @@
   </div>
 </div>
 
-<div id="ask-modal" onclick="if (event.target === this) closeAsk()">
-  <div id="ask-box" class="review-box">
+<div id="ask-session-modal" onclick="if (event.target === this) closeAskSession()">
+  <div id="ask-session-box">
     <div class="review-head">
       <b>&#129300; Ask AI</b>
-      <span class="hint grow">Answers come from your cards first &mdash; and from Slack messages &amp; files when the vault does not cover it. Read-only: nothing is saved or posted.</span>
-      <button class="small ghost" onclick="closeAsk()">X close</button>
+      <span class="hint grow">Chat session over your knowledge base + Slack search (read-only). Attach images, text files or PDFs — Ctrl+V works too. Close ends the session; nothing is saved.</span>
+      <button class="small ghost" onclick="closeAskSession()">X close</button>
     </div>
-    <div class="review-body">
-      <label class="hint">Your question</label>
-      <textarea id="ask-question" rows="3" placeholder="e.g. How do we handle a reefer temp alarm on a loaded trailer?"></textarea>
-      <div id="ask-log" class="step-log"></div>
-      <div id="ask-answer" class="ask-answer" style="display:none"></div>
-      <div class="row">
-        <button class="primary small" id="ask-send" onclick="sendAsk()">Ask</button>
-        <span id="ask-status" class="hint grow"></span>
-      </div>
+    <div id="ask-session-msgs"></div>
+    <div id="ask-session-log" class="step-log"></div>
+    <div id="ask-session-atts" class="ask-atts"></div>
+    <div class="row" style="padding: 2px 14px 6px">
+      <span id="ask-session-status" class="hint grow"></span>
+    </div>
+    <div class="ask-input-row">
+      <button class="small" id="ask-attach-btn" onclick="$('ask-file-input').click()" title="Attach images, text files or PDFs">&#128206; attach</button>
+      <input type="file" id="ask-file-input" multiple style="display:none"
+             accept=".png,.jpg,.jpeg,.gif,.webp,.txt,.md,.csv,.json,.log,.pdf"
+             onchange="attachAskFiles(this.files); this.value=''">
+      <textarea id="ask-session-input" rows="2" placeholder="Ask anything — Ctrl+V pastes images and copied files…"></textarea>
+      <button class="primary small" id="ask-session-send" onclick="sendAskSession()">Send</button>
     </div>
   </div>
 </div>
@@ -2326,34 +2347,142 @@ async function sendReview() {
   }
 }
 
-// Ask AI: READ-ONLY Q&A — the agent answers from the vault, and searches
-// Slack messages + files (legacy search) when the vault does not cover it.
-// Same step-log mechanism as review (review_id -> _stepTargets). Nothing is
-// saved or posted: the answer pane is the result.
-let _askBusy = false;
+// Ask AI: READ-ONLY multi-turn chat session over the vault + Slack search.
+// The session lives ONLY in this modal: history + attachments are client
+// state and die with the close button (nothing is persisted, nothing is
+// posted). Steps stream via the review-step WS mechanism (review_id ->
+// _stepTargets), tagged per send. Attachments: images (vision), text files
+// and PDFs — via the picker or Ctrl+V.
+const _askS = { history: [], atts: [], busy: false, gen: 0 };
 
-function openAsk() {
-  $('ask-question').value = '';
-  $('ask-status').textContent = '';
-  $('ask-send').disabled = false;
-  const ans = $('ask-answer');
-  ans.innerHTML = '';
-  ans.style.display = 'none';
-  const log = $('ask-log');
+function _askStatus(t) { $('ask-session-status').textContent = t; }
+
+function openAskSession() {
+  _askS.gen++;                       // drop any in-flight reply from before
+  _askS.history = [];
+  _askS.atts = [];
+  _askS.busy = false;
+  $('ask-session-msgs').innerHTML =
+    '<div class="msg ai">Ask anything. I answer from your knowledge cards '
+    + 'first, and search Slack messages &amp; files when the vault does not '
+    + 'cover it. Attach images, text files or PDFs (picker or Ctrl+V). '
+    + 'Close ends the session — nothing is saved.</div>';
+  renderAskAtts();
+  _askStatus('');
+  $('ask-session-send').disabled = false;
+  const log = $('ask-session-log');
   log.innerHTML = '';
   log.classList.remove('open');
-  $('ask-modal').classList.add('open');
-  $('ask-question').focus();
+  $('ask-session-input').value = '';
+  $('ask-session-modal').classList.add('open');
+  $('ask-session-input').focus();
 }
 
-function closeAsk() { $('ask-modal').classList.remove('open'); }
+// The close button ENDS the session: history, attachments and any in-flight
+// reply are discarded (gen bump makes a late response a no-op).
+function closeAskSession() {
+  _askS.gen++;
+  _askS.history = [];
+  _askS.atts = [];
+  _askS.busy = false;
+  $('ask-session-modal').classList.remove('open');
+}
 
-// One answer -> pane with the text + clickable sources: cards, Slack messages
-// (deep-linked to the desktop app via the click handler above), Slack files.
-function renderAskAnswer(j) {
-  const pane = $('ask-answer');
-  pane.innerHTML = '<b>Answer</b><div style="margin-top:4px">'
-    + escapeHtml(String(j.answer || '(no answer)')) + '</div>';
+function _askKind(f) {
+  const n = (f.name || '').toLowerCase();
+  const t = f.type || '';
+  if (t.startsWith('image/')) return 'image';
+  if (n.endsWith('.pdf') || t === 'application/pdf') return 'pdf';
+  if (/\.(txt|md|csv|json|log)$/.test(n) || t.startsWith('text/')) return 'text';
+  return '';
+}
+
+// Read one file into {kind, name, mime, data(base64)} for the next send.
+function _readAttachment(f, kind) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onerror = () => reject(new Error('read failed'));
+    r.onload = () => {
+      const b64 = String(r.result).split(',')[1] || '';
+      if (!b64) { reject(new Error('empty file')); return; }
+      resolve({ kind, name: f.name, mime: f.type || '', data: b64 });
+    };
+    r.readAsDataURL(f);
+  });
+}
+
+async function attachAskFiles(fileList) {
+  const files = Array.from(fileList || []);
+  for (const f of files) {
+    if (_askS.atts.length >= 8) {
+      _askStatus('8 attachments per message is the cap.');
+      break;
+    }
+    const kind = _askKind(f);
+    if (!kind) { _askStatus('Unsupported file: ' + f.name); continue; }
+    try {
+      _askS.atts.push(await _readAttachment(f, kind));
+    } catch (e) {
+      _askStatus('Could not read ' + f.name + ': ' + e.message);
+    }
+  }
+  renderAskAtts();
+}
+
+function renderAskAtts() {
+  const box = $('ask-session-atts');
+  box.innerHTML = '';
+  _askS.atts.forEach((a, i) => {
+    const chip = document.createElement('span');
+    chip.className = 'att-chip';
+    if (a.kind === 'image')
+      chip.innerHTML = `<img src="data:${a.mime};base64,${a.data}" alt="">`;
+    const label = document.createElement('span');
+    label.textContent = a.name + (a.kind === 'pdf' ? ' (PDF)' : '');
+    chip.appendChild(label);
+    const x = document.createElement('button');
+    x.textContent = '✕';
+    x.title = 'Remove attachment';
+    x.onclick = () => { _askS.atts.splice(i, 1); renderAskAtts(); };
+    chip.appendChild(x);
+    box.appendChild(chip);
+  });
+}
+
+// Ctrl+V while the session is open attaches clipboard images / copied files.
+// Plain text pastes stay a normal paste into the textarea.
+document.addEventListener('paste', (e) => {
+  if (!$('ask-session-modal').classList.contains('open')) return;
+  const dt = e.clipboardData;
+  if (!dt) return;
+  const files = [];
+  for (const item of (dt.items || [])) {
+    if (item.kind === 'file') {
+      const f = item.getAsFile();
+      if (f) files.push(f);
+    }
+  }
+  if (!files.length) return;
+  e.preventDefault();
+  attachAskFiles(files);
+});
+
+function appendAskMsg(cls, text) {
+  const div = document.createElement('div');
+  div.className = 'msg ' + cls;
+  div.textContent = text;
+  const box = $('ask-session-msgs');
+  box.appendChild(div);
+  box.scrollTop = box.scrollHeight;
+  return div;
+}
+
+// AI answer bubble + clickable sources. Slack links deep-link to the desktop
+// app via the global click handler (https permalink -> slack://).
+function appendAskAnswer(j) {
+  const div = document.createElement('div');
+  div.className = 'msg ai';
+  div.textContent = String(j.answer || '(no answer)');
   const sources = (j.sources || []).filter(Boolean);
   if (sources.length) {
     const rows = sources.map(s => {
@@ -2376,40 +2505,58 @@ function renderAskAnswer(j) {
       }
       return `<li>${escapeHtml(JSON.stringify(s))}</li>`;
     }).join('');
-    pane.innerHTML += `<div style="margin-top:8px"><b>Sources</b>`
-      + `<ul>${rows}</ul></div>`;
+    const src = document.createElement('div');
+    src.className = 'msg-src';
+    src.innerHTML = '<b>Sources</b><ul>' + rows + '</ul>';
+    div.appendChild(src);
   }
-  pane.style.display = 'block';
+  const box = $('ask-session-msgs');
+  box.appendChild(div);
+  box.scrollTop = box.scrollHeight;
 }
 
-async function sendAsk() {
-  const question = $('ask-question').value.trim();
-  if (!question) { $('ask-status').textContent = 'Type a question first.'; return; }
-  if (_askBusy) return;
-  _askBusy = true;
+async function sendAskSession() {
+  const input = $('ask-session-input');
+  const text = input.value.trim();
+  if (!text && !_askS.atts.length) {
+    _askStatus('Type a question — or attach a file or picture first.');
+    return;
+  }
+  if (_askS.busy) return;
+  _askS.busy = true;
+  const gen = _askS.gen;
   const rid = stepId('ask');
-  $('ask-send').disabled = true;
-  $('ask-status').textContent = 'The AI is searching your cards — and Slack when the vault does not cover it… (a few seconds)';
-  $('ask-answer').style.display = 'none';
-  const log = $('ask-log');
+  const atts = _askS.atts;               // ride on THIS message only
+  _askS.atts = [];
+  renderAskAtts();
+  $('ask-session-send').disabled = true;
+  _askStatus('The AI is searching your cards — and Slack when the vault does not cover it…');
+  input.value = '';
+  appendAskMsg('user', text + (atts.length
+    ? '\n📎 ' + atts.map(a => a.name).join(', ') : ''));
+  const log = $('ask-session-log');
   beginStepLog(rid, log);
   addStepTo(log, { type: 'start', text: 'Ask started…' });
   try {
-    const r = await fetch('/api/knowledge/ask', {method: 'POST',
+    const r = await fetch('/api/ask/chat', {method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({question, review_id: rid})});
+      body: JSON.stringify({message: text, history: _askS.history,
+                            attachments: atts, review_id: rid})});
     const j = await r.json();
+    if (gen !== _askS.gen) return;       // session closed/reopened mid-flight
     if (!j.ok) throw new Error(j.error || 'ask failed');
-    renderAskAnswer(j);
-    $('ask-status').textContent = 'Answered — read-only, nothing was saved. Ask a follow-up if needed.';
+    _askS.history.push({role: 'user', content: text});
+    _askS.history.push({role: 'assistant', content: j.answer || ''});
+    appendAskAnswer(j);
+    _askStatus('Read-only session — nothing was saved. Keep chatting, or close when done.');
     addStepTo(log, { type: 'final', text: 'Answer ready.' });
-    $('ask-send').disabled = false;   // allow follow-up questions
   } catch (e) {
-    $('ask-status').textContent = 'Error: ' + e.message;
+    if (gen !== _askS.gen) return;
+    _askStatus('Error: ' + e.message);
     addStepTo(log, { type: 'error', text: 'Error: ' + e.message });
-    $('ask-send').disabled = false;
+    appendAskMsg('err', 'Error: ' + e.message);
   } finally {
-    _askBusy = false;
+    if (gen === _askS.gen) _askS.busy = false;
   }
 }
 
@@ -4701,7 +4848,7 @@ const HELP_TOPICS = [
   ['prompts', 'Prompts & questions'],
   ['reply', 'Suggest reply'],
   ['knowledge', 'Knowledge Vault'],
-  ['ask', 'Ask AI (vault + Slack search)'],
+  ['ask', 'Ask AI chat session'],
   ['hub', 'Knowledge Hub (sync)'],
   ['activity', 'Live activity feed'],
   ['updates', 'Updating the app'],
@@ -4964,18 +5111,18 @@ knowledge: { title: 'Knowledge Vault', html: `
   <li>Newly saved cards appear in the Live activity feed as knowledge events.</li>
 </ul>` },
 
-ask: { title: 'Ask AI (vault + Slack search)', html: `
-<p><b>Ask AI</b> (Knowledge tab) answers your questions from your own knowledge base &mdash; and when the vault does not cover it, it searches your Slack workspace. It is <b>read-only</b>: it never writes cards and never posts anything to Slack.</p>
-<h2>How it works</h2>
+ask: { title: 'Ask AI chat session', html: `
+<p><b>Ask AI</b> (top bar, and the Knowledge tab button) opens a <b>chat session</b>: a multi-turn conversation that answers from your knowledge base, and searches Slack messages &amp; files when the vault does not cover it. It is <b>read-only</b>: it never writes cards and never posts anything to Slack.</p>
+<h2>How the session works</h2>
 <ul>
-  <li>Press <b>Ask AI</b> on the Knowledge tab, type your question, press <b>Ask</b>.</li>
-  <li>The AI first searches and reads your <b>knowledge cards</b>. If the vault covers the answer, it answers from the cards.</li>
-  <li>If the vault does not cover it, the AI searches <b>Slack messages and files</b> (legacy search &mdash; needs only the <code>search:read</code> scope your token already has) and answers from the results.</li>
-  <li>The popup shows every step live (searching cards, searching Slack, &hellip;), then the answer with its <b>Sources</b>: card titles, Slack messages (click &ldquo;open in Slack&rdquo; to jump straight to the message in the desktop app) and files.</li>
+  <li>Press <b>Ask AI</b> in the top bar (or the Knowledge tab button) — a chat window opens; type your message and press <b>Send</b>. It replies in-session; keep chatting for as many turns as you need.</li>
+  <li>The AI first searches and reads your <b>knowledge cards</b>; if the vault does not cover it, it searches <b>Slack messages and files</b> (legacy search &mdash; needs only the <code>search:read</code> scope your token already has).</li>
+  <li>Every step shows live (searching cards, searching Slack, &hellip;), and each answer lists its <b>Sources</b>: card titles, Slack messages (click &ldquo;open in Slack&rdquo; to jump straight to the message in the desktop app) and files.</li>
+  <li><b>Attachments</b>: images (PNG/JPG/GIF/WebP), text files (txt/md/csv/json/log) and PDFs &mdash; via the <b>attach</b> button or <b>Ctrl+V</b> (clipboard images and copied files). Pictures need a vision-capable model; PDFs are read as text.</li>
   <li>Needs a <b>chat</b> provider (Strata, LM Studio chat, cloud chat) &mdash; decision models can't answer questions. If the active provider fails and fallback is on, the next chat provider takes over.</li>
   <li>Slack search results reflect the search filters set in the Slack UI, and only cover the channels/files your token can see.</li>
 </ul>
-<p>Nothing is saved from an Ask run &mdash; the answer lives only in the popup. Ask follow-up questions while it is open.</p>` },
+<p><b>Close ends the session</b>: the conversation and attachments are discarded &mdash; nothing is saved or posted anywhere. The <b>Chat test</b> button on the Prompt tab is a separate throwaway provider test window.</p>` },
 
 activity: { title: 'Live activity feed', html: `
 <p>Every driver message gets <b>one bubble</b> that is created the moment it is detected and then <b>updated in place</b> as its story unfolds — you never see the same message twice. Inside a bubble:</p>
@@ -4994,7 +5141,7 @@ updates: { title: 'Updating the app', html: `
 <h2>How checking works</h2>
 <ul>
   <li>On startup the app checks the remote in the background (at most once per 30 minutes). If a newer version exists, a feed event and the Settings banner appear.</li>
-  <li><b>Check for updates</b> (top bar next to Chat test, or Settings &rarr; Updates) forces an immediate check: "Up to date", "Update available (N commits behind)", "Check failed", or "updates unavailable" when the folder is not a git copy. From the top bar the button itself shows the result: it flashes green &ldquo;Up to date&rdquo; (or red &ldquo;Check failed&rdquo;) for 5 s, or turns into a blue &ldquo;Update now&rdquo; that stays until clicked to apply the update; in Settings the result is shown under the button.</li>
+  <li><b>Check for updates</b> (top bar next to Ask AI, or Settings &rarr; Updates) forces an immediate check: "Up to date", "Update available (N commits behind)", "Check failed", or "updates unavailable" when the folder is not a git copy. From the top bar the button itself shows the result: it flashes green &ldquo;Up to date&rdquo; (or red &ldquo;Check failed&rdquo;) for 5 s, or turns into a blue &ldquo;Update now&rdquo; that stays until clicked to apply the update; in Settings the result is shown under the button.</li>
   <li><b>Update now</b> runs safety gates first — the working tree must be clean, the update must be a fast-forward, and no local commits may diverge from the remote. If any gate fails, the update is blocked with an explanation and the app keeps running on the current version.</li>
 </ul>
 <h2>What Update now does</h2>

@@ -2435,27 +2435,108 @@ async def knowledge_manual(payload: dict):
             "count": len(saved)}
 
 
-@app.post("/api/knowledge/ask")
-async def knowledge_ask(payload: dict):
-    """Ask AI — READ-ONLY Q&A over the vault + Slack search.
+# Ask AI chat-session attachment caps (per message, after base64 decode).
+_ASK_ATTACH_MAX = 8                # attachments per message
+_ASK_IMAGE_MAX = 8 * 1024 * 1024   # decoded image bytes
+_ASK_TEXT_MAX = 200000             # chars of attached text
+_ASK_PDF_MAX = 20 * 1024 * 1024    # decoded PDF bytes
+_ASK_PDF_TEXT_MAX = 30000          # extracted PDF chars
+_ASK_PDF_PAGES_MAX = 40            # pages read
 
-    Payload: {question, review_id?}
 
-    The active chat provider runs as a read-only tool agent
-    (knowledge_agent.run_ask): it searches and reads vault cards first, and
-    searches Slack MESSAGES + FILES (legacy search.messages / search.files —
-    scope search:read only) when the vault does not cover the question.
-    Nothing is ever written — no cards, no Slack posts; write tools are
-    refused by the loop even if the model calls them anyway. Decision models
-    are refused with a clear error.
+def _pdf_text(data: bytes) -> str:
+    """Extract text from a PDF for the Ask AI chat session.
 
-    When the client sends a review_id, every agent step is broadcast live
-    over the WebSocket as transient "review-step" events tagged with it, so
-    the Ask popup shows the AI's work round by round.
+    Pure-python pypdf, page- and char-capped. A missing dependency or an
+    unreadable file degrades to a bracketed note inside the tool input —
+    it never fails the whole turn."""
+    if not data:
+        return ""
+    try:
+        import io
+        from pypdf import PdfReader
+    except ImportError:
+        return "[PDF text extraction unavailable — pypdf is not installed]"
+    try:
+        reader = PdfReader(io.BytesIO(data))
+        chunks: list = []
+        total = 0
+        for page in reader.pages[:_ASK_PDF_PAGES_MAX]:
+            try:
+                t = page.extract_text() or ""
+            except Exception:
+                continue
+            chunks.append(t)
+            total += len(t)
+            if total >= _ASK_PDF_TEXT_MAX:
+                break
+        return "\n".join(chunks)[:_ASK_PDF_TEXT_MAX].strip()
+    except Exception as e:
+        return f"[PDF could not be read: {e}]"
+
+
+@app.post("/api/ask/chat")
+async def ask_chat(payload: dict):
+    """Ask AI chat session — READ-ONLY multi-turn Q&A over vault + Slack.
+
+    Payload: {message, history?, attachments?, review_id?}
+
+    `message` is the user's new text; `history` is the client-held session
+    so far (text-only user/assistant turns); `attachments` is a list of
+    {kind: image|text|pdf, name, mime?, data(base64)}. Images become vision
+    content parts, text files are inlined, PDFs are extracted — so a picture
+    or document can be part of the question. When a review_id is sent, every
+    agent step is broadcast live over the WebSocket tagged with it.
+
+    Nothing is persisted: the session lives in the modal until its close
+    button. Decision models are refused; with fallback ON a failing provider
+    hands over to the next enabled chat provider.
     """
-    question = str(payload.get("question") or "").strip()
-    if not question:
-        return JSONResponse({"ok": False, "error": "question is required"},
+    text = str(payload.get("message") or "").strip()
+    attachments = payload.get("attachments")
+    if not isinstance(attachments, list):
+        attachments = []
+    attachments = attachments[:_ASK_ATTACH_MAX]
+
+    parts: list = []
+    if text:
+        parts.append({"type": "text", "text": text[:4000]})
+    notes: list = []
+    for att in attachments:
+        if not isinstance(att, dict):
+            continue
+        kind = str(att.get("kind") or "")
+        name = str(att.get("name") or "attachment")[:120]
+        try:
+            raw = base64.b64decode(str(att.get("data") or ""), validate=True)
+        except Exception:
+            notes.append(f"{name}: could not be decoded")
+            continue
+        if kind == "image":
+            if len(raw) > _ASK_IMAGE_MAX:
+                notes.append(f"{name}: too large (8 MB cap)")
+                continue
+            mime = str(att.get("mime") or "image/png")[:50]
+            parts.append({"type": "image_url",
+                          "image_url": {"url": f"data:{mime};base64,"
+                                               + base64.b64encode(raw).decode()}})
+        elif kind == "text":
+            t = raw.decode("utf-8", "replace")[:_ASK_TEXT_MAX]
+            parts.append({"type": "text",
+                          "text": f"[attached text file: {name}]\n{t}"})
+        elif kind == "pdf":
+            if len(raw) > _ASK_PDF_MAX:
+                notes.append(f"{name}: too large (20 MB cap)")
+                continue
+            parts.append({"type": "text",
+                          "text": f"[attached PDF: {name}]\n{_pdf_text(raw)}"})
+        else:
+            notes.append(f"{name}: unsupported attachment type")
+    if notes:
+        parts.append({"type": "text", "text": "\n".join(notes)})
+    if not parts:
+        return JSONResponse({"ok": False,
+                             "error": "type a message or attach a file first"},
                             status_code=400)
     cfg = pipeline.provider_cfg()
     if cfg.get("kind") == "decision":
@@ -2467,7 +2548,7 @@ async def knowledge_ask(payload: dict):
             status_code=400)
 
     # Live step log (same mechanism as the review popup): tagged with this
-    # review_id, nothing persisted — the response is the answer.
+    # review_id, nothing persisted — the answer is the session's reply.
     rid = str(payload.get("review_id") or "").strip() or uuid.uuid4().hex
 
     async def on_step(step):
@@ -2475,6 +2556,11 @@ async def knowledge_ask(payload: dict):
             "review-step", "", {"review_id": rid, "step": step})
 
     uname = _current_user_name()
+
+    # A single plain-text turn stays a plain string; parts only when there
+    # is more than text (images / attachments).
+    user_content = parts[0]["text"] if len(parts) == 1 \
+        and parts[0]["type"] == "text" else parts
 
     # Provider hand-over mirrors review: with fallback ON, a failing provider
     # hands over to the next enabled chat provider (logged in the feed).
@@ -2487,8 +2573,9 @@ async def knowledge_ask(payload: dict):
     agent_err: Exception | None = None
     for acfg in attempts:
         try:
-            agent = await knowledge_agent.run_ask(
-                acfg, question[:2000], uname, on_step=on_step)
+            agent = await knowledge_agent.run_chat(
+                acfg, payload.get("history") or [], user_content, uname,
+                on_step=on_step)
             break
         except AIError as e:
             agent_err = e
@@ -2496,7 +2583,7 @@ async def knowledge_ask(payload: dict):
                 await feed.publish(
                     "error",
                     f"{acfg.get('label') or '?'} failed ({e}) — trying the "
-                    f"next chat provider for Ask AI")
+                    "next chat provider for Ask AI")
     if agent is None:
         await feed.publish("error", f"Ask AI failed: {agent_err}")
         return JSONResponse({"ok": False, "error": str(agent_err)},
