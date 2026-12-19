@@ -30,6 +30,12 @@ def _mk(ts: str, action: str, classification, text: str = "hello driver"):
 
 def test_backfill_estimates_idempotent():
     db.init_db()
+    # Clear rows another test file may have left in this shared-process DB,
+    # so the counts below are exact regardless of pytest collection order.
+    con = db._conn()
+    con.execute("DELETE FROM ai_usage")
+    con.commit()
+    con.close()
     db.set_setting("system_prompt", "x" * 400)
 
     # Counted messages with classifications -> should be backfilled (3).

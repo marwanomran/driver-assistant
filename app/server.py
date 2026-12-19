@@ -1577,8 +1577,10 @@ async def list_decisions(limit: int = 100):
 @app.get("/api/metrics")
 async def get_metrics(period: str = "today"):
     """AI usage for the Metrics tab: messages sent to the AI, logged token
-    totals, and expected DeepSeek cost split by peak/off-peak. `period` is
-    one of today | 7d | 30d | month | all (local-time buckets)."""
+    totals, per-day chart data, and expected DeepSeek cost split by
+    peak/off-peak. `period` is one of today | week | 7d | 30d | month | all
+    (local-time buckets). Costs are priced at each call's processing time,
+    evaluated in UTC."""
     since = db.period_start(period)
     summary = db.metrics_summary(since)
     summary["period"] = period

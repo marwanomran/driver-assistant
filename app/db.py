@@ -428,8 +428,14 @@ def backfill_estimated_usage() -> int:
 
 
 def period_start(period: str) -> float:
-    """Epoch seconds where the named period begins (local-time buckets)."""
+    """Epoch seconds where the named period begins (local-time buckets).
+    "week" = this week's Monday 00:00 local."""
     now = time.time()
+    if period == "week":
+        t = time.localtime(now)
+        # tm_wday: Monday=0 ... Sunday=6; mktime normalizes day<1 backwards.
+        return time.mktime((t.tm_year, t.tm_mon, t.tm_mday - t.tm_wday,
+                            0, 0, 0, 0, 0, -1))
     if period == "7d":
         return now - 7 * 86400
     if period == "30d":
@@ -446,8 +452,9 @@ def period_start(period: str) -> float:
 
 def metrics_summary(since: float) -> dict:
     """Aggregates for the Metrics tab: messages sent to the AI, token totals,
-    per-purpose breakdown, and expected DeepSeek cost split by peak/off-peak.
-    Cost is computed at query time from logged tokens — never stored."""
+    per-purpose breakdown, per-day buckets for charts, and expected DeepSeek
+    cost split by peak/off-peak. Cost is computed at query time from logged
+    tokens — never stored."""
     con = _conn()
     try:
         ph = ",".join("?" for _ in FIRE_ACTIONS)
@@ -462,7 +469,7 @@ def metrics_summary(since: float) -> dict:
             "FROM ai_usage WHERE created_at >= ?", (since,)).fetchone()
         rows = con.execute(
             "SELECT model, prompt_tokens, completion_tokens, cached_tokens, "
-            "message_ts, created_at FROM ai_usage WHERE created_at >= ?",
+            "created_at FROM ai_usage WHERE created_at >= ?",
             (since,)).fetchall()
         purposes = con.execute(
             "SELECT purpose, COUNT(*), COALESCE(SUM(prompt_tokens),0), "
@@ -473,13 +480,15 @@ def metrics_summary(since: float) -> dict:
         con.close()
 
     peak = offpeak = 0.0
+    days: dict[str, dict] = {}
     for r in rows:
-        # The cost window follows the MESSAGE's send time when known (the ask:
-        # split by when messages were sent); otherwise the call time.
-        try:
-            epoch = float(r["message_ts"]) if r["message_ts"] else r["created_at"]
-        except (TypeError, ValueError):
-            epoch = r["created_at"]
+        # Price at the time the call was PROCESSED (review time), not the
+        # message's send time: with an 8-hour shift window an overnight message
+        # is classified at shift start, so that is when the call — and its
+        # rate — actually happens. Epochs are absolute; pricing.is_peak()
+        # converts them to UTC, so the machine's local timezone never affects
+        # the split. `message_ts` remains for dedupe/in-thread replies only.
+        epoch = r["created_at"]
         usd = pricing.call_cost_usd(r["model"], r["prompt_tokens"],
                                     r["completion_tokens"], r["cached_tokens"],
                                     epoch)
@@ -487,6 +496,21 @@ def metrics_summary(since: float) -> dict:
             peak += usd
         else:
             offpeak += usd
+        # Per-day bucket (local day, matching the period dropdown's buckets).
+        key = time.strftime("%Y-%m-%d", time.localtime(epoch))
+        d = days.setdefault(key, {
+            "day": key, "calls": 0, "prompt_tokens": 0,
+            "completion_tokens": 0, "cost_peak": 0.0, "cost_offpeak": 0.0})
+        d["calls"] += 1
+        d["prompt_tokens"] += r["prompt_tokens"] or 0
+        d["completion_tokens"] += r["completion_tokens"] or 0
+        if pricing.is_peak(epoch):
+            d["cost_peak"] += usd
+        else:
+            d["cost_offpeak"] += usd
+    for d in days.values():
+        d["cost_peak"] = round(d["cost_peak"], 6)
+        d["cost_offpeak"] = round(d["cost_offpeak"], 6)
 
     return {
         "messages_sent": messages,
@@ -498,6 +522,7 @@ def metrics_summary(since: float) -> dict:
         "cost_peak": round(peak, 6),
         "cost_offpeak": round(offpeak, 6),
         "cost_total": round(peak + offpeak, 6),
+        "by_day": sorted(days.values(), key=lambda d: d["day"]),
         "by_purpose": [
             {"purpose": p["purpose"], "calls": p[1], "prompt_tokens": p[2],
              "completion_tokens": p[3]} for p in purposes],

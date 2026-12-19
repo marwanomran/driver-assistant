@@ -525,9 +525,10 @@
 
     <div class="tabpane" id="pane-metrics">
       <div class="row">
-        <span class="hint grow">AI usage &mdash; how many driver messages were sent to the AI, the tokens each call logged, and what the traffic <i>would</i> cost on DeepSeek (rates vary by time of day). Messages from before token logging started are back-filled with <b>estimated</b> token counts (message + classification size), priced the same way.</span>
+        <span class="hint grow">AI usage &mdash; how many driver messages were sent to the AI, the tokens each call logged, and what the traffic <i>would</i> cost on DeepSeek (rates vary by time of day). Messages from before token logging started are back-filled with <b>estimated</b> token counts (message + classification size), priced the same way. Costs are priced at the time each call was <b>processed</b> (review time), evaluated in UTC.</span>
         <select id="m-period" onchange="loadMetrics()">
           <option value="today">Today</option>
+          <option value="week">This week</option>
           <option value="7d">Last 7 days</option>
           <option value="30d">Last 30 days</option>
           <option value="month">This month</option>
@@ -537,6 +538,9 @@
       </div>
       <div id="m-stats" class="row" style="flex-wrap:wrap;gap:10px;margin-top:8px"></div>
       <div class="hint" id="m-cost-note" style="margin-top:4px"></div>
+      <h2 style="font-size:13px;margin-top:16px">Per day</h2>
+      <div class="hint" id="m-chart-note" style="margin:2px 0 6px"></div>
+      <div id="m-chart"></div>
       <h2 style="font-size:13px;margin-top:16px">By purpose</h2>
       <div class="hint">Classification, thread re-checks, suggestions, knowledge tools and chat are billed separately by purpose.</div>
       <div id="m-purposes"></div>
@@ -3324,14 +3328,85 @@ async function loadMetrics() {
     'peak ' + fmtUsd(j.cost_peak) + ' · off-peak ' + fmtUsd(j.cost_offpeak)));
   $('m-cost-note').textContent =
     'DeepSeek rates (peak Mon–Fri 01:00–04:00 & 06:00–10:00 UTC, half price otherwise; '
-    + 'Chinese public holidays not modelled). Cost is split by each message\'s send time.'
+    + 'Chinese public holidays not modelled). Cost is split by the time each call was '
+    + 'processed (review time), evaluated in UTC regardless of the machine\'s timezone.'
     + ' Shown even when the active provider is local/free — it is an estimate.'
     + ' Back-filled rows are token estimates from stored text, not exact logs.';
+  renderDailyCharts(j.by_day || []);
   const p = $('m-purposes');
   p.innerHTML = (j.by_purpose || []).length ? j.by_purpose.map(x =>
     `<div class="ev"><b>${escapeHtml(x.purpose)}</b> — ${x.calls} calls · `
     + `${x.prompt_tokens.toLocaleString()} in / ${x.completion_tokens.toLocaleString()} out</div>`
   ).join('') : '<div class="hint">No AI calls logged for this period yet.</div>';
+}
+
+// Dependency-free SVG bar charts (no chart library — keeps the app offline
+// friendly). Two charts follow the period dropdown: AI calls per day and
+// expected cost per day stacked peak/off-peak. Buckets come from /api/metrics
+// `by_day` (local days); hover a bar for the full numbers.
+function mSvgChart(days, segFn, fmtVal, tipFn) {
+  const W = 960, H = 190, padL = 10, padR = 10, padT = 20, padB = 24;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const n = days.length;
+  const slot = plotW / n;
+  const barW = Math.min(34, Math.max(4, slot * 0.7));
+  const totals = days.map(d => segFn(d).reduce((a, s) => a + s.v, 0));
+  const maxV = Math.max(1, ...totals);
+  const step = Math.max(1, Math.ceil(n / 12));
+  const parts = [];
+  days.forEach((d, i) => {
+    const x = padL + i * slot + (slot - barW) / 2;
+    let y = padT + plotH;               // stack bottom-up
+    const segs = segFn(d).map(s => {
+      const h = (s.v / maxV) * plotH;
+      y -= h;
+      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" `
+        + `height="${Math.max(h, s.v > 0 ? 1 : 0).toFixed(1)}" rx="1.5" style="fill:${s.color}"></rect>`;
+    }).join('');
+    const total = totals[i];
+    const label = total > 0 && n <= 16
+      ? `<text x="${(x + barW / 2).toFixed(1)}" y="${(y - 4).toFixed(1)}" font-size="10" `
+        + `text-anchor="middle" style="fill:var(--text)">${escapeHtml(fmtVal(total))}</text>`
+      : '';
+    const xlab = i % step === 0
+      ? `<text x="${(x + barW / 2).toFixed(1)}" y="${H - 8}" font-size="10" text-anchor="middle" `
+        + `style="fill:var(--muted)">${escapeHtml(d.day.slice(5))}</text>`
+      : '';
+    parts.push(`<g><title>${escapeHtml(tipFn(d))}</title>${segs}${label}${xlab}</g>`);
+  });
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block" `
+    + `role="img">${parts.join('')}`
+    + `<line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" `
+    + `style="stroke:var(--border)"></line></svg>`;
+}
+function renderDailyCharts(days) {
+  const box = $('m-chart');
+  const note = $('m-chart-note');
+  box.innerHTML = '';
+  if (!days || !days.length) {
+    note.textContent = '';
+    box.innerHTML = '<div class="hint">No AI calls in this period yet.</div>';
+    return;
+  }
+  note.textContent = 'Per-day activity for the selected period (local days). '
+    + 'Hover a bar for exact numbers.';
+  const callsDiv = document.createElement('div');
+  callsDiv.innerHTML = '<div class="hint" style="font-size:12px;margin:6px 0 2px">AI calls per day</div>'
+    + mSvgChart(days, d => [{v: d.calls, color: 'var(--accent)'}],
+      v => String(v),
+      d => `${d.day}: ${d.calls} calls · ${d.prompt_tokens.toLocaleString()} in / `
+        + `${d.completion_tokens.toLocaleString()} out tokens`);
+  box.appendChild(callsDiv);
+  const costDiv = document.createElement('div');
+  costDiv.innerHTML = '<div class="hint" style="font-size:12px;margin:10px 0 2px">Expected cost per day '
+    + '<span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:var(--ok);vertical-align:middle"></span> off-peak '
+    + '<span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:var(--warn);vertical-align:middle"></span> peak</div>'
+    + mSvgChart(days, d => [{v: d.cost_offpeak, color: 'var(--ok)'},
+                            {v: d.cost_peak, color: 'var(--warn)'}],
+      v => (v > 0 && v < 0.01) ? '<$0.01' : '$' + v.toFixed(4),
+      d => `${d.day}: ${fmtUsd(d.cost_offpeak + d.cost_peak)} total — `
+        + `off-peak ${fmtUsd(d.cost_offpeak)} · peak ${fmtUsd(d.cost_peak)}`);
+  box.appendChild(costDiv);
 }
 
 async function pollNow() {
