@@ -77,13 +77,14 @@ DEFAULT_PROVIDERS = {
         "model": "qwen4-35b-a3b-gsq-rco-iq3_xxs",
     },
     "lmstudio": {
-        "label": "LM Studio (chat)",
+        "label": "LM Studio (local)",
         "base_url": "http://192.168.56.1:1234/v1",
         "api_key": "lmstudio",
-        "model": "google/gemma-4-26b-a4b",
-        "hint": "OpenAI-compatible chat route. Load a chat model (like Gemma) in "
-                "LM Studio for this one; decision models go through the OpenJev "
-                "provider instead.",
+        "model": "",
+        "hint": "Standard OpenAI-compatible REST API for ANY local model — press "
+                "Load models to list what your LM Studio server serves and pick "
+                "one, or type a model name. Decision models (System One "
+                "probabilities) go through the OpenJev provider instead.",
     },
     "openjev": {
         "label": "OpenJev (Jev decision model)",

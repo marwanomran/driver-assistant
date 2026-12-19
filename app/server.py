@@ -94,10 +94,28 @@ def _merge_default_providers():
         db.set_setting("providers", current)
 
 
+def _migrate_lmstudio_provider():
+    """v3.26: the LM Studio card became a generic OpenAI-compatible route for
+    ANY local model (was chat-only, pinned to google/gemma-4-26b-a4b). Update
+    installs that still carry the old default label; keep the user's base URL
+    and API key, and drop the old pinned model name."""
+    providers = db.get_setting("providers", {}) or {}
+    lm = providers.get("lmstudio")
+    if not isinstance(lm, dict) or lm.get("label") != "LM Studio (chat)":
+        return
+    lm["label"] = DEFAULT_PROVIDERS["lmstudio"]["label"]
+    lm["hint"] = DEFAULT_PROVIDERS["lmstudio"]["hint"]
+    if lm.get("model") == "google/gemma-4-26b-a4b":
+        lm["model"] = ""
+    providers["lmstudio"] = lm
+    db.set_setting("providers", providers)
+
+
 def _seed_defaults():
     """Seed defaults on first run (never overwrite user edits). Also used by
     the reset endpoint after the database file has been deleted and recreated."""
     _merge_default_providers()
+    _migrate_lmstudio_provider()
     if db.get_setting("system_prompt") is None:
         db.set_setting("system_prompt", DEFAULT_SYSTEM_PROMPT)
     if db.get_setting("thread_prompt") is None:

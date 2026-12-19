@@ -341,7 +341,8 @@ volumes:
    during the build, so the decision path is verified with mocked responses
    only — once the LM Studio VM is back, load a decision model there
    (openjev/kev/clef) and press **Test** on the OpenJev provider to confirm
-   live. The chat provider (LM Studio) keeps `google/gemma-4-26b-a4b`.
+   live. The LM Studio provider is the generic OpenAI-compatible REST route for any
+    local model (no pinned model; pick one via Load models).
 4. ~~Cancel-if-replied logic~~ — implemented: on 10-min expiry the app pulls
    the full thread (`conversations.replies`) and asks the AI (editable thread
    prompt) whether the issue was answered/fixed; falls back to a cheap
