@@ -1749,6 +1749,7 @@ async function resetDefaults() {
 async function refreshUpdateStatus(force = false) {
   const url = force ? '/api/update/check' : '/api/update/status';
   let msg = '';
+  let st = null;
   try {
     const r = await fetch(url, {method: force ? 'POST' : 'GET'});
     const j = await r.json();
@@ -1758,7 +1759,7 @@ async function refreshUpdateStatus(force = false) {
       : 'dev (not a git copy)';
     // header chip next to the title (top-left) — same data, just the version
     $('header-version').textContent = ver.repo ? (ver.version || 'dev') : 'dev';
-    const st = j.status || {};
+    st = j.status || {};
     const btn = $('update-apply-btn');
     const out = $('update-result');
     btn.style.display = 'none';
@@ -1769,8 +1770,9 @@ async function refreshUpdateStatus(force = false) {
   } catch (e) {
     msg = 'Check failed: ' + e.message;
     $('update-result').textContent = msg;
+    st = { status: 'error', message: e.message };
   }
-  return msg;  // same text, so the header-bar button can alert it anywhere
+  return st;  // status object, so the header-bar button can react to it
 }
 async function checkForUpdates() {
   const btn = $('update-check-btn');
@@ -1780,14 +1782,45 @@ async function checkForUpdates() {
   btn.disabled = false;
 }
 // Header-bar twin of the Settings button: same forced check, but the result
-// pops up as an alert so it is visible from any tab.
+// is shown on the button itself instead of a pop-up — "Up to date" flashes
+// green for 5 s (a failed check flashes red), and when an update exists the
+// button turns into a blue "Update now" that stays until clicked, which then
+// applies the update like Settings -> Update now.
+let _hdrUpdTimer = null;
+function resetHeaderUpdateBtn(btn) {
+  if (btn.dataset.mode === 'update') return;  // stays "Update now" until clicked
+  btn.textContent = '\u27F3 Check for updates';
+  btn.dataset.mode = '';
+  btn.style.background = '';
+  btn.style.color = '';
+  btn.style.borderColor = '';
+}
 async function checkForUpdatesHeader() {
   const btn = $('header-update-btn');
-  if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
-  try {
-    alert(await refreshUpdateStatus(true));
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '\u27F3 Check for updates'; }
+  if (btn.dataset.mode === 'update') {        // blue "Update now": apply it
+    btn.disabled = true; btn.textContent = 'Updating…';
+    try { await applyUpdate(); }
+    finally { btn.disabled = false; btn.textContent = 'Update now'; }
+    return;
+  }
+  if (_hdrUpdTimer) { clearTimeout(_hdrUpdTimer); _hdrUpdTimer = null; }
+  btn.disabled = true; btn.textContent = 'Checking…';
+  const st = await refreshUpdateStatus(true);
+  btn.disabled = false;
+  if (st && st.status === 'update') {
+    btn.textContent = 'Update now';
+    btn.dataset.mode = 'update';
+    btn.style.background = 'var(--accent)';
+    btn.style.color = '#fff';
+    btn.style.borderColor = 'var(--accent)';
+  } else {
+    resetHeaderUpdateBtn(btn);
+    const failed = !!(st && st.status === 'error');
+    btn.textContent = failed ? 'Check failed' : 'Up to date';
+    btn.style.background = failed ? '#4a1520' : '#12351f';
+    btn.style.color = failed ? 'var(--err)' : 'var(--ok)';
+    btn.style.borderColor = failed ? '#5c2020' : '#1d5c33';
+    _hdrUpdTimer = setTimeout(() => { _hdrUpdTimer = null; resetHeaderUpdateBtn(btn); }, 5000);
   }
 }
 async function applyUpdate() {
@@ -3606,7 +3639,7 @@ updates: { title: 'Updating the app', html: `
 <h2>How checking works</h2>
 <ul>
   <li>On startup the app checks the remote in the background (at most once per 30 minutes). If a newer version exists, a feed event and the Settings banner appear.</li>
-  <li><b>Check for updates</b> (top bar next to Chat test, or Settings &rarr; Updates) forces an immediate check: "Up to date", "Update available (N commits behind)", "Check failed", or "updates unavailable" when the folder is not a git copy. From the top bar the result pops up as a message; in Settings it is shown under the button.</li>
+  <li><b>Check for updates</b> (top bar next to Chat test, or Settings &rarr; Updates) forces an immediate check: "Up to date", "Update available (N commits behind)", "Check failed", or "updates unavailable" when the folder is not a git copy. From the top bar the button itself shows the result: it flashes green &ldquo;Up to date&rdquo; (or red &ldquo;Check failed&rdquo;) for 5 s, or turns into a blue &ldquo;Update now&rdquo; that stays until clicked to apply the update; in Settings the result is shown under the button.</li>
   <li><b>Update now</b> runs safety gates first — the working tree must be clean, the update must be a fast-forward, and no local commits may diverge from the remote. If any gate fails, the update is blocked with an explanation and the app keeps running on the current version.</li>
 </ul>
 <h2>What Update now does</h2>
