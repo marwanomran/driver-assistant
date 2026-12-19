@@ -238,9 +238,9 @@
   .review-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px;
                  border-bottom: 1px solid var(--border); background: var(--panel2); }
   .review-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
-  #manual-modal, #update-modal, #sanitize-modal, #diff-modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
+  #manual-modal, #update-modal, #sanitize-modal, #diff-modal, #log-modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
                   align-items: center; justify-content: center; z-index: 60; }
-  #manual-modal.open, #update-modal.open, #sanitize-modal.open, #diff-modal.open { display: flex; }
+  #manual-modal.open, #update-modal.open, #sanitize-modal.open, #diff-modal.open, #log-modal.open { display: flex; }
   /* unified diff view: green = added, red = removed, in ONE view */
   .diff-view { max-height: 58vh; overflow: auto; border: 1px solid var(--border); border-radius: 8px;
                padding: 8px 10px; background: var(--bg2, #14161a); font-size: 12.5px; line-height: 1.6; }
@@ -552,6 +552,7 @@
         <button class="small" onclick="openManual()">Add manually</button>
         <button class="small" onclick="loadKnowledge()">Refresh</button>
         <button class="small ghost" onclick="toggleGraphView()" title="Show how cards relate to each other">Graph</button>
+        <button class="small ghost" onclick="openChangeLog()" title="Open the change log history with period/action filters">Change log</button>
       </div>
       <div class="row">
         <input id="k-search" class="grow" placeholder="Search cards (title, tags, lessons)…" oninput="renderKnowledgeList()">
@@ -559,9 +560,6 @@
       </div>
       <div id="k-graph" style="display:none"><div id="k-cy"></div></div>
       <div id="k-list"></div>
-      <h2 style="font-size:13px;margin-top:16px">Change log<button class="hlp" onclick="loadChangelog()" title="Refresh the change log">?</button></h2>
-      <div class="hint">Who created, updated or deleted knowledge cards on this machine. Set your name in Settings so changes are attributed.</div>
-      <div id="k-changelog"></div>
       <h2 style="font-size:13px;margin-top:16px">Sync with the hub<button class="hlp" onclick="openHelp('hub')" title="How hub sync works">?</button></h2>
       <div class="hint">Push your approved cards to your home hub, then pull the approved set back. Runs <b>automatically every hour</b> while the app is up &mdash; press the button to sync right now. Needs sync ON + hub address + sync token in Settings.</div>
       <div class="row" style="margin-top:6px">
@@ -789,6 +787,40 @@
         <select id="diff-b" class="small" onchange="refreshDiff()"></select>
       </div>
       <div id="diff-view" class="diff-view"></div>
+    </div>
+  </div>
+</div>
+
+<!-- change-log history: own modal with period/action dropdown filters -->
+<div id="log-modal" onclick="if (event.target === this) closeChangeLog()">
+  <div class="review-box" style="width:min(760px,94vw)">
+    <div class="review-head">
+      <b>&#128220; Change log</b>
+      <span class="hint grow">who created, updated or deleted knowledge cards on this machine — set your name in Settings so changes are attributed</span>
+      <button class="small" onclick="loadChangelog()" title="Refresh the change log">Refresh</button>
+      <button class="small ghost" onclick="closeChangeLog()">X close</button>
+    </div>
+    <div class="review-body">
+      <div class="row" style="align-items:center;gap:6px">
+        <span class="hint">Period</span>
+        <select id="k-log-period" class="small" onchange="renderChangeLog()">
+          <option value="all">All time</option>
+          <option value="today">Today</option>
+          <option value="week">This week</option>
+          <option value="7d">Last 7 days</option>
+          <option value="30d">Last 30 days</option>
+          <option value="month">This month</option>
+        </select>
+        <span class="hint">Action</span>
+        <select id="k-log-action" class="small" onchange="renderChangeLog()">
+          <option value="all">All actions</option>
+          <option value="created">created</option>
+          <option value="updated">updated</option>
+          <option value="deleted">deleted</option>
+        </select>
+        <span id="k-log-count" class="hint grow"></span>
+      </div>
+      <div id="k-log-list" class="diff-view"></div>
     </div>
   </div>
 </div>
@@ -2145,51 +2177,98 @@ async function loadKnowledge() {
       : 'Vault is empty — press Review on a message in Live activity.';
     renderKnowledgeList();
     if (_kGraphOn) loadKnowledgeGraph();
-    loadChangelog();
   } catch (e) {
     $('k-count').textContent = 'Error: ' + e.message;
   }
 }
 
+// Change log lives in its own modal (opened by the Change log button) with
+// period/action dropdown filters — same filter idea as the metrics period
+// dropdown. Entries are fetched once (server caps at 500; the log file itself
+// is capped at 500) and the dropdowns filter the cached list client-side.
+let _logCache = [];
+
+function openChangeLog() {
+  $('log-modal').classList.add('open');
+  loadChangelog();
+}
+
+function closeChangeLog() {
+  $('log-modal').classList.remove('open');
+}
+
 async function loadChangelog() {
-  const el = $('k-changelog');
+  const el = $('k-log-list');
   if (!el) return;
+  el.innerHTML = '<div class="hint" style="padding:6px">Loading…</div>';
   try {
-    const r = await fetch('/api/knowledge/changelog?limit=50');
+    const r = await fetch('/api/knowledge/changelog?limit=500');
     const j = await r.json();
-    const entries = j.entries || [];
-    if (!entries.length) {
-      el.innerHTML = '<div class="hint" style="padding:6px">Nothing yet — changes appear here as you create, update or delete cards.</div>';
-      return;
-    }
-    const icons = {created: '&#10133;', updated: '&#9998;', deleted: '&#10006;'};
-    el.innerHTML = entries.map(e => {
-      const icon = icons[e.action] || '&#8226;';
-      const who = e.user ? escapeHtml(e.user) : '<i>unknown user</i>';
-      const detail = e.detail ? ` — ${escapeHtml(e.detail)}` : '';
-      // AI reply shape badge + "show response" button (audit trail).
-      let aiBits = '';
-      if (e.ai && e.ai.shape) {
-        const shapes = {single: '1 card', batch: 'multi-card', 'raw-fallback': 'raw text', agent: 'agent loop'};
-        const label = shapes[e.ai.shape] || e.ai.shape;
-        aiBits = ` <span class="hint" title="AI reply shape">[${label}${e.ai.repaired ? ', repaired' : ''}]</span>`;
-        if (e.id) {
-          aiBits += ` <button class="k-resp-btn" data-entry="${escapeHtml(e.id)}" ` +
-            `style="font-size:11px; padding:1px 7px">show response</button>` +
-            `<div class="k-resp-box" id="k-resp-${escapeHtml(e.id)}" style="display:none"></div>`;
-        }
-      }
-      return `<div class="row" style="padding:4px 0; border-bottom:1px solid var(--border, #333)">` +
-        `<span class="hint" style="min-width:130px">${escapeHtml(e.ts || '')}</span>` +
-        `<span>${icon} <b>${escapeHtml(e.action)}</b> ${escapeHtml(e.title || e.card_id || '')}` +
-        `<span class="hint">by ${who}${detail}${aiBits}</span></span></div>`;
-    }).join('');
-    el.querySelectorAll('.k-resp-btn').forEach(btn => {
-      btn.addEventListener('click', () => toggleEntryResponse(btn));
-    });
+    _logCache = j.entries || [];
+    renderChangeLog();
   } catch (e) {
     el.innerHTML = `<div class="hint" style="padding:6px">Change log unavailable: ${escapeHtml(e.message)}</div>`;
   }
+}
+
+// Local-time cutoff mirroring the metrics period buckets; "week" is Sunday-
+// start, the same rule as period_start('week') on the server. null = all time.
+// getDay(): Sunday=0 … Saturday=6, so subtracting getDay() lands on Sunday.
+function logPeriodStart(period) {
+  const now = new Date();
+  if (period === 'today') return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (period === 'week') {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate() - d.getDay());
+  }
+  if (period === '7d' || period === '30d') {
+    return new Date(now.getTime() - parseInt(period, 10) * 86400000);
+  }
+  if (period === 'month') return new Date(now.getFullYear(), now.getMonth(), 1);
+  return null;
+}
+
+function renderChangeLog() {
+  const el = $('k-log-list');
+  if (!el) return;
+  const start = logPeriodStart($('k-log-period').value);
+  const act = $('k-log-action').value;
+  const entries = _logCache.filter(e => {
+    if (act !== 'all' && e.action !== act) return false;
+    if (!start) return true;
+    const dt = new Date(String(e.ts || '').replace(' ', 'T'));
+    return !isNaN(dt) && dt >= start;
+  });
+  $('k-log-count').textContent = `${entries.length} of ${_logCache.length} entries`;
+  if (!entries.length) {
+    el.innerHTML = '<div class="hint" style="padding:6px">Nothing matches these filters — changes appear here as you create, update or delete cards.</div>';
+    return;
+  }
+  const icons = {created: '&#10133;', updated: '&#9998;', deleted: '&#10006;'};
+  el.innerHTML = entries.map(e => {
+    const icon = icons[e.action] || '&#8226;';
+    const who = e.user ? escapeHtml(e.user) : '<i>unknown user</i>';
+    const detail = e.detail ? ` — ${escapeHtml(e.detail)}` : '';
+    // AI reply shape badge + "show response" button (audit trail).
+    let aiBits = '';
+    if (e.ai && e.ai.shape) {
+      const shapes = {single: '1 card', batch: 'multi-card', 'raw-fallback': 'raw text', agent: 'agent loop'};
+      const label = shapes[e.ai.shape] || e.ai.shape;
+      aiBits = ` <span class="hint" title="AI reply shape">[${label}${e.ai.repaired ? ', repaired' : ''}]</span>`;
+      if (e.id) {
+        aiBits += ` <button class="k-resp-btn" data-entry="${escapeHtml(e.id)}" ` +
+          `style="font-size:11px; padding:1px 7px">show response</button>` +
+          `<div class="k-resp-box" id="k-resp-${escapeHtml(e.id)}" style="display:none"></div>`;
+      }
+    }
+    return `<div class="row" style="padding:4px 0; border-bottom:1px solid var(--border, #333)">` +
+      `<span class="hint" style="min-width:130px">${escapeHtml(e.ts || '')}</span>` +
+      `<span>${icon} <b>${escapeHtml(e.action)}</b> ${escapeHtml(e.title || e.card_id || '')}` +
+      `<span class="hint">by ${who}${detail}${aiBits}</span></span></div>`;
+  }).join('');
+  el.querySelectorAll('.k-resp-btn').forEach(btn => {
+    btn.addEventListener('click', () => toggleEntryResponse(btn));
+  });
 }
 
 // 'show response' — fetch and toggle the raw model reply recorded on a log entry.
