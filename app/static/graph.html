@@ -107,6 +107,8 @@ let hover = null, neighbors = new Set();
 let query = '';             // title filter (dims non-matches)
 let rotating = false;
 let rotId = null;           // rAF handle for the rotate loop
+let camBusyUntil = 0;       // auto-rotate pauses while the click-centering tween runs
+let camTweenId = 0;         // bumped per centering tween; stale rAF loops self-cancel
 let graphFitted = false;    // auto-fit runs once; later reloads must not re-yank the view
 let press = null;           // {x, y, t} of the last left-button press on the graph
 let quickTap = false;       // quick-tap rescue listeners already attached?
@@ -185,10 +187,67 @@ function onClick(node) {
   if (!node) return;
   lastClickId = node.id;
   lastClickT = performance.now();
-  const d = 170;
-  graph.cameraPosition({x: node.x + d * 0.6, y: node.y + d * 0.5,
-                        z: node.z + d * 0.8}, 750);
+  centerNode(node);
   openCard(node.id);
+}
+
+// Center the clicked node on screen: glide the camera along the camera->node
+// line to a comfortable distance AND move the orbit target onto the node, so
+// the node ends up at the screen center (and auto-rotate orbits around it).
+// Done with our own rAF tween instead of the bundle's cameraPosition, whose
+// target tween starts from a point 1000 units in front of the camera (a visible
+// whip). Auto-rotate is held off while tweening so the two writers don't fight.
+function centerNode(node) {
+  if (!graph) return;
+  let p = null;
+  if (typeof node.x === 'number' && typeof node.y === 'number' && typeof node.z === 'number') {
+    p = { x: node.x, y: node.y, z: node.z };
+  } else {
+    // engine hasn't written coords yet: read the mesh's world position
+    let mesh = null;
+    (function find(o) {
+      if (mesh) return;
+      for (const ch of o.children || []) {
+        let q = ch, type = null;
+        while (q) { if (q.__graphObjType) { type = q.__graphObjType; break; } q = q.parent; }
+        if (type === 'node' && ch.__data && ch.__data.id === node.id) { mesh = ch; return; }
+        find(ch); if (mesh) return;
+      }
+    })(graph.scene());
+    if (mesh) {
+      const v = new THREE.Vector3();
+      mesh.getWorldPosition(v);
+      p = { x: v.x, y: v.y, z: v.z };
+    }
+  }
+  if (!p) return;
+  const cam = graph.camera();
+  const ctl = graph.controls();
+  const dir = new THREE.Vector3(cam.position.x - p.x, cam.position.y - p.y,
+                                cam.position.z - p.z);
+  if (dir.lengthSq() < 1e-9) dir.set(0, 0, 1);   // camera exactly on the node
+  dir.normalize();
+  const d = 100;                                  // comfortable framing distance
+  const from = { x: cam.position.x, y: cam.position.y, z: cam.position.z };
+  const to   = { x: p.x + dir.x * d, y: p.y + dir.y * d, z: p.z + dir.z * d };
+  const tf   = { x: ctl.target.x, y: ctl.target.y, z: ctl.target.z };
+  const tt   = { x: p.x, y: p.y, z: p.z };
+  const t0 = performance.now(), dur = 750;
+  const myId = ++camTweenId;                      // a newer click supersedes us
+  camBusyUntil = t0 + dur + 100;
+  (function step() {
+    if (camTweenId !== myId) return;
+    const k = Math.min(1, (performance.now() - t0) / dur);
+    const e = 1 - (1 - k) * (1 - k);              // easeOutQuad
+    cam.position.set(from.x + (to.x - from.x) * e,
+                     from.y + (to.y - from.y) * e,
+                     from.z + (to.z - from.z) * e);
+    ctl.target.set(tf.x + (tt.x - tf.x) * e,
+                   tf.y + (tt.y - tf.y) * e,
+                   tf.z + (tt.z - tf.z) * e);
+    cam.lookAt(ctl.target);
+    if (k < 1) requestAnimationFrame(step);
+  })();
 }
 
 // Quick-tap rescue: the graph library treats ANY pointer movement while a mouse
@@ -302,6 +361,10 @@ function toggleCat(cat, on) {
 // re-reads the camera position each frame, so external moves persist.
 function autoRotateStep() {
   if (!rotating || !graph) { rotId = null; return; }
+  if (performance.now() < camBusyUntil) {   // centering tween owns the camera
+    rotId = requestAnimationFrame(autoRotateStep);
+    return;
+  }
   const cam = graph.camera();
   const t = graph.controls().target;
   const dx = cam.position.x - t.x, dz = cam.position.z - t.z;

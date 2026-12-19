@@ -2202,6 +2202,8 @@ let _kGraphData = null;     // {nodes, edges} as served by /api/knowledge/graph
 let _kGraphCats = null;     // Set of shown categories (null = all shown)
 let _kGraphRot = false;     // auto-rotate toggle state
 let _kRotId = null;         // rAF handle for the rotate loop
+let _kCamBusyUntil = 0;     // auto-rotate pauses while the click-centering tween runs
+let _kCamTweenId = 0;       // bumped per centering tween; stale rAF loops self-cancel
 let _kHover = null;         // hovered node id -> its neighbours stay bright
 let _kNeighbors = new Set();
 let _kGraphFitted = false;  // auto-fit runs once; later reloads must not re-yank the view
@@ -2772,10 +2774,67 @@ function _graphClick(node) {
   if (!node) return;
   _kLastClickId = node.id;
   _kLastClickT = performance.now();
-  const d = 170;                                 // glide the camera to the node
-  _kGraph.cameraPosition({x: node.x + d * 0.6, y: node.y + d * 0.5,
-                          z: node.z + d * 0.8}, 750);
+  _graphCenterNode(node);
   openCardFromGraph(node.id);
+}
+
+// Center the clicked node on screen: glide the camera along the camera->node
+// line to a comfortable distance AND move the orbit target onto the node, so
+// the node ends up at the screen center (and auto-rotate orbits around it).
+// Done with our own rAF tween instead of the bundle's cameraPosition, whose
+// target tween starts from a point 1000 units in front of the camera (a visible
+// whip). Auto-rotate is held off while tweening so the two writers don't fight.
+function _graphCenterNode(node) {
+  if (!_kGraph) return;
+  let p = null;
+  if (typeof node.x === 'number' && typeof node.y === 'number' && typeof node.z === 'number') {
+    p = { x: node.x, y: node.y, z: node.z };
+  } else {
+    // engine hasn't written coords yet: read the mesh's world position
+    let mesh = null;
+    (function find(o) {
+      if (mesh) return;
+      for (const ch of o.children || []) {
+        let q = ch, type = null;
+        while (q) { if (q.__graphObjType) { type = q.__graphObjType; break; } q = q.parent; }
+        if (type === 'node' && ch.__data && ch.__data.id === node.id) { mesh = ch; return; }
+        find(ch); if (mesh) return;
+      }
+    })(_kGraph.scene());
+    if (mesh) {
+      const v = new THREE.Vector3();
+      mesh.getWorldPosition(v);
+      p = { x: v.x, y: v.y, z: v.z };
+    }
+  }
+  if (!p) return;
+  const cam = _kGraph.camera();
+  const ctl = _kGraph.controls();
+  const dir = new THREE.Vector3(cam.position.x - p.x, cam.position.y - p.y,
+                                cam.position.z - p.z);
+  if (dir.lengthSq() < 1e-9) dir.set(0, 0, 1);   // camera exactly on the node
+  dir.normalize();
+  const d = 100;                                  // comfortable framing distance
+  const from = { x: cam.position.x, y: cam.position.y, z: cam.position.z };
+  const to   = { x: p.x + dir.x * d, y: p.y + dir.y * d, z: p.z + dir.z * d };
+  const tf   = { x: ctl.target.x, y: ctl.target.y, z: ctl.target.z };
+  const tt   = { x: p.x, y: p.y, z: p.z };
+  const t0 = performance.now(), dur = 750;
+  const myId = ++_kCamTweenId;                    // a newer click supersedes us
+  _kCamBusyUntil = t0 + dur + 100;
+  (function step() {
+    if (_kCamTweenId !== myId) return;
+    const k = Math.min(1, (performance.now() - t0) / dur);
+    const e = 1 - (1 - k) * (1 - k);              // easeOutQuad
+    cam.position.set(from.x + (to.x - from.x) * e,
+                     from.y + (to.y - from.y) * e,
+                     from.z + (to.z - from.z) * e);
+    ctl.target.set(tf.x + (tt.x - tf.x) * e,
+                   tf.y + (tt.y - tf.y) * e,
+                   tf.z + (tt.z - tf.z) * e);
+    cam.lookAt(ctl.target);
+    if (k < 1) requestAnimationFrame(step);
+  })();
 }
 
 // Quick-tap rescue: the graph library treats ANY pointer movement while a mouse
@@ -2861,6 +2920,10 @@ function toggleGraphCat(cat, on) {
 // re-reads the camera position each frame, so external moves persist.
 function _graphAutoRotateStep() {
   if (!_kGraphRot || !_kGraph) { _kRotId = null; return; }
+  if (performance.now() < _kCamBusyUntil) {   // centering tween owns the camera
+    _kRotId = requestAnimationFrame(_graphAutoRotateStep);
+    return;
+  }
   const cam = _kGraph.camera();
   const t = _kGraph.controls().target;
   const dx = cam.position.x - t.x, dz = cam.position.z - t.z;
