@@ -30,11 +30,17 @@
   .alert-item.acked { opacity: 0.55; }
   main { display: grid;
          grid-template-columns: minmax(0, var(--col-a, 1fr)) 10px minmax(0, var(--col-b, 1fr));
-         gap: 0; padding: 16px 20px; flex: 1; align-items: stretch; }
+         gap: 0; padding: 16px 20px; flex: 1;
+         /* Panels size to their own content, not to each other: when History
+            grows very long the Live-activity card must not stretch to the same
+            giant height (that would leave a huge empty card beside it). */
+         align-items: start; }
   /* draggable splitter between the two panels — drag to resize, like a Windows split.
-     Double-click it to reset to equal halves. Width is remembered in localStorage. */
+     Double-click it to reset to equal halves. Width is remembered in localStorage.
+     Sticky + 100vh keeps the grab handle in view while a tall panel is scrolled. */
   .splitter { width: 10px; cursor: col-resize; display: flex; align-items: center;
-              justify-content: center; user-select: none; touch-action: none; }
+              justify-content: center; user-select: none; touch-action: none;
+              align-self: stretch; position: sticky; top: 0; height: 100vh; }
   .splitter::before { content: ""; width: 3px; height: 46px; border-radius: 3px;
               background: var(--border); transition: background .15s, height .15s; }
   .splitter:hover::before, .splitter.dragging::before { background: var(--accent); height: 70px; }
