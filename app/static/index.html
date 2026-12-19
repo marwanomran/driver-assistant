@@ -25,9 +25,19 @@
   .alert-item { display: flex; gap: 8px; align-items: center;
     border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
   .alert-item.acked { opacity: 0.55; }
-  main { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding: 16px 20px;
-         flex: 1; align-items: stretch; }
-  @media (max-width: 1100px) { main { grid-template-columns: 1fr; } }
+  main { display: grid; grid-template-columns: var(--col-a, 1fr) 10px var(--col-b, 1fr);
+         gap: 0; padding: 16px 20px; flex: 1; align-items: stretch; }
+  /* draggable splitter between the two panels — drag to resize, like a Windows split.
+     Double-click it to reset to equal halves. Width is remembered in localStorage. */
+  .splitter { width: 10px; cursor: col-resize; display: flex; align-items: center;
+              justify-content: center; user-select: none; touch-action: none; }
+  .splitter::before { content: ""; width: 3px; height: 46px; border-radius: 3px;
+              background: var(--border); transition: background .15s, height .15s; }
+  .splitter:hover::before, .splitter.dragging::before { background: var(--accent); height: 70px; }
+  @media (max-width: 1100px) {
+    main { grid-template-columns: 1fr; }
+    .splitter { display: none; }
+  }
   .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
            padding: 14px 16px; display: flex; flex-direction: column; }
   .panel h2 { font-size: 14px; margin: 0 0 10px; color: var(--muted);
@@ -329,6 +339,10 @@
     </div>
     <div id="feed"><button id="show-more" class="small" data-sort="-Infinity" style="display:none" onclick="showMoreItems()">Show more</button></div>
   </section>
+
+  <!-- draggable splitter — drag to resize the two panels -->
+  <div class="splitter" id="splitter" role="separator" aria-orientation="vertical"
+       title="Drag to resize the panels · double-click to reset"></div>
 
   <!-- RIGHT: tabs -->
   <section class="panel">
@@ -4839,6 +4853,63 @@ refreshSessionStatus();
 refreshWorkspaceInfo();
 refreshAlerts();
 refreshHubIdentity();
+
+/* ---- draggable splitter between the two main panels ----
+   Drag the handle to resize left/right (Windows-style split). The chosen width
+   is saved in localStorage and restored on load; double-click resets to equal
+   halves. Under 1100px the CSS media query collapses to one column and hides
+   the splitter, so dragging simply does nothing there. */
+(function initSplitter() {
+  const main = document.querySelector('main');
+  const sp = document.getElementById('splitter');
+  if (!main || !sp) return;
+  const KEY = 'da-split-a';
+  const SPLIT_W = 10, MIN = 180;
+  const saved = localStorage.getItem(KEY);
+  if (saved) main.style.setProperty('--col-a', saved);
+  let dragging = false, startX = 0, startA = 0;
+  // read a resolved grid column as pixels (computed style always returns used px)
+  function colPx(i) {
+    const v = getComputedStyle(main).gridTemplateColumns.split(' ')[i];
+    return parseFloat(v) || 0;
+  }
+  sp.addEventListener('pointerdown', (e) => {
+    dragging = true;
+    sp.classList.add('dragging');
+    try { sp.setPointerCapture(e.pointerId); } catch (_) {}
+    startX = e.clientX;
+    startA = colPx(0);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    e.preventDefault();
+  });
+  sp.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    const avail = main.clientWidth - 40;            // subtract main's L/R padding
+    const maxA = Math.max(MIN, avail - SPLIT_W - MIN);
+    let a = startA + (e.clientX - startX);
+    a = Math.max(MIN, Math.min(maxA, a));
+    main.style.setProperty('--col-a', a + 'px');
+    main.style.setProperty('--col-b', '1fr');
+  });
+  function end(e) {
+    if (!dragging) return;
+    dragging = false;
+    sp.classList.remove('dragging');
+    try { sp.releasePointerCapture(e.pointerId); } catch (_) {}
+    document.body.style.cursor = '';
+    document.body.style.userSelect = '';
+    const a = colPx(0);
+    if (a > 0) localStorage.setItem(KEY, a + 'px');
+  }
+  sp.addEventListener('pointerup', end);
+  sp.addEventListener('pointercancel', end);
+  sp.addEventListener('dblclick', () => {
+    main.style.removeProperty('--col-a');
+    main.style.removeProperty('--col-b');
+    localStorage.removeItem(KEY);
+  });
+})();
 </script>
 </body>
 </html>
