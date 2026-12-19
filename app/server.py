@@ -177,6 +177,9 @@ async def _startup():
     # resolves promptly; carry over the legacy standalone-hub state once if
     # this machine is now the hub host.
     asyncio.create_task(_warm_hub_host_state())
+    # Hourly background knowledge sync (same push/pull as 'Sync now');
+    # idle unless sync is enabled with a token in Settings.
+    asyncio.create_task(_auto_sync_loop())
     # Keep the MCP session manager's task group alive for the app's lifetime
     # (the mounted sub-app's own lifespan never runs under Starlette).
     global _mcp_stack
@@ -3134,24 +3137,29 @@ def _err_text(resp) -> str:
     return (resp.text or "")[:200]
 
 
-@app.post("/api/knowledge/sync")
-async def knowledge_sync():
-    """Manual 'Sync now': push my approved cards to the hub, then pull the
-    hub's approved set back. Runs ONLY on demand — never automatically.
-    Needs sync_enabled + sync token in Settings. The hub address defaults to
-    the built-in one and is editable in Settings."""
-    enabled = bool(db.get_setting("sync_enabled", False))
-    domain = _effective_sync_domain()
-    token = str(db.get_setting("sync_token", "") or "").strip()
+_sync_lock = asyncio.Lock()
+SYNC_AUTO_INTERVAL_SECONDS = 3600  # hourly background sync
+
+
+def _sync_config():
+    """(enabled, domain, token) as configured in Settings."""
+    return (bool(db.get_setting("sync_enabled", False)),
+            _effective_sync_domain(),
+            str(db.get_setting("sync_token", "") or "").strip())
+
+
+async def _perform_sync():
+    """Push my approved cards to the hub, then pull the hub's approved set
+    back. Shared by the manual 'Sync now' endpoint and the hourly auto-sync.
+    Returns (payload, status_code)."""
+    enabled, domain, token = _sync_config()
     if not enabled:
-        return JSONResponse({"ok": False,
-                             "error": "sync is OFF — enable it in Settings first"},
-                            status_code=400)
+        return ({"ok": False,
+                "error": "sync is OFF — enable it in Settings first"}, 400)
     if not domain or not token:
-        return JSONResponse({"ok": False,
-                             "error": "sync needs a sync token — paste the one "
-                                      "your hub issued in Settings"},
-                            status_code=400)
+        return ({"ok": False,
+                 "error": "sync needs a sync token — paste the one "
+                          "your hub issued in Settings"}, 400)
 
     user_name = _current_user_name()
     m = knowledge.load_manifest()
@@ -3224,11 +3232,40 @@ async def knowledge_sync():
     hub.write_hub_state(state)
 
     if errors:
-        return JSONResponse({"ok": False, "error": "; ".join(errors),
-                             "push": push_counts, "pulled": pulled_applied},
-                            status_code=400)
-    return {"ok": True, "push": push_counts, "pulled": pulled_applied,
-            "skipped": pulled_skipped}
+        return ({"ok": False, "error": "; ".join(errors),
+                 "push": push_counts, "pulled": pulled_applied}, 400)
+    return ({"ok": True, "push": push_counts, "pulled": pulled_applied,
+             "skipped": pulled_skipped}, 200)
+
+
+@app.post("/api/knowledge/sync")
+async def knowledge_sync():
+    """'Sync now': push my approved cards to the hub, then pull the
+    hub's approved set back. An hourly background task runs the same
+    sync automatically while the app is up. Needs sync_enabled + sync
+    token in Settings. The hub address defaults to the built-in one and
+    is editable in Settings."""
+    async with _sync_lock:
+        payload, status = await _perform_sync()
+    return JSONResponse(payload, status_code=status)
+
+
+async def _auto_sync_loop():
+    """Hourly background sync — the same push/pull as 'Sync now', run
+    automatically while sync is configured (enabled + token + hub
+    address). First round ~1 minute after startup, then every hour.
+    Skips a round if one is already running; errors are recorded in the
+    hub sync state and never disturb the app."""
+    await asyncio.sleep(60)
+    while True:
+        try:
+            enabled, domain, token = _sync_config()
+            if enabled and domain and token and not _sync_lock.locked():
+                async with _sync_lock:
+                    await _perform_sync()
+        except Exception:
+            pass  # auto-sync must never disturb the app
+        await asyncio.sleep(SYNC_AUTO_INTERVAL_SECONDS)
 
 
 # ---------------- activity feed ----------------

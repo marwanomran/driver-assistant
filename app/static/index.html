@@ -435,7 +435,7 @@
       <div class="hint">Go-live requires morning approval. Once live, alerts post to your alert channel &mdash; or stay sound-only if <b>Post alerts to Slack</b> is off.</div>
 
       <h2 style="font-size:13px;margin-top:16px">Knowledge Vault &amp; sync<button class="hlp" onclick="openHelp('knowledge')" title="Knowledge Vault & sync">?</button></h2>
-      <div class="hint">Your name appears in the change log when you create or update knowledge cards. To share cards with your home hub: add a machine on the hub (Hub tab &rarr; Admin), paste the token it shows <b>once</b> below, then tick sync. The hub address is pre-filled with <b>knowledge.homelab.sarl</b> &mdash; change it only if your hub lives elsewhere. Press <b>Sync now</b> on the Knowledge tab to push/pull manually.</div>
+      <div class="hint">Your name appears in the change log when you create or update knowledge cards. To share cards with your home hub: add a machine on the hub (Hub tab &rarr; Admin), paste the token it shows <b>once</b> below, then tick sync. The hub address is pre-filled with <b>knowledge.homelab.sarl</b> &mdash; change it only if your hub lives elsewhere. With sync ON the app pushes/pull <b>automatically every hour</b>; press <b>Sync now</b> on the Knowledge tab any time to sync immediately.</div>
       <div class="row">
         <input id="user-name" class="grow" placeholder="Your name (for change logs)">
         <button class="small" onclick="saveUserName()">Save</button>
@@ -557,7 +557,7 @@
       <div class="hint">Who created, updated or deleted knowledge cards on this machine. Set your name in Settings so changes are attributed.</div>
       <div id="k-changelog"></div>
       <h2 style="font-size:13px;margin-top:16px">Sync with the hub<button class="hlp" onclick="openHelp('hub')" title="How hub sync works">?</button></h2>
-      <div class="hint">Push your approved cards to your home hub, then pull the approved set back. Runs only when you press the button &mdash; never automatically. Needs sync ON + hub address + sync token in Settings.</div>
+      <div class="hint">Push your approved cards to your home hub, then pull the approved set back. Runs <b>automatically every hour</b> while the app is up &mdash; press the button to sync right now. Needs sync ON + hub address + sync token in Settings.</div>
       <div class="row" style="margin-top:6px">
         <button class="small" id="k-sync-btn" onclick="syncNow()">Sync now</button>
         <span id="k-sync-status" class="hint grow"></span>
@@ -1672,7 +1672,7 @@ function updateSyncStatus(enabled, domain) {
   if (!el) return;
   const tokenPart = _syncTokenSet ? 'token set' : 'NO TOKEN — paste the one your hub issued';
   if (enabled && domain) {
-    el.textContent = `Sync is ON — sharing with ${domain} (${tokenPart})`;
+    el.textContent = `Sync is ON — sharing with ${domain} (${tokenPart}) · auto-syncs every hour`;
   } else if (enabled && !domain) {
     el.textContent = 'Sync is ON but no hub address set — cards stay local until you add one.';
   } else {
