@@ -1161,11 +1161,39 @@ async function scanChannels(apply = false) {
       <button class="small primary" data-id="${escapeHtml(c.id)}" data-name="${escapeHtml(c.name)}" data-driver="${escapeHtml(c.driver || '')}" onclick="addScanned(this)">add</button></div>`).join('') +
     (j.channels.length ? `<button class="small primary" style="margin-top:8px" onclick="applyScan()">Add all</button>` : '');
 }
-async function addScanned(btn) {
-  const {id, name, driver} = btn.dataset;
-  await fetch('/api/channels', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({id, name, auto_scan: 1, driver})});
+async function addScanned(btn, nameArg, driverArg) {
+  // Called either with the add button (scan results list) or with
+  // (id, name, driver) (full channel list via addListed).
+  let id, name, driver;
+  if (btn && typeof btn === 'object' && btn.dataset) {
+    ({ id, name, driver } = btn.dataset);
+  } else {
+    id = btn; name = nameArg || ''; driver = driverArg || '';
+  }
+  if (!id) return;
+  let ok = false, error = '';
+  try {
+    const r = await fetch('/api/channels', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({id, name, auto_scan: 1, driver})});
+    const j = await r.json().catch(() => ({}));
+    ok = !!j.ok; error = j.error || '';
+  } catch (e) { error = e.message || String(e); }
   loadChannels();
+  if (!ok) return alert('Add failed: ' + (error || 'unknown error'));
+  // Feedback: the added entry disappears from the list.
+  if (btn && typeof btn === 'object') {          // scan-results list
+    const row = btn.closest('.chan');
+    if (row) row.remove();
+    return;
+  }
+  const idx = _shownChans.findIndex(c => c.id === id);   // full list
+  if (idx >= 0) _shownChans.splice(idx, 1);
+  if (_lastList && Array.isArray(_lastList.channels)) {
+    const li = _lastList.channels.findIndex(c => c.id === id);
+    if (li >= 0) _lastList.channels.splice(li, 1);
+  }
+  if (_lastList) renderChannelList();            // re-render keeps indices aligned
 }
 let _lastList = null;
 let _shownChans = [];
