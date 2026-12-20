@@ -497,6 +497,23 @@
         <label><input type="checkbox" id="posting-bot-fallback" onchange="saveBotFallback()"> Use bot token as posting fallback (OFF = posts use your user token only)</label>
       </div>
 
+      <h2 style="font-size:13px;margin-top:16px">TMS (Spotter) session<button class="hlp" onclick="openHelp('spotter')" title="Spotter TMS sign-in &amp; token expiry">?</button></h2>
+      <div class="hint">The Spotter session is what lets Ask AI search loads, drivers and payroll in your TMS. The app checks it every 15 minutes &mdash; when it expires you get an alert instead of silent failures. <b>Sign in</b> mints fresh tokens (the same flow as the spotter_login tool); your password is used once and never stored.</div>
+      <div class="hint" id="spotter-status">not checked yet</div>
+      <div class="row" style="margin-top:8px">
+        <button class="small" onclick="checkSpotter()">Check session</button>
+        <button class="small ghost" onclick="toggleSpotterLogin()">Sign in to Spotter</button>
+      </div>
+      <div id="spotter-login-form" style="display:none;margin-top:8px">
+        <div class="row"><input id="spotter-email" class="grow" type="email" placeholder="your Spotter email"></div>
+        <div class="row" style="margin-top:6px">
+          <input id="spotter-password" class="grow" type="password" placeholder="password (used once, never stored)">
+          <button class="small primary" onclick="spotterLogin()">Sign in</button>
+          <button class="small ghost" onclick="toggleSpotterLogin(false)">Cancel</button>
+        </div>
+        <div class="hint" id="spotter-msg" style="margin-top:6px"></div>
+      </div>
+
       <h2 style="font-size:13px;margin-top:16px">AI providers<button class="hlp" onclick="openHelp('lmstudio')" title="LM Studio / provider setup tutorial">?</button></h2>
       <div class="row">
         <select id="active-provider" onchange="saveActiveProvider()"></select>
@@ -1671,6 +1688,7 @@ async function loadSettings() {
   _syncTokenSet = s.sync_token_set === true;
   updateSyncStatus(s.sync_enabled === true, s.sync_domain || '');
   refreshUpdateStatus(false);
+  loadSpotterStatus();
 
   const sel = $('active-provider');
   // Only ENABLED providers can be selected; disabled ones stay on their cards.
@@ -1866,6 +1884,72 @@ async function testSlack() {
     msg += '\n⚠ No channels:read/groups:read — the token cannot enumerate channels (channel listing will fail). Reinstall the Slack app and copy the fresh token.';
   alert(msg);
 }
+
+// ---------- TMS (Spotter) session ----------
+let _spotterEmailStored = '';
+async function loadSpotterStatus() {
+  try {
+    const r = await fetch('/api/spotter/status');
+    const st = await r.json();
+    _spotterEmailStored = st.email_stored || '';
+    renderSpotterStatus(st);
+  } catch (e) {
+    $('spotter-status').textContent = 'status check failed — is the backend running?';
+  }
+}
+function renderSpotterStatus(st) {
+  const el = $('spotter-status');
+  if (!st.configured) {
+    el.textContent = 'not signed in — press "Sign in to Spotter" to create the session.';
+    return;
+  }
+  if (st.ok) {
+    const co = (st.current_company && st.current_company.name) || '?';
+    el.textContent = `signed in as ${st.email || _spotterEmailStored || '?'} — company: ${co} — session healthy (${st.latency_ms ?? '?'} ms)`;
+  } else {
+    el.textContent = `session problem — ${st.detail || 'unknown'} — press "Sign in to Spotter".`;
+  }
+}
+async function checkSpotter() {
+  $('spotter-status').textContent = 'checking…';
+  await loadSpotterStatus();
+}
+function toggleSpotterLogin(show) {
+  const f = $('spotter-login-form');
+  const open = show !== undefined ? !!show : f.style.display === 'none';
+  f.style.display = open ? '' : 'none';
+  if (open) {
+    if (_spotterEmailStored && !$('spotter-email').value)
+      $('spotter-email').value = _spotterEmailStored;
+    $('spotter-password').focus();
+  }
+}
+async function spotterLogin() {
+  const email = $('spotter-email').value.trim();
+  const password = $('spotter-password').value;
+  const msg = $('spotter-msg');
+  if (!email || !password) { msg.textContent = 'email and password are required'; return; }
+  msg.textContent = 'signing in…';
+  try {
+    const r = await fetch('/api/spotter/login', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({email, password})});
+    const j = await r.json();
+    if (j.ok) {
+      msg.textContent = `signed in as ${j.email} — fresh tokens stored.`;
+      $('spotter-password').value = '';
+      toggleSpotterLogin(false);
+      loadSpotterStatus();
+    } else if (j.twoFactorRequired || j.passwordChangeRequired) {
+      msg.textContent = j.detail || 'Spotter needs extra steps — finish them in the browser, then sign in again.';
+    } else {
+      msg.textContent = j.error || 'sign-in failed';
+    }
+  } catch (e) {
+    msg.textContent = 'sign-in failed: ' + e;
+  }
+}
+
 async function saveActiveProvider() {
   await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({active_provider: $('active-provider').value})});
@@ -5200,6 +5284,7 @@ const HELP_TOPICS = [
   ['slack_token', 'Slack user token (step-by-step)'],
   ['channels', 'Channel IDs & scanning'],
   ['slack_session', 'Browser-session workaround'],
+  ['spotter', 'TMS (Spotter) sign-in'],
   ['lmstudio', 'LM Studio setup'],
   ['decision', 'Decision models (Jev/OpenJev)'],
   ['cloud', 'Cloud providers'],
@@ -5319,6 +5404,21 @@ slack_session: { title: 'Browser-session workaround (no admin scopes)', html: `
   <li>The login window keeps you signed in between uses (its own local profile); reopen it whenever you want to refresh the channel list.</li>
   <li>Automated access can trigger a Slack security notice to workspace admins &mdash; use at your own discretion.</li>
   <li>If the scrape finds nothing: make sure the sidebar is fully loaded in the login window, then reopen the login window.</li>
+</ul>` },
+
+spotter: { title: 'TMS (Spotter) sign-in', html: `
+<p>The Spotter session connects the app to your TMS, so Ask AI can search loads, drivers and payroll. Signing in exchanges your email + password for <b>access/refresh tokens</b> that the app stores locally — the password itself is used once and never stored.</p>
+<h2>When the session expires</h2>
+<p>The app checks the session every 15 minutes. When Spotter rejects it (expired and refresh failed), you get a persistent alert in the <b>Alerts</b> tab instead of silent failures — Ask AI TMS searches stop working until you sign in again.</p>
+<h2>How to sign in again</h2>
+<div class="step"><b class="n">1</b> Settings &rarr; TMS (Spotter) session &rarr; <b>Sign in to Spotter</b>.</div>
+<div class="step"><b class="n">2</b> Your email is pre-filled; type your password and press <b>Sign in</b>. Fresh tokens are stored immediately.</div>
+<div class="step"><b class="n">3</b> If the account demands a 2FA code or a password change, the message says so — finish that in the Spotter website, then sign in here again.</div>
+<h2>Notes</h2>
+<ul>
+  <li><b>Check session</b> re-runs the health check on demand (who is signed in, which company is active, latency).</li>
+  <li>The same flow is available to the AI as the <code>spotter_login</code> tool.</li>
+  <li>Tokens live in your settings database only — never in the repo.</li>
 </ul>` },
 
 lmstudio: { title: 'LM Studio setup', html: `

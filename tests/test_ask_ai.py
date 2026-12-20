@@ -203,7 +203,7 @@ async def _main():
 
         # ---- B: endpoint — vault miss -> search_slack; message cited
         _fresh_vault()
-        db.set_setting("slack_token", "xoxb-test-token")
+        db.set_setting("slack_token", "xoxb-fake")
 
         async def fake_ws(c):
             return {"domain": "https://example.slack.com", "team_id": "T1"}
@@ -335,7 +335,7 @@ async def _main():
 
         # ---- G: slack_client.search — compact rows + permalink; one side
         #      failing never breaks the other
-        sc = slack_client.SlackReadOnlyClient("xoxb-test-token")
+        sc = slack_client.SlackReadOnlyClient("xoxb-fake")
 
         async def fake_call(c, method, params):
             if method == "search.messages":

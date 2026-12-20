@@ -668,6 +668,17 @@ def unacked_count() -> int:
     return int(row["n"]) if row else 0
 
 
+def has_unacked_alert(kind: str) -> bool:
+    """True when an UNACKNOWLEDGED alert of this kind already exists. Used by
+    the credential-health checks so a dead/expired token raises ONE persistent
+    alert instead of a new one every check cycle."""
+    con = _conn()
+    row = con.execute(
+        "SELECT 1 FROM alerts WHERE kind=? AND ack=0 LIMIT 1", (kind,)).fetchone()
+    con.close()
+    return row is not None
+
+
 def acknowledge_alert(alert_id: int) -> bool:
     """Mark one alert acknowledged. Returns False if it was already acked."""
     con = _conn()

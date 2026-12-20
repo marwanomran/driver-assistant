@@ -304,6 +304,29 @@ def _auth_dead_error(e: Exception) -> bool:
     return any(m in str(e) for m in _AUTH_DEAD_MARKERS)
 
 
+def _alert_token_dead(where: str) -> bool:
+    """Persistent, deduplicated alert when Slack rejects the stored token.
+    Shares the 'slack-token' kind with the server's credential-health loop,
+    so whichever notices first wins and the user is never spammed — the
+    alert stays until acknowledged in the UI. Returns True when a NEW alert
+    was created (False when one is already pending). Failures here must not
+    break the scan loops."""
+    try:
+        if db.has_unacked_alert("slack-token"):
+            return False
+        db.create_alert(
+            "slack-token",
+            "Slack token expired or rejected",
+            f"Slack rejected the stored credentials during {where}. Scanning "
+            "and alerts are dead until a fresh token is saved: open your "
+            "Slack app → OAuth & Permissions → Reinstall to Workspace → "
+            "copy the fresh xoxp token → Settings → Slack token → Save → "
+            "Test.")
+        return True
+    except Exception:
+        return False
+
+
 class Pipeline:
     def __init__(self):
         self.running = False
@@ -867,6 +890,10 @@ class Pipeline:
                         + (f" (driver: {driver})" if driver else ""))
             except Exception as e:
                 if _auth_dead_error(e):
+                    if _alert_token_dead("the channel poll"):
+                        await feed.publish(
+                            "alert",
+                            "Slack token expired or rejected — see the Alerts tab")
                     await feed.publish(
                         "error",
                         f"Slack rejected the stored credentials ({e}) — "
@@ -937,6 +964,10 @@ class Pipeline:
                         f"message(s) found in thread replies")
             except Exception as e:
                 if _auth_dead_error(e):
+                    if _alert_token_dead("the thread-reply scan"):
+                        await feed.publish(
+                            "alert",
+                            "Slack token expired or rejected — see the Alerts tab")
                     await feed.publish(
                         "error",
                         f"Slack rejected the stored credentials ({e}) — "

@@ -31,7 +31,7 @@ from .channel_names import extract_driver_name, is_driver_channel_name
 from . import config
 from .config import (DEFAULT_LOADING, DEFAULT_PROVIDERS, DEFAULT_SYNC_DOMAIN,
                       DATA_DIR, HOST, PORT, STATIC_DIR)
-from .pipeline import pipeline, thinking_directive
+from .pipeline import _auth_dead_error, pipeline, thinking_directive
 from .prompt import (DEFAULT_SYSTEM_PROMPT, DEFAULT_THREAD_PROMPT,
                      DEFAULT_RESPONSE_PROMPT, DEFAULT_DECISION_QUESTIONS,
                      DEFAULT_THREAD_DECISIONS, DEFAULT_THRESHOLDS,
@@ -41,6 +41,7 @@ from .prompt import (DEFAULT_SYSTEM_PROMPT, DEFAULT_THREAD_PROMPT,
                      LUMPER_DECISION_QUESTIONS)
 from . import slack_client
 from .slack_client import SlackReadOnlyClient
+from . import spotter
 from . import strata_ctl
 from . import strata_launch
 from . import updater
@@ -207,6 +208,10 @@ async def _startup():
     # Hourly background knowledge sync (same push/pull as 'Sync now');
     # idle unless sync is enabled with a token in Settings.
     asyncio.create_task(_auto_sync_loop())
+    # Credential-health sweep every 15 minutes: when the stored Slack or
+    # Spotter token expires/is rejected, raise a persistent alert instead of
+    # letting scans and Ask AI TMS searches fail silently.
+    asyncio.create_task(_token_health_loop())
     # Automatic driver-channel scan on start: skips silently when no token is
     # configured or a scan (manual or automatic) ran within the last 30
     # minutes; otherwise it scans and auto-adds every 5-digit channel found.
@@ -1798,6 +1803,147 @@ async def test_slack():
     except Exception as e:
         await feed.publish("error", f"Slack test failed: {e}")
         return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+
+
+# ---------------- spotter / TMS session ----------------
+
+@app.get("/api/spotter/status")
+async def spotter_status():
+    """Spotter TMS session health for the Settings pane — mirrors the MCP
+    spotter_status tool: is a session stored, is it alive, who is signed in.
+    `email_stored` is added so the UI can pre-fill the sign-in form."""
+    st = await spotter.SpotterClient().status()
+    st["email_stored"] = str(db.get_setting("spotter_email", "") or "")
+    return st
+
+
+@app.post("/api/spotter/login")
+async def spotter_login(payload: dict):
+    """Sign in to Spotter TMS from the UI — the same flow as the MCP
+    spotter_login tool: exchanges email+password for access/refresh tokens
+    and stores them. The password is used once and never stored. 2FA /
+    password-change outcomes are reported back, not hidden."""
+    email = str(payload.get("email") or "").strip()
+    password = str(payload.get("password") or "")
+    if not email or not password:
+        return JSONResponse({"ok": False,
+                             "error": "email and password are required"},
+                            status_code=400)
+    try:
+        result = await spotter.SpotterClient().login(email, password)
+    except spotter.SpotterError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    if result.get("ok"):
+        await feed.publish("spotter", f"Signed in to Spotter TMS as {email}")
+    else:
+        await feed.publish("spotter",
+                           f"Spotter sign-in incomplete: "
+                           f"{result.get('detail') or 'see the message'}")
+    return result
+
+
+# ---------------- credential health (token-expiry alerts) ----------------
+
+TOKEN_HEALTH_INTERVAL_S = 15 * 60   # sweep every 15 minutes
+# Spotter detail strings that mean "the session is dead" (as opposed to the
+# site being unreachable — that must NOT raise an expiry alert).
+_SPOTTER_DEAD_MARKERS = ("session expired", "refresh failed",
+                         "no spotter session")
+
+
+def _spotter_dead(detail: str) -> bool:
+    d = str(detail or "").lower()
+    return any(m in d for m in _SPOTTER_DEAD_MARKERS)
+
+
+def _alert_once(kind: str, title: str, body: str) -> bool:
+    """Create a persistent alert unless one of this kind still awaits
+    acknowledgment. Returns True when a NEW alert was created (the caller
+    announces it); False when the pending one is still there."""
+    if db.has_unacked_alert(kind):
+        return False
+    db.create_alert(kind, title, body)
+    return True
+
+
+async def _check_token_health() -> dict:
+    """One credential-health sweep: verify the stored Slack and Spotter
+    tokens are still accepted. Expired/rejected credentials raise ONE
+    persistent alert per kind (Alerts tab) + a feed line, instead of failing
+    silently mid-scan. Returns a summary dict ({slack/spotter: state}) for
+    tests; never raises — health checks must not disturb the app."""
+    out = {"slack": "skipped", "spotter": "skipped"}
+    # Slack — auth.test is one cheap validity call. A rejected stored token
+    # (invalid_auth/token_revoked/not_authed), or a silent browser-session
+    # fallback, means the stored token is dead.
+    token = pipeline.slack_token()
+    if token:
+        try:
+            cli = SlackReadOnlyClient(token)
+            auth = await cli.auth_test()
+            err = str(auth.get("error") or "")
+            if cli.used_session or (not auth.get("ok")
+                                    and _auth_dead_error(RuntimeError(err))):
+                if _alert_once(
+                        "slack-token",
+                        "Slack token expired or rejected",
+                        "Slack rejected the stored token during the health "
+                        "check. Scanning and alerts are dead until a fresh "
+                        "token is saved: open your Slack app → OAuth & "
+                        "Permissions → Reinstall to Workspace → copy the "
+                        "fresh xoxp token → Settings → Slack token → Save "
+                        "→ Test."):
+                    await feed.publish(
+                        "alert",
+                        "Slack token expired or rejected — see the Alerts tab")
+                out["slack"] = "expired"
+            elif auth.get("ok"):
+                out["slack"] = "ok"
+            else:
+                out["slack"] = f"check failed: {err or 'unknown'}"
+        except Exception as e:
+            out["slack"] = f"check failed: {e}"
+    # Spotter — status() exercises the live session (auto-refresh included)
+    # and reports whether it is alive. Only genuine expiry raises an alert;
+    # an unreachable site does not.
+    access = str(db.get_setting("spotter_access_token", "") or "")
+    refresh = str(db.get_setting("spotter_refresh_token", "") or "")
+    if access or refresh:
+        try:
+            st = await spotter.SpotterClient().status()
+            if st.get("ok"):
+                out["spotter"] = "ok"
+            elif _spotter_dead(st.get("detail", "")):
+                if _alert_once(
+                        "spotter-session",
+                        "Spotter TMS session expired",
+                        f"Spotter rejected the stored session: "
+                        f"{st.get('detail') or 'unknown'}. Ask AI TMS "
+                        "searches fail until you sign in again: Settings → "
+                        "TMS (Spotter) → Sign in to Spotter."):
+                    await feed.publish(
+                        "alert",
+                        "Spotter TMS session expired — see the Alerts tab")
+                out["spotter"] = "expired"
+            else:
+                out["spotter"] = f"check failed: {st.get('detail') or 'unknown'}"
+        except Exception as e:
+            out["spotter"] = f"check failed: {e}"
+    return out
+
+
+async def _token_health_loop():
+    """Background credential-health sweep: every 15 minutes verify the stored
+    Slack + Spotter tokens are still accepted; expiry raises a persistent
+    alert (Alerts tab) instead of letting scans/TMS searches fail silently.
+    First sweep ~2 minutes after startup. Never raises."""
+    await asyncio.sleep(120)
+    while True:
+        try:
+            await _check_token_health()
+        except Exception:
+            pass
+        await asyncio.sleep(TOKEN_HEALTH_INTERVAL_S)
 
 
 # ---------------- history / queue ----------------
