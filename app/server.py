@@ -16,7 +16,7 @@ from typing import Optional
 
 import httpx
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from . import db
 from .activity import feed
@@ -2243,6 +2243,21 @@ async def knowledge_card_get(card_id: str):
             "html": knowledge.render_card_fragment(card, title_of,
                                                   cards_of=cards_of,
                                                   backlinks=backlinks)}
+
+
+@app.get("/knowledge/cards/{card_id}.html")
+async def knowledge_card_page(card_id: str):
+    """One card as a full standalone web page (serves the derived .html when
+    present, otherwise renders it on the fly). Used by the graph view's
+    "Open as page" button so cards behave like real website articles."""
+    path = knowledge._html_path(card_id)
+    if os.path.isfile(path):
+        return FileResponse(path, media_type="text/html")
+    card = knowledge.read_card(card_id)
+    if card is None:
+        return JSONResponse({"ok": False, "error": "card not found"},
+                            status_code=404)
+    return HTMLResponse(knowledge.render_card_document(card))
 
 
 @app.post("/api/knowledge/cards")

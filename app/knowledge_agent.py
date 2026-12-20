@@ -725,6 +725,48 @@ async def _emit_step(on_step, step: dict) -> None:
         pass
 
 
+# The loop can end WITHOUT usable text two ways: the round cap is hit while
+# the model still wants tools (the last message is a tool-call turn with empty
+# content), or the model's final turn comes back thinking-only (empty content,
+# no tool calls). Without a rescue the caller shows "(no answer)" — the user
+# gets nothing even though the searches already ran. These nudges force one
+# written turn: FORCE_TEXT_TEXT for the one-shot review flow, FORCE_SUMMARY_TEXT
+# for the interactive chat (summary so far + ask permission to continue).
+FORCE_TEXT_TEXT = ("Stop calling tools — write your final answer now as plain "
+                   "text, from what you have already found. If nothing covers "
+                   "the question, say so plainly.")
+
+FORCE_SUMMARY_TEXT = ("You reached the research round limit for this turn. "
+                      "Write your reply now as plain text — no more tool "
+                      "calls. If you already have enough to answer the "
+                      "question, answer it fully. If you were cut off "
+                      "mid-research: summarize what you found so far, note "
+                      "what is still missing or unverified, and finish by "
+                      "asking the user whether they want you to continue "
+                      "researching.")
+
+
+async def _force_text_answer(cfg, messages, tools, purpose, out=None,
+                             nudge=FORCE_TEXT_TEXT) -> dict | None:
+    """One best-effort turn that forces a written answer (no tool calls).
+
+    Appends the nudge above and asks again — first with tool_choice='none'
+    (the spec way to forbid tools); providers that reject 'none' fall back to
+    'auto' with the same nudge. Returns the new message dict only when it has
+    non-empty content; None otherwise (every attempt errored or stayed empty).
+    Never raises — the rescue must not break the caller."""
+    msgs = list(messages) + [{"role": "user", "content": nudge}]
+    for choice in ("none", "auto"):
+        try:
+            msg = await chat_tools(cfg, msgs, tools, tool_choice=choice,
+                                   timeout=120, out=out, purpose=purpose)
+        except Exception:
+            continue
+        if str(msg.get("content") or "").strip():
+            return msg
+    return None
+
+
 # ---------------------------------------------------------------- the loop
 
 async def _run_loop(cfg, messages, writes, transcript, user_name,
@@ -825,6 +867,18 @@ async def run_review(cfg, channel_name: str, sender: str, message_text: str,
         if msg2.get("tool_calls") or not msg2.get("content"):
             msg = msg2 or msg
 
+    # Still no text? (round cap hit mid-tool, or thinking-only final turn)
+    # Force one written answer so the popup never shows "(no answer)".
+    if not str(msg.get("content") or "").strip():
+        await _emit_step(on_step, {"type": "nudge",
+                                   "text": "No reply text yet — asking the "
+                                           "model to write one."})
+        msg3 = await _force_text_answer(cfg, messages, TOOLS,
+                                        "agent-cards", out)
+        if msg3 and str(msg3.get("content") or "").strip():
+            msg = msg3
+            rounds += 1
+
     transcript.append(f"[final] {_short(msg.get('content') or '(no reply)', _MAX_TRANSCRIPT_LINE)}")
     await _emit_step(on_step, {"type": "final",
                                "text": _short(msg.get("content") or "(no reply)",
@@ -855,7 +909,7 @@ _CHAT_MSG_CAP = 4000        # chars per replayed turn
 
 
 async def run_chat(cfg, history: list, user_content, user_name: str,
-                   max_rounds: int = 6, out: dict | None = None,
+                   max_rounds: int = 16, out: dict | None = None,
                    on_step=None) -> dict:
     """READ-ONLY multi-turn chat session (the Ask AI modal).
 
@@ -872,7 +926,16 @@ async def run_chat(cfg, history: list, user_content, user_name: str,
 
     Returns {"final": str, "sources": [...], "transcript": str, "rounds": int,
     "thinking": str}. Nothing is ever written — the loop refuses write tools
-    even if the model calls them anyway.
+    even if the model calls them anyway. `final` is never empty: when the loop
+    ends without text (round cap hit mid-tool, or a thinking-only final turn)
+    a forced-text rescue turn takes over; only if that fails too does a
+    graceful fallback message come back. The 16-round cap fits a full
+    deep-research chain (vault search -> read two cards -> two Slack
+    variations -> Spotter driver/statement/PO lookups -> final answer) with
+    room for retries. When the cap IS hit, the rescue asks the model for a
+    SUMMARY of what it found so far plus permission to continue — the user
+    answers "continue" in the same session and research resumes (the summary
+    rides along in the client-held history).
     Raises ai_client.AIError when the provider call itself fails.
     """
     out = out if out is not None else {}
@@ -900,11 +963,35 @@ async def run_chat(cfg, history: list, user_content, user_name: str,
                                   tools=ASK_TOOLS, read_only=True,
                                   sources=sources, purpose="agent-chat")
 
-    transcript.append(f"[final] {_short(msg.get('content') or '(no reply)', _MAX_TRANSCRIPT_LINE)}")
+    # No usable text? The round cap may have hit while the model still wanted
+    # tools, or its final turn was thinking-only (empty content). Force one
+    # written turn: a summary of the research so far + permission to continue
+    # — "(no answer)" is never acceptable while sources were already found.
+    if not str(msg.get("content") or "").strip():
+        await _emit_step(on_step, {"type": "nudge",
+                                   "text": "Research cut off — asking the "
+                                           "model for a summary so far."})
+        msg2 = await _force_text_answer(cfg, messages, ASK_TOOLS,
+                                        "agent-chat", out,
+                                        nudge=FORCE_SUMMARY_TEXT)
+        if msg2:
+            msg = msg2
+            rounds += 1
+
+    final = str(msg.get("content") or "").strip()
+    if not final:
+        # Last resort: the rescue failed too. Say so honestly instead of an
+        # empty bubble — sources (if any) still render below the answer.
+        final = ("I searched, but the model returned no written answer. "
+                 + ("The sources it found are listed below — try asking again "
+                    "or rephrase the question." if sources else
+                    "Please try again or rephrase the question."))
+
+    transcript.append(f"[final] {_short(final or '(no reply)', _MAX_TRANSCRIPT_LINE)}")
     await _emit_step(on_step, {"type": "final",
-                               "text": _short(msg.get("content") or "(no reply)",
+                               "text": _short(final or "(no reply)",
                                               _STEP_DETAIL_CAP)})
-    return {"final": msg.get("content") or "",
+    return {"final": final,
             "sources": sources,
             "transcript": "\n".join(transcript),
             "rounds": rounds,

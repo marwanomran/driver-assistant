@@ -83,6 +83,11 @@
            background: var(--panel); border: 1px solid var(--border);
            border-radius: 12px; display: flex; flex-direction: column;
            box-shadow: 0 8px 30px rgba(0,0,0,.45); }
+  /* expandable card viewer: drag the left grip to resize, ⤢ to fill the screen */
+  #panel.max { left: 10px; width: auto; }
+  #p-grip { position: absolute; left: 0; top: 0; bottom: 0; width: 7px;
+            cursor: ew-resize; border-radius: 12px 0 0 12px; touch-action: none; }
+  #p-grip:hover, #p-grip.on { background: var(--border); }
   #panel .p-head { display: flex; align-items: center; gap: 8px;
                    padding: 10px 12px; border-bottom: 1px solid var(--border); }
   #panel .p-head b { flex: 1; font-size: 13.5px; overflow: hidden;
@@ -116,12 +121,16 @@
     <span id="g-count" class="hint"></span>
   </div>
   <div id="g-cats"></div>
-  <div class="hint" style="margin-top:8px">Hover a card to highlight its neighbours · click to open it · drag to orbit · scroll to zoom</div>
+  <div class="hint" style="margin-top:8px">Search hides cards that don't match · hover to highlight neighbours · click to open · drag to orbit · scroll to zoom · drag the panel's left edge to resize it</div>
 </div>
 
 <div id="panel" style="display:none">
+  <div id="p-grip" title="Drag to resize the card viewer"></div>
   <div class="p-head"><b id="p-title"></b>
     <span id="p-chips"></span>
+    <button id="p-max" onclick="togglePanelMax()" title="Expand to full width">⤢</button>
+    <button onclick="openCardPage()" title="Open this card as a full web page">↗</button>
+    <button onclick="copyCardLink()" title="Copy a direct link to this card">⎘</button>
     <button onclick="closePanel()" title="Close (Esc)">✕</button></div>
   <div id="p-body" class="hint">Loading…</div>
 </div>
@@ -240,7 +249,8 @@ function applyGraphTuning() {
 let graph = null, data = null;
 let cats = null;            // Set of shown categories (null = all)
 let hover = null, neighbors = new Set();
-let query = '';             // title filter (dims non-matches)
+let query = '';             // title filter (hides non-matching nodes)
+let openId = null;          // card currently open in the side panel (kept visible while filtering)
 let rotating = false;
 let rotId = null;           // rAF handle for the rotate loop
 let camBusyUntil = 0;       // auto-rotate pauses while the click-centering tween runs
@@ -271,9 +281,8 @@ function mixHex(a, b, t) {
 
 function nodeColor(n) {
   const base = catColor(n.category);
-  if (query && !(n.title || '').toLowerCase().includes(query)) {
-    return mixHex(base, BG, 0.88);              // filtered out — barely visible
-  }
+  // Non-matching cards are now hidden entirely (nodeVisible), so no query
+  // dimming here — only hover-neighbour dimming remains.
   if (!hover || n.id === hover || neighbors.has(n.id)) return base;
   return mixHex(base, BG, 0.8);                 // dim non-neighbours
 }
@@ -287,7 +296,13 @@ function linkColor(l) {
   if (s === hover || t === hover) return tag ? '#5c6c92' : '#ffffff';
   return tag ? '#1c2436' : '#3d4864';
 }
-function nodeVisible(n) { return !cats || cats.has(n.category || 'Other'); }
+function nodeVisible(n) {
+  // Search HIDES non-matching cards (the open card stays visible so its
+  // Reference/Linked-from navigation keeps working while filtering).
+  if (query && n.id !== openId &&
+      !(String(n.title || '').toLowerCase().includes(query))) return false;
+  return !cats || cats.has(n.category || 'Other');
+}
 function linkVisible(l) {
   return !!l.source && !!l.target && nodeVisible(l.source) && nodeVisible(l.target);
 }
@@ -543,11 +558,11 @@ function glowFrame() {
           ch.material !== glowMat && !seen.has(ch.material)) {
         // Dim detection by STATE, not luminance: dark jewel tones (the blue
         // Dispatch node has low linear luminance) used to be mistaken for
-        // dimmed nodes and never glowed. Mirror nodeColor()'s dim rules.
+        // dimmed nodes and never glowed. Mirrors nodeColor()'s dim rules.
         const d = ch.__data || {};
-        const title = String(d.title || '').toLowerCase();
-        const dimmed = (query && !title.includes(query)) ||
-                       (!!hover && d.id !== hover && !neighbors.has(d.id));
+        // Query-filtered nodes are hidden (nodeVisible), not dimmed — only
+        // hover-neighbour dimming matters here.
+        const dimmed = !!hover && d.id !== hover && !neighbors.has(d.id);
         if (dimmed) continue;                        // dimmed node — keep it dark
         seen.add(ch.material);
         const c = ch.material.color;
@@ -690,10 +705,13 @@ function attachQuickTap(el) {
 async function openCard(id) {
   const panel = document.getElementById('panel');
   panel.style.display = 'flex';
+  openId = id;
   document.getElementById('p-title').textContent = id;
   document.getElementById('p-chips').innerHTML = '';
   const body = document.getElementById('p-body');
   body.innerHTML = '<div class="hint">Loading…</div>';
+  _syncCardHash(id);
+  if (graph) graph.refresh();   // open card stays visible while a search filter is on
   try {
     const r = await fetch('/api/knowledge/cards/' + encodeURIComponent(id));
     const j = await r.json();
@@ -713,7 +731,108 @@ async function openCard(id) {
     body.innerHTML = `<div class="hint">Could not load card: ${esc(e.message)}</div>`;
   }
 }
-function closePanel() { document.getElementById('panel').style.display = 'none'; }
+function closePanel() {
+  document.getElementById('panel').style.display = 'none';
+  openId = null;
+  _syncCardHash(null);
+  if (graph) graph.refresh();
+}
+
+// ---------- website behaviour: deep links ----------
+// The open card lives in the URL (#card-<id>), so it can be bookmarked,
+// shared, reloaded, and the browser's back/forward buttons work. A stale or
+// missing hash simply closes the panel.
+function _syncCardHash(id) {
+  const want = id ? '#card-' + encodeURIComponent(id) : '';
+  if (location.hash === want) return;
+  // pushState (not replaceState) so browser Back returns to the previous card.
+  history.pushState({ card: id }, '', want || location.pathname + location.search);
+}
+function _applyHash() {
+  const m = /^#card-(.+)$/.exec(location.hash);
+  if (m) {
+    const id = decodeURIComponent(m[1]);
+    if (id !== openId) openCard(id);
+  } else if (openId) {
+    document.getElementById('panel').style.display = 'none';
+    openId = null;
+    if (graph) graph.refresh();
+  }
+}
+window.addEventListener('popstate', _applyHash);
+window.addEventListener('hashchange', _applyHash);
+
+// ---------- expandable card viewer ----------
+// Drag the panel's left grip to resize (width persists per browser); ⤢ toggles
+// full-width expand. The graph canvas fills the window, so no re-layout needed.
+function initPanelResize() {
+  const panel = document.getElementById('panel');
+  const grip = document.getElementById('p-grip');
+  try {
+    const w = parseFloat(localStorage.getItem('kPanelWidth'));
+    if (Number.isFinite(w) && w >= 260) panel.style.width = w + 'px';
+  } catch (e) { /* private mode */ }
+  let drag = null;
+  grip.addEventListener('pointerdown', e => {
+    if (panel.classList.contains('max')) {          // collapse first, keep width
+      panel.classList.remove('max');
+      if (panel.dataset.w) panel.style.width = panel.dataset.w;
+      const btn = document.getElementById('p-max');
+      if (btn) { btn.textContent = '⤢'; btn.title = 'Expand to full width'; }
+    }
+    drag = { x: e.clientX, w: panel.getBoundingClientRect().width };
+    grip.classList.add('on');
+    grip.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+  grip.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const w = Math.min(window.innerWidth - 20,
+                       Math.max(260, drag.w + (drag.x - e.clientX)));
+    panel.style.width = Math.round(w) + 'px';
+  });
+  const end = () => {
+    if (!drag) return;
+    drag = null;
+    grip.classList.remove('on');
+    try {
+      localStorage.setItem('kPanelWidth',
+                            String(Math.round(panel.getBoundingClientRect().width)));
+    } catch (e) { /* private mode */ }
+  };
+  grip.addEventListener('pointerup', end);
+  grip.addEventListener('pointercancel', end);
+}
+function togglePanelMax() {
+  const panel = document.getElementById('panel');
+  const max = panel.classList.toggle('max');
+  // Inline width (from a drag) would override the .max width:auto, so park it
+  // while expanded and restore it on collapse.
+  if (max) {
+    panel.dataset.w = panel.style.width || '';
+    panel.style.width = '';
+  } else if (panel.dataset.w) {
+    panel.style.width = panel.dataset.w;
+  }
+  const btn = document.getElementById('p-max');
+  btn.textContent = max ? '❐' : '⤢';
+  btn.title = max ? 'Restore panel size' : 'Expand to full width';
+}
+// Open the card as a full standalone web page (server-served article).
+function openCardPage() {
+  if (!openId) return;
+  window.open('/knowledge/cards/' + encodeURIComponent(openId) + '.html', '_blank');
+}
+// Copy a direct link to the open card (works with the #card- deep link).
+async function copyCardLink() {
+  if (!openId) return;
+  const btn = document.querySelector('#panel .p-head button[onclick="copyCardLink()"]');
+  try {
+    await navigator.clipboard.writeText(location.href);
+    if (btn) { const t = btn.textContent; btn.textContent = '✓';
+               setTimeout(() => { btn.textContent = t; }, 900); }
+  } catch (e) { /* clipboard blocked — the URL bar still shows the link */ }
+}
 
 // Cross-links inside the rendered card open the linked card here + in the hub.
 document.addEventListener('click', ev => {
@@ -729,6 +848,20 @@ document.addEventListener('keydown', ev => {
 function onSearch() {
   query = (document.getElementById('g-search').value || '').toLowerCase().trim();
   if (graph) graph.refresh();
+  updateCount();
+}
+// g-count doubles as the search result counter: "N of M cards match" while a
+// query is active, the totals otherwise.
+function updateCount() {
+  const el = document.getElementById('g-count');
+  if (!el || !data) return;
+  const nodes = data.nodes || [];
+  if (query) {
+    const m = nodes.filter(n => String(n.title || '').toLowerCase().includes(query)).length;
+    el.textContent = `${m} of ${nodes.length} cards match`;
+  } else {
+    el.textContent = `${nodes.length} cards · ${(data.edges || []).length} links`;
+  }
 }
 
 function renderCats(nodes) {
@@ -954,8 +1087,7 @@ async function init() {
   }
   data = j;
   const nodes = j.nodes || [];
-  document.getElementById('g-count').textContent =
-    `${nodes.length} cards · ${(j.edges || []).length} links`;
+  updateCount();
   renderCats(nodes);
   if (typeof ForceGraph3D === 'undefined') {
     document.getElementById('g-count').textContent =
@@ -989,6 +1121,8 @@ async function init() {
     .cooldownTime(3000);
   installGlow();
   startLabelLoop();
+  initPanelResize();
+  _applyHash();   // deep link: /graph#card-<id> opens that card on load
   if (!quickTap) { quickTap = true; attachQuickTap(document.getElementById('graph')); }
   // The bundle only understands graphData.links — an `edges` key would leave
   // links undefined and crash the render loop. Raw data.edges stays for hover.
