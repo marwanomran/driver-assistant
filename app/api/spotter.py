@@ -48,3 +48,46 @@ async def spotter_login(payload: dict):
                            f"Spotter sign-in incomplete: "
                            f"{result.get('detail') or 'see the message'}")
     return result
+
+
+@router.post("/api/spotter/2fa/verify")
+async def spotter_2fa_verify(payload: dict):
+    """Finish a Spotter 2FA challenge from the UI: verify the code the user
+    entered and store the access/refresh tokens it returns. The challenge
+    token comes from the login response; `email` is echoed back by the UI so
+    the account email is stored with the new session."""
+    challenge_token = str(payload.get("challenge_token") or "").strip()
+    code = str(payload.get("code") or "").strip()
+    email = (str(payload.get("email") or "").strip()
+             or str(db.get_setting("spotter_email", "") or ""))
+    if not challenge_token or not code:
+        return JSONResponse({"ok": False, "error": "code is required"},
+                            status_code=400)
+    try:
+        result = await spotter.SpotterClient().verify_two_factor(
+            challenge_token, code,
+            remember_browser=bool(payload.get("remember_browser")),
+            email=email)
+    except spotter.SpotterError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    if result.get("ok"):
+        await feed.publish("spotter",
+                           f"Signed in to Spotter TMS as {email or result.get('email')}")
+    return result
+
+
+@router.post("/api/spotter/2fa/send")
+async def spotter_2fa_send(payload: dict):
+    """(Re)send the Spotter 2FA code (email or SMS) for an open challenge."""
+    challenge_token = str(payload.get("challenge_token") or "").strip()
+    if not challenge_token:
+        return JSONResponse({"ok": False, "error": "missing challenge token"},
+                            status_code=400)
+    try:
+        result = await spotter.SpotterClient().send_two_factor(
+            challenge_token,
+            channel=payload.get("channel") or None,
+            phone=payload.get("phone") or None)
+    except spotter.SpotterError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    return result

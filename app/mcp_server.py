@@ -301,11 +301,36 @@ async def spotter_status() -> dict[str, object]:
 @server.tool(name="spotter_login",
              title="Sign in to Spotter TMS",
              description="Sign in to Spotter TMS (email + password) and store "
-                       "the session. 2FA or password-change cases say so; "
-                       "finish them in the browser, then re-seed the token.",
+                       "the session. If the account has 2FA the result carries "
+                       "twoFactorRequired + a challengeToken — call "
+                       "spotter_2fa_verify with the code to finish; a "
+                       "password-change case says so.",
              annotations={"openWorldHint": True, "idempotentHint": True})
 async def spotter_login(email: str, password: str) -> dict[str, object]:
     return await _call_spot(_spot.login, email, password)
+
+
+@server.tool(name="spotter_2fa_verify",
+             title="Finish Spotter 2FA sign-in",
+             description="Verify the 2FA code from spotter_login's challenge "
+                       "and store the resulting session. Returns ok=false with "
+                       "a reason when the code is wrong or the challenge expired.",
+             annotations={"openWorldHint": True, "idempotentHint": True})
+async def spotter_2fa_verify(challenge_token: str, code: str,
+                             email: str = "", remember_browser: bool = False) -> dict[str, object]:
+    return await _call_spot(_spot.verify_two_factor, challenge_token, code,
+                            remember_browser, email)
+
+
+@server.tool(name="spotter_2fa_send",
+             title="Resend the Spotter 2FA code",
+             description="(Re)send the 2FA code for an open challenge over its "
+                       "channel (email or SMS).",
+             annotations={"openWorldHint": True, "idempotentHint": False})
+async def spotter_2fa_send(challenge_token: str, channel: str = "",
+                           phone: str = "") -> dict[str, object]:
+    return await _call_spot(_spot.send_two_factor, challenge_token,
+                            channel or None, phone or None)
 
 
 @server.tool(name="spotter_list_companies",

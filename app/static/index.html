@@ -25,6 +25,9 @@
   .badge.live { background: #12351f; color: var(--ok); }
   .badge.off { background: #2a2a35; color: var(--muted); }
   .badge.alert-n { background: #4a1520; color: #ff6b6b; }
+  /* header integration badges: green = token working, red = needs sign-in */
+  .badge.ok { background: #12351f; color: var(--ok); }
+  .badge.bad { background: #4a1520; color: #ff6b6b; }
   .alert-item { display: flex; gap: 8px; align-items: center;
     border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
   .alert-item.acked { opacity: 0.55; }
@@ -412,6 +415,8 @@
   <h1>🚚 Driver Assistant</h1>
   <span id="header-version" class="badge off" title="App version — Settings → Updates">…</span>
   <span id="mode-badge" class="badge dry">DRY RUN</span>
+  <span id="tms-badge" class="badge off" title="Spotter TMS — checking…">TMS</span>
+  <span id="slack-badge" class="badge off" title="Slack — checking…">Slack</span>
   <span class="grow"></span>
   <button class="small ghost" onclick="openKnowledgeBase()" title="Open the 3D knowledge graph full-size in the browser">&#129504; Knowledge Base</button>
   <button class="small ghost" onclick="openAskSession()" title="Open an Ask AI chat session — answers from your knowledge base, and Slack search when the vault does not cover it (read-only). Attach images, text files or PDFs">&#129300; Ask AI</button>
@@ -520,10 +525,23 @@
       </div>
       <div id="spotter-login-form" style="display:none;margin-top:8px">
         <div class="row"><input id="spotter-email" class="grow" type="email" placeholder="your Spotter email"></div>
-        <div class="row" style="margin-top:6px">
-          <input id="spotter-password" class="grow" type="password" placeholder="password (used once, never stored)">
-          <button class="small primary" onclick="spotterLogin()">Sign in</button>
-          <button class="small ghost" onclick="toggleSpotterLogin(false)">Cancel</button>
+        <div id="spotter-pw-step">
+          <div class="row" style="margin-top:6px">
+            <input id="spotter-password" class="grow" type="password" placeholder="password (used once, never stored)">
+            <button class="small primary" onclick="spotterLogin()">Sign in</button>
+            <button class="small ghost" onclick="toggleSpotterLogin(false)">Cancel</button>
+          </div>
+        </div>
+        <div id="spotter-2fa-form" style="display:none;margin-top:6px">
+          <div class="hint" id="spotter-2fa-hint">Spotter sent a 2FA code to your email — enter it below.</div>
+          <div class="row" style="margin-top:6px">
+            <input id="spotter-2fa-code" class="grow" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="2FA code">
+            <button class="small primary" onclick="spotter2faVerify()">Verify</button>
+            <button class="small ghost" onclick="spotter2faResend()">Resend code</button>
+            <button class="small ghost" onclick="spotter2faBack()">Back</button>
+          </div>
+          <label style="font-size:12px;display:block;margin-top:6px"><input type="checkbox" id="spotter-2fa-remember"> Remember this browser</label>
+          <div class="hint" id="spotter-2fa-msg" style="margin-top:6px"></div>
         </div>
         <div class="hint" id="spotter-msg" style="margin-top:6px"></div>
       </div>
@@ -1883,6 +1901,27 @@ function updateModeBadge(dry, postEnabled) {
     b.className = 'badge live';
   }
 }
+
+// ---------- header integration badges (TMS / Slack) ----------
+// Green when the stored token works, red when it needs a sign-in. Backed by
+// /api/integrations/status (cached server-side ~60s). `refresh=true` bypasses
+// the cache — used right after a sign-in so the badge flips immediately.
+async function refreshIntegrations(refresh) {
+  try {
+    const r = await fetch('/api/integrations/status' + (refresh ? '?refresh=1' : ''));
+    const j = await r.json();
+    applyIntegrationBadge('tms-badge', 'TMS', j.spotter);
+    applyIntegrationBadge('slack-badge', 'Slack', j.slack);
+  } catch (e) { /* server unreachable — leave badges as they were */ }
+}
+function applyIntegrationBadge(id, label, info) {
+  const el = $(id);
+  if (!el) return;
+  const ok = !!(info && info.ok);
+  el.textContent = label;
+  el.className = 'badge ' + (ok ? 'ok' : 'bad');
+  el.title = `${label}: ${ok ? 'working' : ((info && info.detail) || 'sign-in required')}`;
+}
 async function saveSlackToken() {
   const t = $('slack-token').value.trim();
   if (!t) return alert('Paste a token first');
@@ -1890,6 +1929,7 @@ async function saveSlackToken() {
     body: JSON.stringify({slack_token: t})});
   $('slack-token').value = '';
   loadSettings();
+  refreshIntegrations(true);   // flip the Slack badge as soon as the token is saved
 }
 async function saveBotToken() {
   const t = $('slack-bot-token').value.trim();
@@ -1960,9 +2000,16 @@ function toggleSpotterLogin(show) {
   if (open) {
     if (_spotterEmailStored && !$('spotter-email').value)
       $('spotter-email').value = _spotterEmailStored;
+    // always start from the password step; clear any stale 2FA challenge
+    _spotterChallenge = null;
+    $('spotter-2fa-form').style.display = 'none';
+    $('spotter-pw-step').style.display = '';
+    $('spotter-msg').textContent = '';
+    $('spotter-2fa-msg').textContent = '';
     $('spotter-password').focus();
   }
 }
+let _spotterChallenge = null;   // {challengeToken, …} from a twoFactorRequired login
 async function spotterLogin() {
   const email = $('spotter-email').value.trim();
   const password = $('spotter-password').value;
@@ -1979,14 +2026,79 @@ async function spotterLogin() {
       $('spotter-password').value = '';
       toggleSpotterLogin(false);
       loadSpotterStatus();
-    } else if (j.twoFactorRequired || j.passwordChangeRequired) {
-      msg.textContent = j.detail || 'Spotter needs extra steps — finish them in the browser, then sign in again.';
+      refreshIntegrations(true);
+    } else if (j.twoFactorRequired) {
+      // Swap to the 2FA step: ask for the code Spotter sent.
+      _spotterChallenge = j;
+      $('spotter-pw-step').style.display = 'none';
+      $('spotter-2fa-form').style.display = '';
+      $('spotter-2fa-code').value = '';
+      $('spotter-2fa-msg').textContent = '';
+      $('spotter-2fa-hint').textContent =
+        `Spotter sent a 2FA code to ${j.email || $('spotter-email').value}. Enter it below.`;
+      $('spotter-2fa-code').focus();
+    } else if (j.passwordChangeRequired) {
+      msg.textContent = j.detail || 'Spotter needs a password change — finish it in the browser, then sign in again.';
     } else {
       msg.textContent = j.error || 'sign-in failed';
     }
   } catch (e) {
     msg.textContent = 'sign-in failed: ' + e;
   }
+}
+async function spotter2faVerify() {
+  const code = $('spotter-2fa-code').value.trim();
+  const msg = $('spotter-2fa-msg');
+  if (!_spotterChallenge || !_spotterChallenge.challengeToken) {
+    msg.textContent = 'challenge expired — press Back and sign in again.'; return;
+  }
+  if (!code) { msg.textContent = 'enter the code'; return; }
+  msg.textContent = 'verifying…';
+  try {
+    const r = await fetch('/api/spotter/2fa/verify', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({challenge_token: _spotterChallenge.challengeToken,
+                            code,
+                            email: $('spotter-email').value.trim(),
+                            remember_browser: $('spotter-2fa-remember').checked})});
+    const j = await r.json();
+    if (j.ok) {
+      $('spotter-msg').textContent = `signed in as ${j.email} — fresh tokens stored.`;
+      $('spotter-password').value = '';
+      _spotterChallenge = null;
+      toggleSpotterLogin(false);
+      loadSpotterStatus();
+      refreshIntegrations(true);
+    } else {
+      msg.textContent = j.error || 'code rejected — try again or resend.';
+    }
+  } catch (e) {
+    msg.textContent = 'verify failed: ' + e;
+  }
+}
+async function spotter2faResend() {
+  const msg = $('spotter-2fa-msg');
+  if (!_spotterChallenge || !_spotterChallenge.challengeToken) {
+    msg.textContent = 'challenge expired — press Back and sign in again.'; return;
+  }
+  msg.textContent = 'sending code…';
+  try {
+    const r = await fetch('/api/spotter/2fa/send', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({challenge_token: _spotterChallenge.challengeToken})});
+    const j = await r.json();
+    msg.textContent = j.ok ? 'code sent — check your email.' : (j.error || 'could not send the code');
+  } catch (e) {
+    msg.textContent = 'resend failed: ' + e;
+  }
+}
+function spotter2faBack() {
+  _spotterChallenge = null;
+  $('spotter-2fa-form').style.display = 'none';
+  $('spotter-pw-step').style.display = '';
+  $('spotter-msg').textContent = '';
+  $('spotter-2fa-msg').textContent = '';
+  $('spotter-password').focus();
 }
 
 async function saveActiveProvider() {
@@ -5871,6 +5983,8 @@ refreshSessionStatus();
 refreshWorkspaceInfo();
 refreshAlerts();
 refreshHubIdentity();
+refreshIntegrations(false);                 // paint the TMS / Slack badges
+setInterval(() => refreshIntegrations(false), 60000);   // keep them fresh
 
 /* ---- draggable splitter between the two main panels ----
    Drag the handle to resize left/right (Windows-style split). The chosen width

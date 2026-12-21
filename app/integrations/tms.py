@@ -171,9 +171,18 @@ class SpotterClient:
         except Exception:
             raise SpotterError(f"login failed (HTTP {r.status_code})")
         if body.get("twoFactorRequired"):
+            # Hand the challenge back to the caller so the UI (or the MCP
+            # agent) can ask for the code and finish with verify_two_factor —
+            # no browser round-trip needed. Spotter's contract: the code goes
+            # to the account's email/SMS, verified via /api/token/2fa/verify/.
             return {"ok": False, "twoFactorRequired": True,
-                    "detail": "the account requires a 2FA code — complete sign-in "
-                              "in the browser and re-seed the token"}
+                    "challengeToken": body.get("challengeToken") or "",
+                    "channels": body.get("channels") or [],
+                    "canAddPhone": bool(body.get("canAddPhone")),
+                    "challengeExpiresIn": body.get("challengeExpiresIn") or 0,
+                    "rememberBrowserDays": body.get("rememberBrowserDays") or 0,
+                    "email": email,
+                    "detail": "enter the 2FA code Spotter sent you"}
         if body.get("passwordChangeRequired"):
             return {"ok": False, "passwordChangeRequired": True,
                     "detail": "the account requires a password change first"}
@@ -183,6 +192,63 @@ class SpotterClient:
                                f"login failed (HTTP {r.status_code})")
         self.save_tokens(access, body.get("refresh") or "", email)
         return {"ok": True, "email": email}
+
+    async def verify_two_factor(self, challenge_token: str, code: str,
+                                remember_browser: bool = False,
+                                email: str = "") -> dict[str, Any]:
+        """Finish a 2FA challenge: verify the code Spotter sent and store the
+        tokens it returns (same {access, refresh} shape as a normal login).
+        Raises SpotterError on an invalid/expired code or challenge."""
+        challenge_token = str(challenge_token or "").strip()
+        code = str(code or "").strip()
+        if not challenge_token or not code:
+            raise SpotterError("challenge token and code are required")
+        async with httpx.AsyncClient(timeout=self.timeout) as cli:
+            r = await cli.post(f"{BASE_URL}/api/token/2fa/verify/",
+                               json={"challengeToken": challenge_token,
+                                     "code": code,
+                                     "rememberBrowser": bool(remember_browser)})
+        try:
+            body = r.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        if r.status_code != 200:
+            detail = str(body.get("detail") or "")
+            if r.status_code in (400, 401):
+                raise SpotterError(detail or
+                                   "invalid or expired code — request a new one")
+            raise SpotterError(detail or f"2FA verify failed (HTTP {r.status_code})")
+        access = body.get("access") or ""
+        if not access:
+            raise SpotterError("2FA verify did not return tokens — try again")
+        self.save_tokens(access, body.get("refresh") or "", str(email or "").strip())
+        return {"ok": True, "email": str(email or "").strip()}
+
+    async def send_two_factor(self, challenge_token: str,
+                              channel: Optional[str] = None,
+                              phone: Optional[str] = None) -> dict[str, Any]:
+        """(Re)send the 2FA code over the account's chosen channel (email or
+        sms). Used by the UI's 'Resend code' button."""
+        challenge_token = str(challenge_token or "").strip()
+        if not challenge_token:
+            raise SpotterError("challenge token is required")
+        payload: dict[str, Any] = {"challengeToken": challenge_token}
+        if channel:
+            payload["channel"] = channel
+        if phone:
+            payload["phone"] = phone
+        async with httpx.AsyncClient(timeout=self.timeout) as cli:
+            r = await cli.post(f"{BASE_URL}/api/token/2fa/send/", json=payload)
+        if r.status_code != 200:
+            try:
+                detail = str((r.json() or {}).get("detail") or "")
+            except Exception:
+                detail = ""
+            raise SpotterError(detail or
+                               f"could not send the code (HTTP {r.status_code})")
+        return {"ok": True}
 
     # ----------------------------------------------------------- requests
 
