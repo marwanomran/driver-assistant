@@ -20,13 +20,16 @@ from app.integrations.tms import SpotterError
 
 # Tolls inside the PAY CYCLE: the runner scopes everything to the cycle the
 # pay run carries — FakeSpotter's payroll rows state payStartDate/payEndDate
-# 2026-12-15..2026-12-21 (Tuesday..Monday) for pay date 2026-12-24 — so
-# fixtures must be dated within it.
-#   TOLL       — driver "111" charged to truck "12211" (ASG: driverAId 111,
-#                contract start 2026-11-01) -> no flag (on-truck, post-start).
-#   TOLL_FLAG  — driver "222" charged to the same truck -> driver_mismatch
-#                (deterministically flagged inside the cycle).
-#   TOLL_OUT   — same as TOLL_FLAG but dated before the cycle: outside it
+# 2026-12-15..2026-12-21 (Tuesday..Monday) for pay date 2026-12-24. Cycle
+# membership follows the POSTING date; the ownership rule follows the EXIT
+# date against the truck's assignment change-log (LOGS below).
+#   TOLL       — driver "111" (Ann) charged to truck "12211"; the log shows
+#                None -> Ann (111) on 2026-11-01 (open window) and the toll
+#                EXITED 2026-12-18 inside it -> no flag.
+#   TOLL_FLAG  — driver "222" (Bob) on the same truck; the log shows
+#                None -> Bob (222) on 2026-12-16 12:00, but the toll EXITED
+#                2026-12-16 10:00 — before his window -> outside_assignment.
+#   TOLL_OUT   — same as TOLL_FLAG but POSTED before the cycle: outside it
 #                -> excluded by scoping even though it would flag.
 _POSTING = datetime(2026, 12, 18, 8, 30, tzinfo=timezone.utc)  # Friday, in cycle
 POSTING = _POSTING.strftime("%Y-%m-%d %H:%M:%S UTC")
@@ -36,18 +39,29 @@ _OUTSIDE = datetime(2026, 12, 10, 8, 30, tzinfo=timezone.utc)  # before the cycl
 OUTSIDE_POSTING = _OUTSIDE.strftime("%Y-%m-%d %H:%M:%S UTC")
 
 TOLL = {"id": "t1", "driverId": "111", "truckId": "12211", "postingDt": POSTING,
-        "exitDt": "", "amount": 47.84, "plaza": "Plaza-E",
-        "licensePlate": "ABC123", "isPending": False}
+        "exitDt": "2026-12-18 07:00:00 UTC", "amount": 47.84, "plaza": "Plaza-E",
+        "licensePlate": "ABC123", "isPending": True}
 TOLL_FLAG = {"id": "t2", "driverId": "222", "truckId": "12211",
-             "postingDt": POSTING, "exitDt": "", "amount": 12.00,
-             "plaza": "Plaza-W", "licensePlate": "DEF456", "isPending": True}
+             "postingDt": POSTING, "exitDt": "2026-12-16 10:00:00 UTC",
+             "amount": 12.00, "plaza": "Plaza-W", "licensePlate": "DEF456",
+             "isPending": True}
 TOLL_OUT = {"id": "t9", "driverId": "222", "truckId": "12211",
-            "postingDt": OUTSIDE_POSTING, "exitDt": "", "amount": 12.00,
-            "plaza": "Plaza-X", "licensePlate": "XYZ999", "isPending": True}
+            "postingDt": OUTSIDE_POSTING, "exitDt": "2026-12-16 10:00:00 UTC",
+            "amount": 12.00, "plaza": "Plaza-X", "licensePlate": "XYZ999",
+            "isPending": True}
 ASG = {"id": "12211", "unitId": "SET-C201", "truckProfileId": "3283",
        "driverAId": "111", "driverAFullName": "Ann",
        "driverAContractStart": "2026-11-01",
        "driverBId": "", "driverBFullName": ""}
+
+# Assignment change-log (module=assignments) for truck 12211 / SET-C201:
+# Ann on since 2026-11-01 (open window); Bob on since 2026-12-16 12:00.
+LOGS = [
+    {"id": 1, "createdDt": "2026-11-01T00:00:00Z",
+     "diff": {"driverA": {"prev": "None", "new": "Ann (111)"}}},
+    {"id": 2, "createdDt": "2026-12-16T12:00:00Z",
+     "diff": {"driverA": {"prev": "None", "new": "Bob (222)"}}},
+]
 
 # Pay-run driver rows (the UI's driver table): per-driver toll totals (the
 # report's headline) and the cycle they run under.
@@ -67,7 +81,8 @@ class FakeSpotter:
                  asg_exc=None, companies=None, contracts=(),
                  original=(22, "Chaura"), tolls_by_company=None,
                  calc_exc_for=None, payroll_rows=None,
-                 payroll_by_company=None):
+                 payroll_by_company=None, change_logs=None,
+                 change_logs_exc=None):
         self.tolls_rows = list(tolls_rows)
         self.asg_rows = list(asg_rows)
         self.calc_exc = calc_exc
@@ -84,6 +99,11 @@ class FakeSpotter:
         self.payroll_rows = (PAYROLL if payroll_rows is None
                             else list(payroll_rows))
         self.payroll_by_company = payroll_by_company
+        # Assignment change-log seam: None -> the default LOGS fixture;
+        # a list -> those rows; change_logs_exc -> raise (truck logs unreadable).
+        self.change_logs = change_logs
+        self.change_logs_exc = change_logs_exc
+        self.log_calls = []
 
     async def user(self):
         return {"currentCompany": {"id": self.original[0],
@@ -127,6 +147,14 @@ class FakeSpotter:
         if self.asg_exc:
             raise self.asg_exc
         return self.asg_rows
+
+    async def assignment_change_logs(self, unit, since="", max_pages=15):
+        self.log_calls.append(unit)
+        if self.change_logs_exc:
+            raise self.change_logs_exc
+        if self.change_logs is None:
+            return list(LOGS)
+        return list(self.change_logs)
 
 
 def _chat(result=None, exc=None, calls=None):
@@ -218,7 +246,7 @@ def test_run_check_happy_path(wired, monkeypatch):
     assert t["summary"]["drivers"] == {"checked": 2, "clean": 0,
                                        "flagged": 1}
     assert t["summary"]["flags"] == 1
-    assert t["summary"]["by_rule"]["driver_mismatch"] == 1
+    assert t["summary"]["by_rule"]["outside_assignment"] == 1
     assert t["summary"]["flag_amount"] == 12.00
     assert t["report"]["cycle"] == {"start": CYCLE_START, "end": CYCLE_END}
     assert t["report"]["ai"]  # AI final text recorded
@@ -227,8 +255,11 @@ def test_run_check_happy_path(wired, monkeypatch):
 
     flags = db.task_flags(tid)
     assert len(flags) == 1
-    assert flags[0]["rule"] == "driver_mismatch"
+    assert flags[0]["rule"] == "outside_assignment"
+    assert "SET-C201" in flags[0]["detail"]   # the unit is the proof
     assert flags[0]["company"] == "Chaura"   # single-company tag
+    # the truck's assignment change-log fetched exactly once
+    assert fake.log_calls == ["SET-C201"]
 
     alerts = _alerts()
     assert len(alerts) == 1
@@ -269,6 +300,46 @@ def test_run_check_scopes_to_pay_cycle(wired, monkeypatch):
     assert t["report"]["cycle"] == {"start": CYCLE_START, "end": CYCLE_END}
     ids = [f["toll_id"] for f in db.task_flags(tid)]
     assert ids == ["t2"]            # the outside-cycle mismatch (t9) is excluded
+
+
+def test_run_check_unchecked_when_no_assignment_log(wired, monkeypatch):
+    """A driver with tolls whose truck has NO assignment change-log is
+    UNCHECKED: reported as a count, never flagged, never guessed (no
+    contract-start fallback)."""
+    fake = FakeSpotter(tolls_rows=[TOLL], asg_rows=[ASG], change_logs=[])
+    monkeypatch.setattr(tms, "SpotterClient", lambda: fake)
+    monkeypatch.setattr("app.knowledge_agent.run_chat",
+                        _chat(result={"final": "clean"}))
+
+    tid = db.create_task("toll_check", 0)
+    asyncio.run(toll_check.run_check(tid))
+
+    t = db.get_task(tid)
+    assert t["status"] == "done"
+    assert t["summary"]["flags"] == 0
+    assert t["summary"]["unchecked"] == 1
+    assert t["summary"]["drivers"]["flagged"] == 0
+    ud = t["report"]["unchecked_drivers"]
+    assert len(ud) == 1 and ud[0]["name"] == "Ann"
+    assert db.task_flags(tid) == []
+
+
+def test_run_check_change_log_failure_keeps_rows_unchecked(wired, monkeypatch):
+    """A truck whose change logs cannot be read: the company still completes;
+    its tolls stay unchecked (no windows) instead of failing the task."""
+    fake = FakeSpotter(tolls_rows=[TOLL], asg_rows=[ASG],
+                       change_logs_exc=SpotterError("logs unavailable"))
+    monkeypatch.setattr(tms, "SpotterClient", lambda: fake)
+    monkeypatch.setattr("app.knowledge_agent.run_chat",
+                        _chat(result={"final": "clean"}))
+
+    tid = db.create_task("toll_check", 0)
+    asyncio.run(toll_check.run_check(tid))
+
+    t = db.get_task(tid)
+    assert t["status"] == "done"
+    assert t["summary"]["flags"] == 0
+    assert t["summary"]["unchecked"] == 1
 
 
 def test_cycle_bounds_from_payroll_rows():
@@ -364,8 +435,9 @@ def test_run_check_decision_provider_skips_ai(wired, monkeypatch):
     assert t["summary"]["flags"] == 1     # deterministic part still runs
 
 
-# A third company's in-cycle toll: driver "333" charged to the same truck
-# (ASG: driverAId 111) -> driver_mismatch for 333 inside the cycle.
+# A third company's in-cycle toll: driver "333" charged to the same truck.
+# No assignment record exists for 333 (and no exit date) -> UNCHECKED, never
+# flagged: the report counts it instead of guessing.
 TOLL_C3 = {"id": "t3", "driverId": "333", "truckId": "12211",
            "postingDt": POSTING, "exitDt": "", "amount": 20.00,
            "plaza": "Plaza-N", "licensePlate": "GHI789", "isPending": True}
@@ -406,32 +478,40 @@ def test_run_check_covers_all_companies_and_restores(wired, monkeypatch):
     # both companies visited in order, then the original restored
     assert fake.switches == [22, 3, 3]
     assert fake.current_id == 3
-    # grand totals across companies: 2 + 1 tolls, 1 + 1 flags
+    # grand totals across companies: 2 + 1 tolls; only t2 flags (t3 is
+    # unchecked — no assignment record for 333)
     assert s["tolls"] == 3
     assert s["total_amount"] == 79.84
     assert s["driver_toll_total"] == 79.84
-    assert s["flags"] == 2
-    assert s["flag_amount"] == 32.00
+    assert s["flags"] == 1
+    assert s["flag_amount"] == 12.00
+    assert s["unchecked"] == 1
     assert [c["name"] for c in s["companies"]] == ["Chaura", "EB Infinity"]
     # driver picture from the pay runs: Chaura Ann+Bob tolls, Cara clean;
-    # EB Infinity 333 tolls; 222 and 333 carry the mismatch flags
-    assert s["drivers"] == {"checked": 3, "clean": 1, "flagged": 2}
+    # EB Infinity 333 tolls; only 222 carries a flag
+    assert s["drivers"] == {"checked": 3, "clean": 1, "flagged": 1}
     fd = {d["name"]: d for d in t["report"]["flagged_drivers"]}
     assert fd["Bob"]["company"] == "Chaura"          # pay-run name resolved
     assert fd["Bob"]["flags"] == 1
-    assert fd["driver #333"]["company"] == "EB Infinity"
+    assert "driver #333" not in fd                   # unchecked, not flagged
+    ud = {d["name"]: d for d in t["report"]["unchecked_drivers"]}
+    assert ud["driver #333"]["company"] == "EB Infinity"
+    assert ud["driver #333"]["tolls"] == 1
     assert t["report"]["clean_drivers"] == ["Cara"]  # zero-toll driver on the run
     cb = {c["name"]: c for c in s["companies"]}
     assert cb["Chaura"]["payroll"]["toll_total"] == 59.84
     assert cb["EB Infinity"]["payroll"]["toll_total"] == 20.00
+    assert cb["Chaura"]["unchecked"] == 0
+    assert cb["EB Infinity"]["unchecked"] == 1
     # flags tagged with the company that produced them
     by_company = {}
     for f in db.task_flags(tid):
         by_company.setdefault(f["company"], []).append(f["toll_id"])
-    assert by_company == {"Chaura": ["t2"], "EB Infinity": ["t3"]}
-    # the alert body carries the driver picture
+    assert by_company == {"Chaura": ["t2"]}
+    # the alert body carries the driver picture and the unchecked count
     alerts = _alerts()
-    assert "with potential issues" in alerts[0]["body"]
+    assert "paying for tolls they did not drive" in alerts[0]["body"]
+    assert "1 toll unchecked" in alerts[0]["body"]
 
 
 def test_run_check_company_failure_does_not_sink_others(wired, monkeypatch):

@@ -104,7 +104,7 @@ _SCHEMA_SQL = """        CREATE TABLE IF NOT EXISTS settings (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             task_id TEXT NOT NULL,
             toll_id TEXT NOT NULL,
-            rule TEXT NOT NULL,         -- unattributed | driver_mismatch | pre_assignment
+            rule TEXT NOT NULL,         -- unattributed | outside_assignment
             driver_name TEXT NOT NULL DEFAULT '',
             driver_id TEXT NOT NULL DEFAULT '',
             license_plate TEXT NOT NULL DEFAULT '',

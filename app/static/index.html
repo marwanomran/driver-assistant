@@ -5486,7 +5486,8 @@ function taskBubbleHtml(t) {
   if (t.status === 'running') sub = 'running…';
   else if (s.tolls !== undefined) {
     sub = 'cycle ' + (s.cycle_start || '?') + ' → ' + (s.cycle_end || '?')
-        + ' · ' + s.tolls + ' tolls · ' + (s.flags || 0) + ' not owed';
+        + ' · ' + s.tolls + ' tolls · ' + (s.flags || 0) + ' flagged'
+        + (s.unchecked ? ' · ' + s.unchecked + ' unchecked' : '');
   } else sub = tollTaskLabel(t).replace('Toll Ownership Check — ', '');
   if (t.error) sub += ' — ' + t.error;
   return '<div class="bubble" style="cursor:pointer;border-left-color:var(--warn)" '
@@ -5557,8 +5558,7 @@ function loadHistory() { return Promise.all([loadDecisions(), loadTollTasks()]);
 
 const TOLL_RULE_LABEL = {
   unattributed: 'No driver or truck attribution',
-  driver_mismatch: 'Charged to a driver not on the truck',
-  pre_assignment: 'Before the driver\'s contract start',
+  outside_assignment: 'Toll exited outside the driver\'s assignment',
 };
 let _tollTaskId = '';    // task currently open in the modal ('' = none)
 let _tollPoll = null;    // interval id while watching a running task
@@ -5678,7 +5678,7 @@ async function refreshTollTask() {
   else if (s.pay_date) head = 'Pay date ' + escapeHtml(s.pay_date);
   else head = 'Last ' + escapeHtml(String(t.window_days || '?')) + ' days';
   wk.innerHTML = head;
-  // Stat cards: per-driver toll total + cycle rows, and the not-owed subset
+  // Stat cards: per-driver toll total + cycle rows, and the flagged subset
   // up front; the rule breakdown sits under them as chips.
   let statsHtml = '';
   if (t.error) {
@@ -5700,14 +5700,17 @@ async function refreshTollTask() {
     if (s.flags !== undefined) {
       const cls = s.flags ? 'stat hot' : 'stat good';
       cards.push('<div class="' + cls + '"><div class="n">' + s.flags + '</div>'
-               + '<div class="l">not owed by current drivers</div></div>');
+               + '<div class="l">tolls exited outside assignment</div></div>');
       if (s.flag_amount !== undefined)
         cards.push('<div class="' + cls + '"><div class="n">$'
                  + Number(s.flag_amount).toFixed(2) + '</div>'
-                 + '<div class="l">not owed amount</div></div>');
+                 + '<div class="l">flagged amount</div></div>');
     }
-    // Driver picture: who was checked this run, who is clean, who has
-    // potential issues — a zero-toll run still reads meaningfully.
+    if (s.unchecked)
+      cards.push('<div class="stat"><div class="n">' + s.unchecked + '</div>'
+               + '<div class="l">tolls unchecked (no assignment record)</div></div>');
+    // Driver picture: who was checked this run, who is clean, who pays
+    // for tolls they did not drive — a zero-toll run still reads meaningfully.
     const dv = s.drivers || {};
     if (dv.checked !== undefined) {
       cards.push('<div class="stat"><div class="n">' + dv.checked + '</div>'
@@ -5716,7 +5719,7 @@ async function refreshTollTask() {
                + '<div class="l">drivers clean</div></div>');
       cards.push('<div class="stat' + (dv.flagged ? ' hot' : '') + '">'
                + '<div class="n">' + dv.flagged + '</div>'
-               + '<div class="l">drivers with potential issues</div></div>');
+               + '<div class="l">drivers paying for tolls they did not drive</div></div>');
     }
     if (cards.length)
       statsHtml = '<div class="stat-row">' + cards.join('') + '</div>';
@@ -5753,8 +5756,8 @@ async function refreshTollTask() {
   // details — grouped per company when the task covered several MCs.
   const fd = rep.flagged_drivers || [];
   if (fd.length) {
-    flagsHtml += '<div class="hint" style="margin:8px 0 6px"><b>Drivers with '
-              + 'potential issues</b></div>';
+    flagsHtml += '<div class="hint" style="margin:8px 0 6px"><b>Drivers '
+              + 'paying for tolls they did not drive</b></div>';
     flagsHtml += fd.map(d => {
       const rules = (d.rules || []).map(k => TOLL_RULE_LABEL[k] || k).join(', ');
       return '<div class="alert-item"><div class="grow">'
@@ -5770,9 +5773,15 @@ async function refreshTollTask() {
   if (cd.length)
     flagsHtml += '<div class="hint" style="margin:6px 0">Clean this run: '
               + cd.map(n => escapeHtml(n)).join(', ') + '</div>';
+  const ud = rep.unchecked_drivers || [];
+  if (ud.length)
+    flagsHtml += '<div class="hint" style="margin:6px 0">Unchecked (no '
+               + 'assignment record): '
+               + ud.map(d => escapeHtml(d.name || d.driver_id)).join(', ')
+               + '</div>';
   if (flags.length || s.flags !== undefined)
-    flagsHtml += '<div class="hint" style="margin:8px 0 6px"><b>Not owed by '
-              + 'current drivers'
+    flagsHtml += '<div class="hint" style="margin:8px 0 6px"><b>Tolls exited '
+              + 'outside assignment'
               + (s.flag_amount !== undefined
                   ? ' &mdash; $' + Number(s.flag_amount).toFixed(2) : '')
               + '</b></div>';
@@ -5785,7 +5794,7 @@ async function refreshTollTask() {
                  + escapeHtml(cb.name) + '</b> &mdash; ' + cbd.checked
                  + ' drivers with tolls ($' + Number(cbp.toll_total || 0).toFixed(2)
                  + ' attributed) · ' + cbd.clean + ' clean / ' + cbd.flagged
-                 + ' flagged</div>';
+                 + ' flagged' + (cb.unchecked ? ' / ' + cb.unchecked + ' unchecked' : '') + '</div>';
       const tdl = cbp.toll_drivers || [];
       if (tdl.length)
         flagsHtml += tdl.map(d => '<div class="alert-item"><div class="grow">'

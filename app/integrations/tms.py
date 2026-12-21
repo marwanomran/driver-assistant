@@ -663,6 +663,49 @@ class SpotterClient:
         return {"count": data.get("count") if isinstance(data, dict) else len(rows or []),
                 "returned": len(rows or []), "entries": rows or []}
 
+    async def assignment_change_logs(self, unit: str, since: str = "",
+                                     max_pages: int = 15) -> list[dict]:
+        """Full assignment change-log history for ONE unit (SET-XXXX),
+        oldest first. The change-logs endpoint filters server-side by
+        `module=assignments` and a substring `search` ("SET-XXXX (" pins the
+        unit); 100 rows per page. Walks back with `created_dt__lte` (a
+        one-day overlap, deduped by id) until the `since` horizon, a short/
+        empty page or `max_pages` pages. Raw API rows: {id, createdDt,
+        diff: {field: {prev, new}}}. Never raises over an unreadable truck —
+        callers treat [] as 'no assignment record' (unchecked)."""
+        needle = str(unit or "").strip()
+        if not needle:
+            raise SpotterError("unit is required")
+        params: dict[str, Any] = {"module": "assignments",
+                                  "search": f"{needle} (",
+                                  "pageSize": 100}
+        if since:
+            params["created_dt__gte"] = f"{since}T00:00:00.000000-05:00"
+        seen: set = set()
+        out: list[dict] = []
+        oldest_day = ""
+        for _ in range(max(1, min(int(max_pages), 50))):
+            if oldest_day:
+                params["created_dt__lte"] = f"{oldest_day}T00:00:00.000000-05:00"
+            data = await self.get("api/v0.0.2/change-logs/", params=params)
+            rows = data.get("results") if isinstance(data, dict) else data
+            rows = [r for r in (rows or []) if isinstance(r, dict)]
+            if not rows:
+                break
+            fresh = [r for r in rows if str(r.get("id")) not in seen]
+            if not fresh:
+                break
+            seen.update(str(r.get("id")) for r in rows)
+            out.extend(fresh)
+            days = sorted(str(r.get("createdDt") or "")[:10] for r in rows
+                          if r.get("createdDt"))
+            if days and (not oldest_day or days[0] < oldest_day):
+                oldest_day = days[0]
+            if len(rows) < 100:
+                break
+        out.sort(key=lambda r: str(r.get("createdDt") or ""))
+        return out
+
     # ------------------------------------------------------------ health
 
     async def status(self) -> dict[str, Any]:

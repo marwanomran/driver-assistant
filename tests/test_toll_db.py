@@ -54,13 +54,13 @@ def test_add_flags_dedupes_per_rule(fresh_db):
     _init(fresh_db)
     tid = db.create_task("toll_check")
     dup = dict(FLAG)
-    other = dict(FLAG, toll_id="2", rule="driver_mismatch")
+    other = dict(FLAG, toll_id="2", rule="outside_assignment")
     n = db.add_flags(tid, [FLAG, dup, other])
     assert n == 2
     rows = db.task_flags(tid)
     assert len(rows) == 2
     assert rows[0]["amount"] == 12.5
-    assert {r["rule"] for r in rows} == {"unattributed", "driver_mismatch"}
+    assert {r["rule"] for r in rows} == {"unattributed", "outside_assignment"}
 
 
 def test_running_task_guard(fresh_db):
