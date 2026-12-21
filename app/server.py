@@ -193,6 +193,11 @@ async def _autofill_driver_rep_name():
         name = await _detect_driver_rep_name()
         if not name:
             return
+        # Re-check AFTER the detection await: a manual Save during the
+        # detection window must not be overwritten. set_setting is sync, so
+        # no other coroutine can interleave between this check and the write.
+        if str(db.get_setting("driver_rep_name", "") or "").strip():
+            return
         db.set_setting("driver_rep_name", name)
         await feed.publish(
             "settings",

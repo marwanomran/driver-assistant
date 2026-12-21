@@ -52,6 +52,17 @@ MARWAN_SYSTEM_PROMPT = DEFAULT_SYSTEM_PROMPT.replace(
     'representative", "my rep").',
     '   - Any mention of "Marwan".')
 
+# Drift guard: the swap above is a silent str.replace — if the source bullet
+# is ever reworded without updating the swap target, the anchor silently
+# equals DEFAULT_SYSTEM_PROMPT and v4.0.0 installs stop migrating. Fail
+# loudly at import instead (launchers run plain python, no -O).
+assert (
+    MARWAN_SYSTEM_PROMPT != DEFAULT_SYSTEM_PROMPT
+    and "Marwan" in MARWAN_SYSTEM_PROMPT
+    and "Marwan" not in DEFAULT_SYSTEM_PROMPT
+), ("MARWAN_SYSTEM_PROMPT anchor drifted from DEFAULT_SYSTEM_PROMPT — "
+    "update the swap target above so v4.0.0 installs keep migrating")
+
 
 DEFAULT_THREAD_PROMPT = """You are a trucking dispatch assistant. You are shown one Slack message that needed attention, followed by the other messages in its thread, plus any newer top-level messages posted in the channel after it, as read 10 minutes after the message was posted.
 
@@ -413,6 +424,16 @@ MARWAN_DECISION_QUESTIONS = {
     "query_type": DEFAULT_DECISION_QUESTIONS["query_type"],
     "urgency": DEFAULT_DECISION_QUESTIONS["urgency"],
 }
+
+# Drift guard for BOTH rep-mention anchors (wait_10_minutes' replace can
+# no-op unnoticed — the migration test only pins alert_now's text).
+assert (
+    MARWAN_DECISION_QUESTIONS["wait_10_minutes"]["instructions"]
+    != DEFAULT_DECISION_QUESTIONS["wait_10_minutes"]["instructions"]
+    and MARWAN_DECISION_QUESTIONS["alert_now"]["instructions"]
+    != DEFAULT_DECISION_QUESTIONS["alert_now"]["instructions"]
+), ("MARWAN_DECISION_QUESTIONS anchors drifted from DEFAULT_DECISION_QUESTIONS — "
+    "update _MENTION_RULE so v4.0.0 installs keep migrating")
 
 DEFAULT_THREAD_DECISIONS = {
     "resolved": {
