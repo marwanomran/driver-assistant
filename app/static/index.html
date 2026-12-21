@@ -297,8 +297,6 @@
   #tasks-menu.open { display: block; }
   #tasks-menu .tmi { padding: 8px 10px; border-radius: 7px; cursor: pointer; }
   #tasks-menu .tmi:hover { background: var(--panel2); }
-  #tasks-menu .tsec { padding: 6px 10px 2px; font-size: 11px; color: var(--muted);
-                      text-transform: uppercase; letter-spacing: .05em; }
   /* Ask AI chat session: TWO panes — thoughts & steps on the left, the
      conversation on the right. Both resizable: drag the splitter between the
      panes, or resize the whole window by the corner grip. The grip runs its
@@ -450,7 +448,7 @@
   <span id="slack-badge" class="badge off" title="Slack — checking…">Slack</span>
   <span class="grow"></span>
   <span id="tasks-wrap">
-    <button class="small ghost" id="tasks-btn" onclick="toggleTasksMenu(event)" title="Background tasks — Check Tolls and more">&#128203; Tasks</button>
+    <button class="small ghost" id="tasks-btn" onclick="toggleTasksMenu(event)" title="Start a Check Tolls task — past runs are in the History tab">&#128203; Tasks</button>
     <div id="tasks-menu"></div>
   </span>
   <button class="small ghost" onclick="openKnowledgeBase()" title="Open the 3D knowledge graph full-size in the browser">&#129504; Knowledge Base</button>
@@ -5749,7 +5747,9 @@ function closeTasksMenu() {
   if (menu) menu.classList.remove('open');
 }
 
-async function toggleTasksMenu(ev) {
+// The Tasks menu is just the quick start: past runs live in the History tab
+// as task cards (merged feed) — no duplicate list here.
+function toggleTasksMenu(ev) {
   if (ev) ev.stopPropagation();
   const menu = $('tasks-menu');
   if (!menu) return;
@@ -5757,30 +5757,9 @@ async function toggleTasksMenu(ev) {
   menu.classList.add('open');
   menu.innerHTML =
     '<div class="tmi" onclick="closeTasksMenu(); openTollCheck();">'
-    + '&#65291; Start a new toll check&hellip;</div>';
-  try {
-    const r = await fetch('/api/tolls/check/tasks');
-    const j = await r.json();
-    const tasks = j.tasks || [];
-    menu.innerHTML += '<div class="tsec">Check Tolls</div>';
-    if (!tasks.length) {
-      menu.innerHTML += '<div class="hint" style="padding:4px 10px">'
-                      + 'No checks yet &mdash; start one above.</div>';
-      return;
-    }
-    menu.innerHTML += tasks.map(t => {
-      const when = new Date((t.started_at || 0) * 1000).toLocaleString();
-      return '<div class="tmi" onclick="closeTasksMenu(); openTollTask(\''
-           + escapeHtml(t.id) + '\')">'
-           + '<div>' + tollStatusIcon(t.status) + ' '
-           + escapeHtml(tollTaskLabel(t)) + ' &middot; '
-           + escapeHtml(t.status) + '</div>'
-           + '<div class="hint">' + escapeHtml(when) + '</div></div>';
-    }).join('');
-  } catch (e) {
-    menu.innerHTML += '<div class="hint" style="padding:4px 10px">'
-                    + 'Could not load tasks: ' + escapeHtml(String(e)) + '</div>';
-  }
+    + '&#65291; Start a new toll check&hellip;</div>'
+    + '<div class="hint" style="padding:4px 10px">Past runs are in the '
+    + 'History tab as task cards.</div>';
 }
 
 // Outside-click / Escape closing for the Tasks menu.
