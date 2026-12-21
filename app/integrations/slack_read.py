@@ -185,7 +185,14 @@ class SlackReadOnlyClient:
             return await self._call_method(c, "users.info", {"user": user_id})
 
     async def list_channels(self) -> list[dict]:
-        """List all public+private channels the token can see.
+        """List the PRIVATE channels the token can see (needs groups:read).
+
+        Driver channels are always private, so we enumerate ONLY private
+        channels. This is also a completeness fix: asking for
+        public+private together makes Slack paginate this workspace in tiny
+        pages (~10-40 per page) that hit the _MAX_PAGES cap long before
+        reaching the private driver channels, whereas a private-only listing
+        returns them all in a single page.
 
         Page-capped (_MAX_PAGES) so a large workspace — or a cursor that never
         clears — can never spin forever; each page is also deadline-capped via
@@ -194,7 +201,7 @@ class SlackReadOnlyClient:
         out, cursor = [], ""
         async with httpx.AsyncClient(timeout=20) as c:
             for _page in range(_MAX_PAGES):
-                params = {"limit": 200, "types": "public_channel,private_channel",
+                params = {"limit": 200, "types": "private_channel",
                           "exclude_archived": True}
                 if cursor:
                     params["cursor"] = cursor

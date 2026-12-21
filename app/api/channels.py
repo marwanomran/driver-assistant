@@ -224,12 +224,12 @@ def _merge_imported(channels: list[dict]) -> tuple[list[dict], int]:
     """Add channels the browser-page scrape saw that conversations.list did
     NOT return, deduped by id (token entries win on duplicates).
 
-    Why this is needed: a user token without groups:read lists PUBLIC channels
-    only. Private driver channels — the 5-digit-named ones that matter — are
-    invisible to conversations.list even though the user is a member and the
-    token can read them by ID. The desktop login helper scrapes the signed-in
-    sidebar, which DOES include them, so merging fills the gap. Returns
-    (merged_list, added_count) so callers can report how many were filled in.
+    Why this is needed: the token's private-channel listing is the primary
+    source, but it can come back empty or incomplete (a token without
+    groups:read, a rate limit, or a timeout). The desktop login helper
+    scrapes the signed-in sidebar — which includes private driver channels —
+    so merging fills any gap the token listing left. Returns (merged_list,
+    added_count) so callers can report how many were filled in.
     """
     rec = db.get_setting("imported_channels") or {}
     seen = {c.get("id") for c in channels}
@@ -315,9 +315,8 @@ async def list_all_channels():
                        for c in chans]),
                   "via": "browser-session" if client.used_session else "token"}
         if added:
-            result["note"] = (f"{added} channel(s) — including private ones the "
-                              "token cannot list — came from your signed-in "
-                              "Slack page.")
+            result["note"] = (f"{added} additional channel(s) came from your "
+                              "signed-in Slack page (not returned by the token).")
         return result
     except Exception as e:
         fb = _imported_channel_fallback()
