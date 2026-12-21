@@ -1,10 +1,13 @@
-"""Check Tolls matching rules (TDD cycle 2): pure `flag_tolls` logic.
+"""Check Tolls matching rules (calculator era): pure `flag_tolls` logic.
 
-Row shapes mirror the LIVE Spotter API (verified by probe): tolls carry
-driverId/driverName/truckId/exitDt/postingDt/amount/isPending; assignments
-carry unitId/id/truckProfileId/driverAId/driverBId/driverAContractStart with
-string values ("None" for unset). Three rules: unattributed, driver_mismatch,
-pre_assignment — plus the 30-day window filter and pending-toll skip.
+Row shapes mirror the LIVE Spotter calculator API (verified by probe): toll
+rows carry driverId/truckId/postingDt/exitDt/amount/plaza/licensePlate/
+isPending (numeric amounts, no driverName); assignment rows carry
+unitId/driverAId/driverBId/driverAFullName/driverAContractStart with string
+values ("None" for unset). Rules answer one question — what does the CURRENT
+driver not owe: driver_mismatch, pre_assignment, unattributed (stuck rows
+only, after a grace period). Pending tolls are NOT skipped: they are exactly
+the charges the coming payroll run will pay out.
 """
 from datetime import datetime, timedelta, timezone
 
@@ -13,13 +16,12 @@ from app.engine.toll_check import flag_tolls, parse_spotter_dt
 NOW = datetime(2026, 12, 21, 12, 0, 0, tzinfo=timezone.utc)
 
 
-def _toll(tid="t1", driver_id="111", driver_name="Ann", truck_id="700",
+def _toll(tid="t1", driver_id="111", truck_id="700",
           posting="2026-12-10 08:00:00 UTC", exit="2026-12-09 20:00:00 UTC",
-          amount="47.84", plaza="Plaza-E", plate="ABC123", is_pending=""):
-    return {"id": tid, "driverId": driver_id, "driverName": driver_name,
-            "truckId": truck_id, "postingDt": posting, "exitDt": exit,
-            "amount": amount, "plaza": plaza, "licensePlate": plate,
-            "isPending": is_pending}
+          amount=47.84, plaza="Plaza-E", plate="ABC123", is_pending=False):
+    return {"id": tid, "driverId": driver_id, "truckId": truck_id,
+            "postingDt": posting, "exitDt": exit, "amount": amount,
+            "plaza": plaza, "licensePlate": plate, "isPending": is_pending}
 
 
 def _asg(unit="SET-C201", asg_id="12211", profile="3283", a_id="111",
@@ -48,12 +50,60 @@ def test_parse_spotter_dt_handles_live_formats():
 def test_clean_toll_no_flag():
     tolls = [_toll(truck_id="SET-C201")]   # truck resolves to the assignment
     asgs = [_asg()]
-    assert flag_tolls(tolls, asgs, 30, NOW) == []
+    assert flag_tolls(tolls, asgs, NOW) == []
 
 
-def test_unattributed_flag():
-    tolls = [_toll(driver_id="", driver_name="")]
-    flags = flag_tolls(tolls, [_asg()], 30, NOW)
+def test_driver_mismatch_flag():
+    # Eve's toll on a unit assigned to Ann (A) and Bob (B).
+    tolls = [_toll(driver_id="999", truck_id="SET-C201")]
+    asgs = [_asg(a_id="111", a_name="Ann", b_id="222", b_name="Bob")]
+    flags = flag_tolls(tolls, asgs, NOW)
+    rules = {f["rule"] for f in flags}
+    assert rules == {"driver_mismatch"}
+    detail = flags[0]["detail"]
+    assert "SET-C201" in detail and "Ann" in detail and "999" in detail
+
+
+def test_pre_assignment_flag():
+    # Ann is A on the unit, but the toll predates her contract start.
+    early = "2026-10-20 12:00:00 UTC"
+    tolls = [_toll(driver_id="111", truck_id="SET-C201",
+                   posting=early, exit=early)]
+    asgs = [_asg(a_id="111", a_name="Ann", a_start="2026-11-01")]
+    flags = flag_tolls(tolls, asgs, NOW)
+    rules = {f["rule"] for f in flags}
+    assert rules == {"pre_assignment"}
+    assert "2026-11-01" in flags[0]["detail"]
+
+
+def test_pre_assignment_only_checks_the_tolls_own_unit():
+    # Ann is A on BOTH units, but unit X's contract is early. A toll on X
+    # dated between the two contract starts must NOT flag — the old rule
+    # compared against every assignment of the driver (107 false flags).
+    early = "2026-10-20 12:00:00 UTC"
+    tolls = [_toll(driver_id="111", truck_id="SET-X",
+                   posting=early, exit=early)]
+    asgs = [_asg(unit="SET-X", asg_id="1", profile="10", a_id="111",
+                 a_name="Ann", a_start="2026-01-01"),
+            _asg(unit="SET-Y", asg_id="2", profile="20", a_id="111",
+                 a_name="Ann", a_start="2026-12-01")]
+    assert flag_tolls(tolls, asgs, NOW) == []
+
+
+def test_pre_assignment_needs_a_contract_start():
+    # Driver on the unit but no contract start recorded -> un-verifiable.
+    early = "2026-10-20 12:00:00 UTC"
+    tolls = [_toll(driver_id="111", truck_id="SET-C201",
+                   posting=early, exit=early)]
+    asg = _asg(a_start="")
+    assert flag_tolls(tolls, [asg], NOW) == []
+
+
+def test_unattributed_flag_after_grace():
+    # No driver AND no truck, posted 50 days ago -> stuck, flag it.
+    tolls = [_toll(driver_id="", truck_id="", exit="",
+                   posting="2026-11-01 08:00:00 UTC")]
+    flags = flag_tolls(tolls, [_asg()], NOW)
     assert len(flags) == 1
     f = flags[0]
     assert f["rule"] == "unattributed"
@@ -63,77 +113,69 @@ def test_unattributed_flag():
     assert f["detail"]
 
 
-def test_pending_toll_is_skipped():
-    tolls = [_toll(driver_id="", driver_name="", is_pending="True")]
-    assert flag_tolls(tolls, [_asg()], 30, NOW) == []
+def test_fresh_unattributed_is_graced():
+    # Posted 1 day ago — Spotter matches fresh tolls asynchronously; too
+    # early to call it unattributed (the 53-flag noise of the old run).
+    fresh = (NOW - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S UTC")
+    tolls = [_toll(driver_id="", truck_id="", exit="", posting=fresh)]
+    assert flag_tolls(tolls, [_asg()], NOW) == []
 
 
-def test_driver_mismatch_flag():
-    # Eve's toll on a unit assigned to Ann (A) and Bob (B).
-    tolls = [_toll(driver_id="999", driver_name="Eve", truck_id="SET-C201")]
-    asgs = [_asg(a_id="111", a_name="Ann", b_id="222", b_name="Bob")]
-    flags = flag_tolls(tolls, asgs, 30, NOW)
-    rules = {f["rule"] for f in flags}
-    assert rules == {"driver_mismatch"}
-    detail = flags[0]["detail"]
-    assert "SET-C201" in detail and "Eve" in detail
-
-
-def test_pre_assignment_flag():
-    # Ann is A on the unit, but the toll predates her contract start.
-    tolls = [_toll(driver_id="111", driver_name="Ann", truck_id="SET-C201",
-                   exit="2026-10-20 12:00:00 UTC")]
-    asgs = [_asg(a_id="111", a_name="Ann", a_start="2026-11-01")]
-    flags = flag_tolls(tolls, asgs, 90, NOW)
-    rules = {f["rule"] for f in flags}
-    assert rules == {"pre_assignment"}
-    assert "2026-11-01" in flags[0]["detail"] or "contract" in flags[0]["detail"]
-
-
-def test_window_filter_excludes_old_tolls():
-    # 92 days back — outside the 30-day window even though unattributed.
-    tolls = [_toll(driver_id="", driver_name="",
-                   exit="2026-09-20 10:00:00 UTC",
-                   posting="2026-09-21 10:00:00 UTC")]
-    assert flag_tolls(tolls, [_asg()], 30, NOW) == []
-
-
-def test_window_boundary_is_inclusive():
-    # Exactly cutoff (NOW - 30 days) must still be INSIDE the window.
+def test_grace_boundary_is_exclusive():
+    # Exactly grace_days old -> still graced; one day older -> flagged.
     edge = (NOW - timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S UTC")
-    tolls = [_toll(driver_id="", driver_name="", exit=edge, posting=edge)]
-    assert len(flag_tolls(tolls, [_asg()], 30, NOW)) == 1
+    older = (NOW - timedelta(days=31)).strftime("%Y-%m-%d %H:%M:%S UTC")
+    assert flag_tolls([_toll(driver_id="", truck_id="", exit="",
+                             posting=edge)], [_asg()], NOW) == []
+    assert len(flag_tolls([_toll(driver_id="", truck_id="", exit="",
+                                 posting=older)], [_asg()], NOW)) == 1
 
 
-def test_two_rules_can_fire_on_one_toll():
-    # Eve (999) is B on unit Y with a late contract; her toll is on unit X
-    # (Ann's) dated before Eve's contract start -> mismatch + pre_assignment.
-    tolls = [_toll(driver_id="999", driver_name="Eve", truck_id="SET-X",
-                   exit="2026-10-20 12:00:00 UTC")]
-    asgs = [_asg(unit="SET-X", asg_id="1", profile="10", a_id="111",
-                 a_name="Ann", a_start="2026-01-01"),
-            _asg(unit="SET-Y", asg_id="2", profile="20", a_id="", a_name="",
-                 b_id="999", b_name="Eve")]
-    # slot-B driver on unit Y with a LATE contract start
-    asgs[1]["driverBContractStart"] = "2026-12-01"
-    flags = flag_tolls(tolls, asgs, 90, NOW)
-    assert {f["rule"] for f in flags} == {"driver_mismatch", "pre_assignment"}
+def test_unattributed_needs_no_truck_either():
+    # Driverless but has a truckId: the assignment may explain it later —
+    # not an orphan, never flagged.
+    tolls = [_toll(driver_id="", truck_id="SET-C201", exit="",
+                   posting="2026-11-01 08:00:00 UTC")]
+    assert flag_tolls(tolls, [_asg()], NOW) == []
+
+
+def test_pending_tolls_are_not_skipped():
+    # Pending = will be paid out by the coming payroll run -> still checked.
+    tolls = [_toll(driver_id="999", truck_id="SET-C201", is_pending=True)]
+    asgs = [_asg(a_id="111", a_name="Ann", b_id="222", b_name="Bob")]
+    flags = flag_tolls(tolls, asgs, NOW)
+    assert {f["rule"] for f in flags} == {"driver_mismatch"}
 
 
 def test_unknown_truck_does_not_flag_mismatch():
     # Truck id not found in assignments -> mismatch cannot be verified.
-    tolls = [_toll(driver_id="999", driver_name="Eve", truck_id="9999")]
+    tolls = [_toll(driver_id="999", truck_id="9999")]
     asgs = [_asg(a_id="111", a_name="Ann")]
-    assert flag_tolls(tolls, asgs, 30, NOW) == []
+    assert flag_tolls(tolls, asgs, NOW) == []
 
 
-def test_flag_rows_are_deduped_per_rule():
-    # Two assignments share the same unit id — pre_assignment must fire once.
-    tolls = [_toll(driver_id="111", driver_name="Ann", truck_id="SET-C201",
-                   exit="2026-10-20 12:00:00 UTC")]
+def test_driver_without_truck_is_silent():
+    # driverId set but no truckId -> no assignment to compare against.
+    tolls = [_toll(driver_id="999", truck_id="")]
+    assert flag_tolls(tolls, [_asg()], NOW) == []
+
+
+def test_two_assignments_same_unit_flag_once():
+    # Duplicate assignment rows for the same unit -> one flag, not two.
+    tolls = [_toll(driver_id="999", truck_id="SET-C201")]
     asgs = [_asg(unit="SET-C201", asg_id="1", profile="10", a_id="111",
-                 a_name="Ann", a_start="2026-11-01"),
+                 a_name="Ann"),
             _asg(unit="SET-C201", asg_id="2", profile="10", a_id="111",
-                 a_name="Ann", a_start="2026-11-15")]
-    flags = flag_tolls(tolls, asgs, 90, NOW)
+                 a_name="Ann")]
+    flags = flag_tolls(tolls, asgs, NOW)
     assert len(flags) == 1
+    assert flags[0]["rule"] == "driver_mismatch"
+
+
+def test_rows_without_id_get_unique_synthetic_ids():
+    # DB dedupe is per (task, toll_id, rule) — id-less rows must not collide.
+    a = _toll(tid="", driver_id="999", truck_id="SET-C201")
+    b = _toll(tid="", driver_id="888", truck_id="SET-C201")
+    flags = flag_tolls([a, b], [_asg(a_id="111", a_name="Ann")], NOW)
+    assert len(flags) == 2
+    assert flags[0]["toll_id"] != flags[1]["toll_id"]

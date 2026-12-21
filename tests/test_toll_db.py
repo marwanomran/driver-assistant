@@ -31,6 +31,13 @@ def test_create_and_get_task(fresh_db):
     assert db.get_task("nope") is None
 
 
+def test_create_task_defaults_to_calculator_mode(fresh_db):
+    # window_days 0 = "calculator default" (no window) — the new task mode.
+    _init(fresh_db)
+    tid = db.create_task("toll_check")
+    assert db.get_task(tid)["window_days"] == 0
+
+
 def test_finish_task_roundtrips_json(fresh_db):
     _init(fresh_db)
     tid = db.create_task("toll_check")

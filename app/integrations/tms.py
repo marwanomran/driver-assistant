@@ -13,6 +13,9 @@ SITE MAP (sidebar tab -> URL -> API -> what you find there)
     Payroll     /payroll      GET api/payroll-adjustments/    pay adjustments: amount,
               | tabs: Adjustments, Calculator, Stubs   ?startDate&endDate   concept,
                       |                                    driverName, payDate, franchise
+              | Calculator tab: GET api/payroll-calc/?payDate=...  the pay date's
+              |               date feed: GET api/payroll-calc/payroll_dates_to_select/
+              |               (isCurrent = the coming Thursday); toll/load/fuel rows
                | Stubs tab:  GET api/payroll-history-dates/    every pay date (Thursdays)
                |             GET api/payroll-contracts/        driver -> contractId
                |             GET api/driver-payroll-history/   (?contractId&payDate) one
@@ -508,6 +511,39 @@ class SpotterClient:
         data = await self.get("api/payroll-history-dates/")
         rows = (data or {}).get("payrollHistories") or []
         return [str(d) for d in rows]
+
+    async def payroll_calc_options(self) -> list[dict[str, Any]]:
+        """The Calculator tab's date feed: rows with payDate/isCurrent/
+        ranAlready. `isCurrent` marks the pay date the tab selects by
+        default (the coming Thursday)."""
+        data = await self.get("api/payroll-calc/payroll_dates_to_select/")
+        rows = (data or {}).get("payrollDates") or []
+        return [r for r in rows if isinstance(r, dict)]
+
+    async def payroll_calc(self, pay_date: str = "") -> dict[str, Any]:
+        """Payroll -> Calculator tab data for one pay date. With no `pay_date`
+        the current one is selected automatically (the coming Thursday the
+        tab shows every week — no range filtering, just the default view).
+        Returns {"pay_date", "count", "total_amount", "tolls"} where `tolls`
+        are the calculator's toll rows for that pay date."""
+        pd = str(pay_date or "").strip()
+        if not pd:
+            opts = await self.payroll_calc_options()
+            cur = [r for r in opts if r.get("isCurrent")]
+            pd = (str(cur[0].get("payDate") or "") if cur else
+                  max((str(r.get("payDate") or "") for r in opts),
+                      default=""))
+        if not pd:
+            raise SpotterError("no pay date available from the calculator")
+        data = await self.get("api/payroll-calc/",
+                              params={"useWeeksBehind": "false",
+                                      "ignoreLoadStatus": "false",
+                                      "payDate": pd, "useCache": "true"})
+        data = data if isinstance(data, dict) else {}
+        rows = [t for t in (data.get("toll") or []) if isinstance(t, dict)]
+        total = sum(float(t.get("amount") or 0) for t in rows)
+        return {"pay_date": pd, "count": len(rows),
+                "total_amount": round(total, 2), "tolls": rows}
 
     async def payroll_contracts(self) -> list[dict[str, Any]]:
         """All contract rows for the current company, slimmed to the identity

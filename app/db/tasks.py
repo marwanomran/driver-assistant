@@ -14,8 +14,10 @@ from typing import Optional
 from .connection import _conn
 
 
-def create_task(kind: str, window_days: int = 30) -> str:
-    """Insert a `running` task row; returns the new task id (uuid4 hex)."""
+def create_task(kind: str, window_days: int = 0) -> str:
+    """Insert a `running` task row; returns the new task id (uuid4 hex).
+    `window_days` 0 = calculator default (no window — the task reads the
+    Payroll -> Calculator tab for its current pay date)."""
     tid = uuid.uuid4().hex
     con = _conn()
     con.execute(

@@ -229,10 +229,10 @@ async def _update_startup_check():
 async def _auto_scan_at_startup():
     """Automatic driver-channel scan on app start. Skips silently when no
     Slack token is configured, or when a scan (manual OR automatic) happened
-    within the last 30 minutes. Otherwise it scans and auto-adds every
-    5-digit channel it finds — same treatment as the login-import flow
-    (scanning on, driver name parsed; manual driver names never overwritten).
-    Best-effort: never disturbs the app."""
+    within the last 30 minutes. Otherwise it scans and adds every NEW
+    5-digit channel it finds — channels already in the watch list (including
+    deactivated ones) are never touched. Best-effort: never disturbs the
+    app."""
     try:
         await asyncio.sleep(_STARTUP_SCAN_DELAY_SECS)
         token = pipeline.slack_token()

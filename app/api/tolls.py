@@ -16,28 +16,18 @@ router = APIRouter()
 
 
 @router.post("/api/tolls/check")
-async def start_toll_check(payload: dict):
-    """Kick off a background toll check. Payload: {window_days?} — an
-    integer 1-365 (default 30). 409 when a check is already running; the
-    response then carries the running task's id so the UI can open it."""
-    raw = payload.get("window_days")
-    if raw is None:
-        days = 30
-    else:
-        try:
-            days = int(raw)
-        except (TypeError, ValueError):
-            days = -1
-    if days < 1 or days > 365:
-        return JSONResponse(
-            {"ok": False, "error": "window_days must be an integer 1-365"},
-            status_code=400)
+async def start_toll_check():
+    """Kick off a background toll check. The check reads the Payroll ->
+    Calculator tab for its current pay date (the coming Thursday) — there is
+    no window to choose; stray payload keys from old clients are ignored.
+    409 when a check is already running; the response then carries the
+    running task's id so the UI can open it."""
     try:
-        tid = await toll_check.start_check(days)
+        tid = await toll_check.start_check()
     except toll_check.TaskRunningError as e:
         return JSONResponse({"ok": False, "error": str(e),
                              "task_id": e.task_id}, status_code=409)
-    return {"ok": True, "task_id": tid, "window_days": days}
+    return {"ok": True, "task_id": tid}
 
 
 @router.get("/api/tolls/check/tasks")

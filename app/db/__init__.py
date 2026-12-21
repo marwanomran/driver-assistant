@@ -26,8 +26,10 @@ from .schema import (
 from .settings import get_setting, set_setting, all_settings
 from .channels import (
     list_channels,
+    active_channels,
     add_channel,
     set_channel_driver,
+    set_channel_deactivated,
     remove_channel,
 )
 from .seen import is_seen, mark_seen
@@ -85,7 +87,8 @@ __all__ = [
     "_legacy_data_dirs", "_db_has_schema", "migrate_legacy_data",
     "init_db", "reset_database",
     "get_setting", "set_setting", "all_settings",
-    "list_channels", "add_channel", "set_channel_driver", "remove_channel",
+    "list_channels", "active_channels", "add_channel", "set_channel_driver",
+    "set_channel_deactivated", "remove_channel",
     "is_seen", "mark_seen",
     "log_decision", "recent_decisions", "FIRE_ACTIONS",
     "log_ai_usage", "backfill_estimated_usage", "period_start",

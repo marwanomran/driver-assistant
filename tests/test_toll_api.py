@@ -1,8 +1,9 @@
-"""Check Tolls API routes (TDD cycle 5): POST check, task list, task detail.
+"""Check Tolls API routes (calculator era): POST check, task list, task detail.
 
 The router is mounted on a bare FastAPI app (no _startup), so tests exercise
 the routes directly with TestClient. `toll_check.start_check` is patched at
 the module attribute (call-time resolution) to keep the tests deterministic.
+The check no longer takes a window — it reads the calculator's default week.
 """
 import pytest
 from fastapi import FastAPI
@@ -21,48 +22,34 @@ def client(fresh_db):
     return TestClient(app)
 
 
-def test_start_check_defaults_to_30_days(client, monkeypatch):
+def test_start_check_needs_no_window(client, monkeypatch):
     calls = []
 
-    async def fake(days):
-        calls.append(days)
+    async def fake():
+        calls.append(True)
         return "abc123"
 
     monkeypatch.setattr(toll_check, "start_check", fake)
     r = client.post("/api/tolls/check", json={})
     assert r.status_code == 200
     body = r.json()
-    assert body == {"ok": True, "task_id": "abc123", "window_days": 30}
-    assert calls == [30]
+    assert body == {"ok": True, "task_id": "abc123"}
+    assert calls == [True]
 
 
-def test_start_check_custom_window(client, monkeypatch):
-    calls = []
-
-    async def fake(days):
-        calls.append(days)
+def test_start_check_ignores_stray_payload_keys(client, monkeypatch):
+    # Old clients may still send window_days — ignored, not an error.
+    async def fake():
         return "abc123"
 
     monkeypatch.setattr(toll_check, "start_check", fake)
     r = client.post("/api/tolls/check", json={"window_days": 90})
     assert r.status_code == 200
-    assert r.json()["window_days"] == 90
-    assert calls == [90]
-
-
-def test_start_check_rejects_bad_window(client, monkeypatch):
-    async def fake(days):
-        return "abc123"
-
-    monkeypatch.setattr(toll_check, "start_check", fake)
-    for bad in (0, -5, 400, "abc"):
-        r = client.post("/api/tolls/check", json={"window_days": bad})
-        assert r.status_code == 400, bad
-        assert r.json()["ok"] is False
+    assert r.json()["ok"] is True
 
 
 def test_start_check_conflict_returns_409(client, monkeypatch):
-    async def fake(days):
+    async def fake():
         raise toll_check.TaskRunningError("xyz")
 
     monkeypatch.setattr(toll_check, "start_check", fake)
@@ -76,7 +63,7 @@ def test_start_check_conflict_returns_409(client, monkeypatch):
 def test_list_tasks_only_toll_check(client, fresh_db):
     a = db.create_task("toll_check", 30)
     db.create_task("other_kind")
-    b = db.create_task("toll_check", 60)
+    b = db.create_task("toll_check", 0)
     db.finish_task(b, "done")
     r = client.get("/api/tolls/check/tasks")
     assert r.status_code == 200
@@ -87,7 +74,7 @@ def test_list_tasks_only_toll_check(client, fresh_db):
 
 
 def test_get_task_detail_and_flags(client, fresh_db):
-    tid = db.create_task("toll_check", 30)
+    tid = db.create_task("toll_check", 0)
     db.add_flags(tid, [{"toll_id": "t1", "rule": "unattributed",
                         "driver_name": "", "driver_id": "",
                         "license_plate": "P1", "plaza": "X", "amount": 5.0,

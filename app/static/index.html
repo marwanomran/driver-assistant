@@ -493,7 +493,6 @@
       <div class="row">
         <button class="small" onclick="openSlackLogin()">Open Slack login</button>
         <button class="small" onclick="scanChannels()" title="Finds every channel whose name starts with 5 digits — public and private — using your token, so you can add them one by one or all at once. No browser login needed. Runs automatically on start, at most once every 30 minutes.">Scan for driver channels</button>
-        <button class="small" onclick="openTollCheck()" title="Background check of Spotter tolls against equipment assignments: unattributed tolls, driver/truck mismatches, and tolls dated before a driver's contract start. Runs in the background — the report pops up when it's done.">Check Tolls</button>
         <button class="hlp" onclick="openHelp('channels')" title="How the scan works: automatic on start, 30-minute limit — and how to add a channel manually">?</button>
         <button class="small" onclick="sessionStatus()" style="display:none">Session status</button>
         <span id="session-status" class="hint">Browser session: not captured</span>
@@ -940,14 +939,12 @@
   <div class="review-box">
     <div class="review-head">
       <b>&#128678; Check Tolls</b>
-      <span class="hint grow">Spotter tolls vs. equipment assignments.</span>
+      <span class="hint grow">Payroll &rarr; Calculator, current pay date.</span>
       <button class="small ghost" onclick="closeTollStart()">X close</button>
     </div>
     <div class="review-body">
-      <div class="hint">The AI checks three things: tolls with <b>no driver attribution</b>, tolls charged to a driver who is <b>not on the truck's current assignment</b>, and tolls dated <b>before a driver's contract start</b>. Pending tolls are skipped. Runs in the background &mdash; you can keep working; the report pops up when it's done and stays in History.</div>
+      <div class="hint">Reads the <b>Payroll &rarr; Calculator</b> tab for its current pay date (the coming Thursday — the week the tab shows by default, no range to pick) and lists the toll amounts <b>not owed by the current drivers</b> — charges left over from previous drivers, plus any tolls stuck with no driver or truck. Runs in the background &mdash; you can keep working; the report pops up when it's done and stays under Tasks.</div>
       <div class="row">
-        <label class="hint">Window (days)</label>
-        <input id="toll-window" type="number" min="1" max="365" value="30" style="width:90px">
         <button class="primary small" id="toll-start-btn" onclick="startTollCheck()">Start check</button>
         <span id="toll-start-status" class="hint grow"></span>
       </div>
@@ -964,6 +961,7 @@
     </div>
     <div class="review-body">
       <div id="toll-task-summary" class="hint"></div>
+      <div id="toll-task-weeks" class="hint"></div>
       <div id="toll-task-log" class="step-log"></div>
       <div id="toll-task-ai"></div>
       <div id="toll-task-flags" style="max-height:220px;overflow-y:auto"></div>
@@ -1440,24 +1438,33 @@ function connectWS() {
 async function loadChannels() {
   const r = await fetch('/api/channels');
   const chans = await r.json();
-  // Count distinct drivers: a channel counts toward the driver tally when a
-  // driver name is set (parsed at scan/import or typed in the UI); channels
+  // Deactivated (parked) channels come back sorted to the bottom and are
+  // greyed out below; they are excluded from polling. Count distinct drivers
+  // among ACTIVE channels only: a channel counts toward the driver tally when
+  // a driver name is set (parsed at scan/import or typed in the UI); channels
   // without one are still listed but not counted as drivers.
-  const drivers = new Set(chans.map(c => (c.driver || '').trim().toLowerCase()).filter(Boolean));
+  const active = chans.filter(c => !c.deactivated);
+  const drivers = new Set(active.map(c => (c.driver || '').trim().toLowerCase()).filter(Boolean));
   const badge = $('driver-count-badge');
   if (badge) {
-    badge.textContent = `${drivers.size} driver${drivers.size === 1 ? '' : 's'}`;
+    const off = chans.length - active.length;
+    badge.textContent = `${drivers.size} driver${drivers.size === 1 ? '' : 's'}`
+      + (off ? ` · ${off} deactivated` : '');
     badge.style.display = '';
   }
-  $('channel-list').innerHTML = chans.length ? chans.map(c => `
-    <div class="chan">
-      <div>#${escapeHtml(c.name || c.id)} <span class="meta">${escapeHtml(c.id)}${c.auto_scan ? ' · scanned' : ''}</span></div>
+  $('channel-list').innerHTML = chans.length ? chans.map(c => {
+    const off = !!c.deactivated;
+    return `
+    <div class="chan" style="${off ? 'opacity:.5;' : ''}">
+      <div>#${escapeHtml(c.name || c.id)} <span class="meta">${escapeHtml(c.id)}${off ? ' · deactivated — not polled' : (c.auto_scan ? ' · scanned' : '')}</span></div>
       <div class="row" style="margin-top:4px">
         <input class="grow" id="drv-${c.id}" value="${escapeHtml(c.driver || '')}" placeholder="Driver name (exact match)">
         <button class="small" onclick="saveDriver('${c.id}')">Save driver</button>
+        <button class="small ghost" onclick="setChannelDeactivated('${c.id}', ${off ? 'false' : 'true'})" title="${off ? 'Put this channel back into the polling list' : 'Park this channel: it stays listed (greyed out, at the bottom) but is never polled, and scans never re-add it'}">${off ? 'activate' : 'deactivate'}</button>
         <button class="small ghost" onclick="delChannel('${c.id}')">remove</button>
       </div>
-    </div>`).join('') : '<div class="hint">No channels yet.</div>';
+    </div>`;
+  }).join('') : '<div class="hint">No channels yet.</div>';
 }
 async function addChannel() {
   const id = $('ch-id').value.trim(), name = $('ch-name').value.trim();
@@ -1472,6 +1479,14 @@ async function addChannel() {
 }
 async function delChannel(id) {
   await fetch('/api/channels/' + encodeURIComponent(id), {method:'DELETE'});
+  loadChannels();
+}
+async function setChannelDeactivated(id, deactivated) {
+  const r = await fetch('/api/channels/' + encodeURIComponent(id) + '/deactivate',
+    {method:'PUT', headers:{'Content-Type':'application/json'},
+     body: JSON.stringify({deactivated})});
+  const j = await r.json();
+  if (!j.ok) return alert(j.error || 'failed');
   loadChannels();
 }
 async function saveDriver(id) {
@@ -5440,9 +5455,9 @@ async function loadDecisions() {
 // server-side; reopen it any time from History.
 
 const TOLL_RULE_LABEL = {
-  unattributed: 'No driver attribution',
-  driver_mismatch: 'Driver / truck mismatch',
-  pre_assignment: 'Toll before contract start',
+  unattributed: 'No driver or truck attribution',
+  driver_mismatch: 'Charged to a driver not on the truck',
+  pre_assignment: 'Before the driver\'s contract start',
 };
 let _tollTaskId = '';    // task currently open in the modal ('' = none)
 let _tollPoll = null;    // interval id while watching a running task
@@ -5454,8 +5469,15 @@ function tollStatusIcon(status) {
   return '⏳';
 }
 
+// Task list label: new (calculator) tasks carry the pay date; older window
+// tasks fall back to their window.
+function tollTaskLabel(t) {
+  const s = t.summary || {};
+  if (s.pay_date) return 'Check Tolls — pay date ' + s.pay_date;
+  return 'Check Tolls — last ' + (t.window_days || '?') + ' days';
+}
+
 function openTollCheck() {
-  $('toll-window').value = 30;
   $('toll-start-status').textContent = '';
   $('toll-start-btn').disabled = false;
   $('toll-start-modal').classList.add('open');
@@ -5466,14 +5488,13 @@ function closeTollStart() { $('toll-start-modal').classList.remove('open'); }
 async function startTollCheck() {
   const btn = $('toll-start-btn');
   const status = $('toll-start-status');
-  const days = parseInt($('toll-window').value, 10) || 30;
   btn.disabled = true;
   status.textContent = 'Starting…';
   try {
     const r = await fetch('/api/tolls/check', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ window_days: days }),
+      body: '{}',
     });
     const j = await r.json();
     if (r.status === 409) {          // one at a time — open the running one
@@ -5509,18 +5530,17 @@ async function loadTollTasks() {
       let sub;
       if (t.status === 'running') sub = 'running…';
       else if (s.tolls !== undefined)
-        sub = s.tolls + ' tolls · ' + (s.flags || 0) + ' flags';
+        sub = s.tolls + ' tolls · ' + (s.flags || 0) + ' not owed';
       else sub = t.status;
       if (t.error) sub += ' — ' + t.error;
       return '<div class="bubble" style="cursor:pointer" '
            + 'onclick="openTollTask(\'' + escapeHtml(t.id) + '\')">'
-           + '<div>' + tollStatusIcon(t.status) + ' Check Tolls — last '
-           + escapeHtml(String(t.window_days)) + ' days</div>'
+           + '<div>' + tollStatusIcon(t.status) + ' '
+           + escapeHtml(tollTaskLabel(t)) + '</div>'
            + '<div class="hint">' + escapeHtml(when) + ' · '
            + escapeHtml(sub) + '</div></div>';
     }).join('')
-      : '<div class="hint">No toll checks yet — start one with the + button '
-        + 'or the Check Tolls button on the Channels tab.</div>';
+      : '<div class="hint">No toll checks yet — start one with the + button.</div>';
   } catch (e) {
     box.innerHTML = '<div class="hint">Could not load tasks: '
                   + escapeHtml(String(e)) + '</div>';
@@ -5558,10 +5578,12 @@ async function refreshTollTask() {
   const rep = t.report || {};
   const running = t.status === 'running';
   $('toll-task-status').textContent = tollStatusIcon(t.status) + ' '
-    + t.status + ' — last ' + t.window_days + ' days';
+    + t.status + (s.pay_date ? ' — pay date ' + s.pay_date
+                             : ' — last ' + t.window_days + ' days');
   if (running) {
     $('toll-task-summary').textContent =
       'Checking Spotter — steps appear in the log below…';
+    $('toll-task-weeks').innerHTML = '';
     $('toll-task-ai').innerHTML = '';
     $('toll-task-flags').innerHTML = '';
     return;
@@ -5572,12 +5594,28 @@ async function refreshTollTask() {
   if (s.tolls !== undefined) bits.push(s.tolls + ' tolls');
   if (s.total_amount !== undefined)
     bits.push('$' + Number(s.total_amount).toFixed(2) + ' total');
-  if (s.flags !== undefined) bits.push(s.flags + ' flags');
+  if (s.flags !== undefined)
+    bits.push(s.flags + ' not owed by current drivers'
+      + (s.flag_amount !== undefined
+         ? ' ($' + Number(s.flag_amount).toFixed(2) + ')' : ''));
   if (s.by_rule)
     bits.push(Object.keys(s.by_rule).map(k =>
       (TOLL_RULE_LABEL[k] || k) + ': ' + s.by_rule[k]).join(', '));
   $('toll-task-summary').textContent =
     bits.join(' · ') || (t.error ? 'Failed: ' + t.error : '');
+  // Week breakdown (calculator-era reports): per-week toll totals plus the
+  // not-owed subset, so "this week" is visible at a glance.
+  const wk = $('toll-task-weeks');
+  const entries = Object.entries(rep.weeks || {});
+  wk.innerHTML = entries.length
+    ? '<b>Tolls by week:</b> ' + entries.map(([w, v]) => {
+        let line = w + ': ' + v.tolls + ' ($'
+          + Number(v.amount || 0).toFixed(2) + ')';
+        if (v.not_owed) line += ', ' + v.not_owed + ' not owed ($'
+          + Number(v.not_owed_amount || 0).toFixed(2) + ')';
+        return line;
+      }).join(' &middot; ')
+    : '';
   renderTollSteps(rep.steps || []);
   const ai = rep.ai || '';
   const aiErr = rep.ai_error || '';
@@ -5608,6 +5646,7 @@ async function openTollTask(id) {
   $('toll-task-modal').classList.add('open');
   $('toll-task-status').textContent = 'Loading…';
   $('toll-task-summary').textContent = '';
+  $('toll-task-weeks').innerHTML = '';
   $('toll-task-ai').innerHTML = '';
   $('toll-task-flags').innerHTML = '';
   // Register the log so live review-step events for this task render.
@@ -5661,8 +5700,8 @@ async function toggleTasksMenu(ev) {
       const when = new Date((t.started_at || 0) * 1000).toLocaleString();
       return '<div class="tmi" onclick="closeTasksMenu(); openTollTask(\''
            + escapeHtml(t.id) + '\')">'
-           + '<div>' + tollStatusIcon(t.status) + ' Check Tolls &mdash; last '
-           + escapeHtml(String(t.window_days)) + ' days &middot; '
+           + '<div>' + tollStatusIcon(t.status) + ' '
+           + escapeHtml(tollTaskLabel(t)) + ' &middot; '
            + escapeHtml(t.status) + '</div>'
            + '<div class="hint">' + escapeHtml(when) + '</div></div>';
     }).join('');

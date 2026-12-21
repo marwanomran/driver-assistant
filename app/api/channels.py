@@ -70,6 +70,22 @@ async def del_channel(channel_id: str):
     return {"ok": True}
 
 
+@router.put("/api/channels/{channel_id}/deactivate")
+async def set_channel_deactivated(channel_id: str, payload: dict):
+    """Park (deactivate) or reactivate a channel. Deactivated channels stay
+    listed — greyed out, at the bottom — but are excluded from polling, and
+    startup/manual/automatic scans never revive them."""
+    deactivated = bool(payload.get("deactivated"))
+    if not db.set_channel_deactivated(channel_id, deactivated):
+        return JSONResponse({"ok": False, "error": "channel not found"},
+                            status_code=404)
+    await feed.publish(
+        "channels",
+        f"Channel {'deactivated' if deactivated else 'reactivated'}: "
+        f"{channel_id}")
+    return {"ok": True, "deactivated": deactivated}
+
+
 @router.post("/api/channels/imported")
 async def import_channels(payload: dict):
     """Store a channel list scraped from the user's signed-in Slack page by
@@ -109,18 +125,20 @@ async def import_channels(payload: dict):
 def _auto_add_channels(chans: list) -> int:
     """Add every channel whose name starts with a 5-digit number (the
     driver-channel convention) to the monitored list, with scanning on and
-    the driver name parsed out of the channel name. A driver name the user
-    configured manually is never overwritten. Returns how many channels
-    were added."""
-    existing = {c["id"]: c for c in db.list_channels()}
+    the driver name parsed out of the channel name. Channels already in the
+    watch list are NEVER touched: an import must not override entries the
+    user configured, and must never revive a deactivated (parked) row —
+    reactivate those with the deactivate toggle in the UI. Returns how many
+    NEW channels were added."""
+    existing = {c["id"] for c in db.list_channels()}
     added = 0
     for c in chans:
         name = c.get("name") or ""
         if not is_driver_channel_name(name):
             continue
-        prev = existing.get(c["id"])
-        driver = (prev or {}).get("driver") or extract_driver_name(name)
-        db.add_channel(c["id"], name, 1, driver)
+        if c["id"] in existing:
+            continue
+        db.add_channel(c["id"], name, 1, extract_driver_name(name))
         added += 1
     return added
 
@@ -429,16 +447,18 @@ async def _scan_driver_channels(token: str) -> tuple[list[dict], int]:
 
 
 def _auto_add_driver_channels(chans: list[dict]) -> int:
-    """Add driver channels to the watch list — same treatment as the
-    auto-import path: scanning on, driver name parsed from the channel name;
-    a manually configured driver name is never overwritten. Returns the count
-    of channels added."""
-    existing = {c["id"]: c for c in db.list_channels()}
+    """Add NEW driver channels to the watch list — same treatment as the
+    auto-import path: scanning on, driver name parsed from the channel name.
+    Channels already in the watch list are NEVER touched: startup, manual and
+    automatic scans must not override configured entries or revive
+    deactivated (parked) rows. Returns the count of NEW channels added."""
+    existing = {c["id"] for c in db.list_channels()}
     added = 0
     for c in chans:
-        prev = existing.get(c["id"])
-        driver = (prev or {}).get("driver") or extract_driver_name(c["name"])
-        db.add_channel(c["id"], c["name"], auto_scan=1, driver=driver)
+        if c["id"] in existing:
+            continue
+        db.add_channel(c["id"], c["name"], auto_scan=1,
+                       driver=extract_driver_name(c["name"]))
         added += 1
     return added
 

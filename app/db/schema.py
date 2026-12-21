@@ -22,6 +22,7 @@ _SCHEMA_SQL = """        CREATE TABLE IF NOT EXISTS settings (
             name TEXT NOT NULL,           -- channel name
             auto_scan INTEGER DEFAULT 0,  -- 1 = picked up by 5-digit scan
             driver TEXT DEFAULT '',       -- driver name for exact [Driver] match
+            deactivated INTEGER DEFAULT 0,-- 1 = parked: listed but never polled
             added_at REAL NOT NULL
         );
         CREATE TABLE IF NOT EXISTS seen_messages (
@@ -90,7 +91,7 @@ _SCHEMA_SQL = """        CREATE TABLE IF NOT EXISTS settings (
             id TEXT PRIMARY KEY,        -- task id (uuid4 hex)
             kind TEXT NOT NULL,         -- 'toll_check' | ...
             status TEXT NOT NULL,       -- running | done | failed | interrupted
-            window_days INTEGER NOT NULL DEFAULT 30,
+            window_days INTEGER NOT NULL DEFAULT 0,  -- 0 = calculator default (no window)
             started_at REAL NOT NULL,
             finished_at REAL,
             summary TEXT NOT NULL DEFAULT '',   -- JSON stats
@@ -195,6 +196,8 @@ def init_db(migrate: bool = True) -> None:
     cols = {r["name"] for r in con.execute("PRAGMA table_info(channels)").fetchall()}
     if "driver" not in cols:
         con.execute("ALTER TABLE channels ADD COLUMN driver TEXT DEFAULT ''")
+    if "deactivated" not in cols:
+        con.execute("ALTER TABLE channels ADD COLUMN deactivated INTEGER DEFAULT 0")
     qcols = {r["name"] for r in con.execute("PRAGMA table_info(delayed_queue)").fetchall()}
     if "attempts" not in qcols:
         con.execute("ALTER TABLE delayed_queue ADD COLUMN attempts INTEGER DEFAULT 0")

@@ -1,35 +1,56 @@
-"""Check Tolls — deterministic toll/assignment matching (pure logic here).
+"""Check Tolls — calculator-based toll reconciliation (pure logic here).
 
-The task runner (below) fetches Spotter tolls + equipment assignments and
-hands the raw rows to `flag_tolls`, which applies three rules over the
-window and returns flag dicts (one per rule hit, deduped per toll+rule):
+The task reads the Spotter PAYROLL -> CALCULATOR tab (the view the dispatcher
+already uses every week: `api/payroll-calc/` for the current pay date — the
+coming Thursday the tab selects by default — no range filtering), then asks
+one question of the data: **which toll amounts are NOT owed by the current
+drivers** — charges left over from previous drivers.
 
-  unattributed    — toll has no driverId AND no driverName (pending tolls
-                    are skipped: they are waiting for attribution by design).
-  driver_mismatch — the toll's truckId resolves to an assignment whose
-                    driverA/driverB do not include the toll's driverId.
-  pre_assignment  — the toll date precedes the driver's contract start on
-                    one of their assignments (toll posted before they were
-                    assigned).
+`flag_tolls` applies three rules over the calculator's toll rows against the
+current equipment assignments and returns flag dicts (one per rule hit):
 
-Row shapes are the LIVE Spotter API shapes (verified by probe): string
-values with "None" for unset, dates as "YYYY-MM-DD HH:MM:SS UTC" / ISO-Z /
-date-only. Everything is defensive — unknown/missing fields never crash the
-check, they just make a rule un-verifiable (and therefore silent).
+  driver_mismatch — the toll's driverId is set and its truckId resolves to a
+                    current assignment that does NOT include that driver
+                    (the charge sits with someone off the unit today).
+  pre_assignment  — the toll's driverId IS on the truck's current assignment,
+                    but the toll date precedes that driver's contract start
+                    on that unit (an earlier driver caused it).
+  unattributed    — the toll has neither driverId nor truckId and is older
+                    than GRACE_DAYS (Spotter matches fresh tolls to trips
+                    asynchronously and strays linger for weeks; only rows
+                    stuck past the grace count).
+
+Pending tolls are NOT skipped: they are exactly the charges the coming
+payroll run will pay out. There is no window — the calculator's default
+pay-date payload is the data, as displayed.
+
+Row shapes are the LIVE Spotter API shapes (verified by probe): calculator
+toll rows carry numeric amounts, driverId/truckId possibly null, dates as
+ISO-Z; assignment rows use string values with "None" for unset. Everything
+is defensive — unknown/missing fields never crash the check, they just make
+a rule un-verifiable (and therefore silent).
 
 The task runner (`start_check` / `run_check`) orchestrates the background
-task: Spotter fetch -> deterministic flags -> read-only AI analysis ->
+task: calculator fetch -> deterministic flags -> read-only AI analysis ->
 task row + alert + feed events. Steps ride the review-step channel tagged
 with the task id, so any open task popup shows the AI's thinking live.
 """
 import asyncio
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 from .. import db
 from ..activity import feed
 from ..integrations import tms as spotter
 
 TASK_KIND = "toll_check"
+
+# Fresh tolls need this long before "unattributed" counts: Spotter matches
+# them to trips asynchronously and stray rows linger for weeks before the
+# attribution lands. Live-data calibration: 3 days left ~3 weeks of still-
+# matching rows as flags (151/week-payload); 30 days isolates genuinely
+# stuck strays (this week 0, last week 3, whole payload 78) — the validated
+# baseline behaviour the dispatchers expect.
+GRACE_DAYS = 30
 
 # Strong references to in-flight background tasks: asyncio.create_task()
 # results are garbage-collected without a reference, which would silently
@@ -68,14 +89,6 @@ def parse_spotter_dt(value):
     return dt.astimezone(timezone.utc)
 
 
-def _is_pending(toll: dict) -> bool:
-    """True when the toll is waiting for attribution (isPending true-ish)."""
-    v = toll.get("isPending")
-    if isinstance(v, bool):
-        return v
-    return str(v or "").strip().lower() in ("true", "1", "yes")
-
-
 def _amount(toll: dict) -> float:
     try:
         return round(float(toll.get("amount") or 0), 2)
@@ -84,12 +97,19 @@ def _amount(toll: dict) -> float:
 
 
 def _toll_date(toll: dict):
-    """The toll's effective date: exit, then posting, then created."""
-    for key in ("exitDt", "postingDt", "createdDt"):
+    """The toll's effective date: posting, then exit, then created."""
+    for key in ("postingDt", "exitDt", "createdDt"):
         dt = parse_spotter_dt(toll.get(key))
         if dt is not None:
             return dt
     return None
+
+
+def _toll_id(toll: dict, index: int) -> str:
+    """Stable toll id for flag rows; id-less rows get a synthetic unique id
+    so the (task, toll_id, rule) dedupe never collapses distinct rows."""
+    tid = str(toll.get("id") or "").strip()
+    return tid or f"row-{index}"
 
 
 def _driver_names_on(asg: dict) -> str:
@@ -101,12 +121,13 @@ def _driver_names_on(asg: dict) -> str:
     return ", ".join(names) or "no driver"
 
 
-def flag_tolls(tolls, assignments, window_days: int = 30, now=None) -> list:
-    """Apply the three rules; return a list of flag dicts (pure, no IO).
+def flag_tolls(tolls, assignments, now=None, grace_days=GRACE_DAYS) -> list:
+    """What the CURRENT drivers do not owe; return flag dicts (pure, no IO).
 
-    `now` is epoch seconds or an aware datetime (None = now). Tolls without
-    a parseable date or outside the window are skipped; pending tolls are
-    skipped. A toll may carry at most one flag per rule.
+    `now` is epoch seconds or an aware datetime (None = now). A toll carries
+    at most one flag: mismatch (driver off the unit) XOR pre-start (driver on
+    the unit but toll predates their contract). Rows with neither driver nor
+    truck flag only after the grace period. Unknown fields keep rules silent.
     """
     if now is None:
         now_dt = datetime.now(timezone.utc)
@@ -114,11 +135,11 @@ def flag_tolls(tolls, assignments, window_days: int = 30, now=None) -> list:
         now_dt = datetime.fromtimestamp(float(now), timezone.utc)
     else:
         now_dt = now
-    cutoff = now_dt - timedelta(days=int(window_days))
+    grace_cutoff = now_dt - timedelta(days=int(grace_days))
 
-    # Index assignments: unit identity keys -> row; driver id -> rows.
+    # Index assignments: unit identity keys -> row (first wins; duplicates
+    # for the same unit must not double-flag).
     by_unit: dict = {}
-    by_driver: dict = {}
     for a in assignments or []:
         if not isinstance(a, dict):
             continue
@@ -127,24 +148,17 @@ def flag_tolls(tolls, assignments, window_days: int = 30, now=None) -> list:
             k = str(key or "").strip()
             if k and k != "None":
                 by_unit.setdefault(k, a)
-        for dkey in ("driverAId", "driverBId"):
-            did = str(a.get(dkey) or "").strip()
-            if did and did != "None":
-                by_driver.setdefault(did, []).append(a)
 
     flags: list = []
-    for t in tolls or []:
-        if not isinstance(t, dict) or _is_pending(t):
-            continue
-        dt = _toll_date(t)
-        if dt is None or dt < cutoff:
+    for i, t in enumerate(tolls or []):
+        if not isinstance(t, dict):
             continue
         driver_id = str(t.get("driverId") or "").strip()
-        driver_name = str(t.get("driverName") or "").strip()
         truck_id = str(t.get("truckId") or "").strip()
+        dt = _toll_date(t)
         base = {
-            "toll_id": str(t.get("id") or "").strip(),
-            "driver_name": driver_name,
+            "toll_id": _toll_id(t, i),
+            "driver_name": str(t.get("driverName") or "").strip(),
             "driver_id": driver_id,
             "license_plate": str(t.get("licensePlate") or "").strip(),
             "plaza": str(t.get("plaza") or "").strip(),
@@ -152,52 +166,88 @@ def flag_tolls(tolls, assignments, window_days: int = 30, now=None) -> list:
             "posting_dt": str(t.get("postingDt") or "").strip(),
         }
 
-        if not driver_id and not driver_name:
+        # Orphan toll: no driver AND no truck. Fresh ones are still being
+        # matched by Spotter — only stuck rows (older than the grace) count.
+        if not driver_id and not truck_id:
+            if dt is None or dt >= grace_cutoff:
+                continue
             plaza = base["plaza"] or "unknown plaza"
             flags.append({**base, "rule": "unattributed",
                           "detail": f"Toll at {plaza} (${base['amount']:.2f}) "
-                                    f"has no driver attribution."})
+                                    f"has no driver or truck attribution."})
             continue
 
-        seen: set = set()
-
-        # driver_mismatch: the truck's assignment does not include this driver.
         asg = by_unit.get(truck_id) if truck_id else None
-        if asg is not None and driver_id:
-            on_truck = {str(asg.get("driverAId") or "").strip(),
-                        str(asg.get("driverBId") or "").strip()}
-            on_truck.discard("")
-            if driver_id not in on_truck:
-                unit = str(asg.get("unitId") or truck_id)
-                flags.append({**base, "rule": "driver_mismatch",
-                              "detail": f"Toll charged to {driver_name or driver_id} "
-                                        f"but unit {unit} is on {_driver_names_on(asg)}."})
-                seen.add("driver_mismatch")
+        if asg is None:
+            continue    # no current assignment for this unit -> unverifiable
 
-        # pre_assignment: toll date precedes the driver's contract start on
-        # one of their own assignments (checked once per toll).
-        for a in by_driver.get(driver_id, []):
-            if "pre_assignment" in seen:
-                break
+        on_truck = {str(asg.get("driverAId") or "").strip(),
+                    str(asg.get("driverBId") or "").strip()}
+        on_truck.discard("")
+
+        if driver_id and driver_id not in on_truck:
+            unit = str(asg.get("unitId") or truck_id)
+            flags.append({**base, "rule": "driver_mismatch",
+                          "detail": f"Charged to driver {driver_id} but unit "
+                                    f"{unit} is currently on "
+                                    f"{_driver_names_on(asg)}."})
+            continue
+
+        if driver_id in on_truck:
             slot = None
-            if str(a.get("driverAId") or "").strip() == driver_id:
+            if str(asg.get("driverAId") or "").strip() == driver_id:
                 slot = "driverA"
-            elif str(a.get("driverBId") or "").strip() == driver_id:
+            elif str(asg.get("driverBId") or "").strip() == driver_id:
                 slot = "driverB"
             if slot is None:
                 continue
-            cstart = parse_spotter_dt(a.get(f"{slot}ContractStart"))
-            if cstart is not None and dt < cstart:
-                unit = str(a.get("unitId") or "")
+            cstart = parse_spotter_dt(asg.get(f"{slot}ContractStart"))
+            if cstart is not None and dt is not None and dt < cstart:
+                unit = str(asg.get("unitId") or truck_id)
+                name = str(asg.get(f"{slot}FullName") or "").strip()
+                who = name if name and name != "None" else driver_id
                 flags.append({**base, "rule": "pre_assignment",
-                              "detail": f"Toll date {dt:%Y-%m-%d} precedes "
-                                        f"{driver_name or driver_id}'s contract "
-                                        f"start {cstart:%Y-%m-%d}"
-                                        + (f" on unit {unit}" if unit else "")
-                                        + "."})
-                seen.add("pre_assignment")
+                              "detail": f"Toll dated {dt:%Y-%m-%d} precedes "
+                                        f"{who}'s contract start "
+                                        f"{cstart:%Y-%m-%d} on unit {unit}."})
 
     return flags
+
+
+# ------------------------------------------------------------- report shape
+
+def _week_monday(dt) -> str:
+    d = dt.date()
+    return (d - timedelta(days=d.weekday())).isoformat()
+
+
+def _coverage(tolls) -> dict:
+    """Earliest/latest toll dates in the payload ("" when nothing parses)."""
+    dates = [dt for t in (tolls or []) if isinstance(t, dict)
+             for dt in [_toll_date(t)] if dt is not None]
+    if not dates:
+        return {"start": "", "end": ""}
+    return {"start": min(dates).date().isoformat(),
+            "end": max(dates).date().isoformat()}
+
+
+def _week_breakdown(tolls, flagged_ids) -> dict:
+    """Toll count/amount per ISO week (Monday key), with the not-owed subset
+    — so 'this week' is visible at a glance in the report."""
+    out: dict = {}
+    for i, t in enumerate(tolls or []):
+        if not isinstance(t, dict):
+            continue
+        dt = _toll_date(t)
+        week = _week_monday(dt) if dt is not None else "unknown"
+        w = out.setdefault(week, {"tolls": 0, "amount": 0.0,
+                                  "not_owed": 0, "not_owed_amount": 0.0})
+        w["tolls"] += 1
+        w["amount"] = round(w["amount"] + _amount(t), 2)
+        if _toll_id(t, i) in flagged_ids:
+            w["not_owed"] += 1
+            w["not_owed_amount"] = round(w["not_owed_amount"] + _amount(t), 2)
+    return dict(sorted(out.items()))
 
 
 # ------------------------------------------------------------- task runner
@@ -210,46 +260,50 @@ async def _step(task_id: str, step: dict) -> None:
         "review-step", "", {"review_id": task_id, "step": step})
 
 
-async def start_check(window_days: int = 30) -> str:
+async def start_check() -> str:
     """Kick off one toll check in the background; returns the task id.
 
-    Single instance: raises TaskRunningError when a `toll_check` task is
-    still running. The background coroutine is kept referenced in
-    `_running` so it cannot be garbage-collected mid-flight.
+    The check reads the Payroll -> Calculator tab for its current pay date
+    (the coming Thursday) — no window to choose. Single instance: raises
+    TaskRunningError when a `toll_check` task is still running. The
+    background coroutine is kept referenced in `_running` so it cannot be
+    garbage-collected mid-flight.
     """
     running = db.running_task(TASK_KIND)
     if running:
         raise TaskRunningError(running["id"])
-    tid = db.create_task(TASK_KIND, int(window_days))
-    task = asyncio.create_task(run_check(tid, int(window_days)))
+    tid = db.create_task(TASK_KIND, 0)   # 0 = calculator default (no window)
+    task = asyncio.create_task(run_check(tid))
     _running.add(task)
     task.add_done_callback(_running.discard)
     return tid
 
 
 def _ai_prompt(summary: dict, flags: list) -> str:
-    """The analysis ask: flag counts + up to 20 flag details, one question."""
-    lines = [f"Toll check, last {summary.get('window_days', '?')} days: "
-              f"{summary.get('flags', 0)} flags among {summary.get('tolls', 0)} "
-              f"tolls (${summary.get('total_amount', 0):.2f} total)."]
+    """The analysis ask: not-owed counts + up to 20 flag details, one ask."""
+    lines = [f"Toll check — payroll calculator, pay date "
+             f"{summary.get('pay_date', '?')}: {summary.get('tolls', 0)} "
+             f"tolls (${summary.get('total_amount', 0):.2f} total); "
+             f"{summary.get('flags', 0)} not owed by the current drivers "
+             f"(${summary.get('flag_amount', 0):.2f})."]
     for rule, n in (summary.get("by_rule") or {}).items():
         lines.append(f"- {rule}: {n}")
     for f in (flags or [])[:20]:
         lines.append(f"* {f.get('rule', '?')}: {f.get('detail', '')}")
     if len(flags) > 20:
         lines.append(f"... and {len(flags) - 20} more.")
-    lines.append("Summarise what these flags mean for toll reconciliation "
-                 "and suggest what to check first. Keep it under 200 words.")
+    lines.append("Summarise what these charges mean for the upcoming payroll "
+                 "run and suggest what to verify first. Keep it under 200 words.")
     return "\n".join(lines)
 
 
-async def run_check(task_id: str, window_days: int = 30) -> None:
+async def run_check(task_id: str) -> None:
     """Run one toll check end to end. NEVER raises: every outcome is
     recorded on the task row (done/failed) and announced on the feed, so a
     failure surfaces in the UI instead of dying silently in a coroutine."""
     status, error = "done", ""
     summary: dict = {}
-    report: dict = {"window_days": int(window_days)}
+    report: dict = {}
     # Steps are transient on the wire, but the report keeps them so a finished
     # task can still show the AI's steps when reopened later.
     recorded: list = []
@@ -260,18 +314,18 @@ async def run_check(task_id: str, window_days: int = 30) -> None:
 
     try:
         await emit({"type": "start",
-                    "text": f"Checking tolls, last {window_days} days..."})
+                    "text": "Reading the payroll calculator..."})
         client = spotter.SpotterClient()
-        end = date.today()
-        start = end - timedelta(days=int(window_days))
-        await emit({"type": "tool", "tool": "Spotter tolls",
-                    "text": f"{start.isoformat()} -> {end.isoformat()}"})
-        data = await client.tolls(start.isoformat(), end.isoformat())
+        await emit({"type": "tool", "tool": "Spotter calculator",
+                    "text": "current pay date"})
+        data = await client.payroll_calc()
         tolls = data.get("tolls") or []
-        await emit({"type": "result", "tool": "Spotter tolls",
+        pay_date = str(data.get("pay_date") or "")
+        total_amount = round(float(data.get("total_amount") or 0), 2)
+        await emit({"type": "result", "tool": "Spotter calculator",
                     "ok": True,
-                    "text": f"{len(tolls)} tolls, "
-                            f"${float(data.get('total_amount') or 0):.2f}"})
+                    "text": f"pay date {pay_date}: {len(tolls)} tolls, "
+                            f"${total_amount:.2f}"})
 
         # Full assignment list: the endpoint answers a plain list; the
         # assignments() helper caps at 100 rows and the fleet is bigger.
@@ -283,16 +337,24 @@ async def run_check(task_id: str, window_days: int = 30) -> None:
         await emit({"type": "result", "tool": "equipment assignments",
                     "ok": True, "text": f"{len(asgs)} assignments loaded"})
 
-        flags = flag_tolls(tolls, asgs, window_days)
+        flags = flag_tolls(tolls, asgs)
         n = db.add_flags(task_id, flags)
         by_rule: dict = {}
+        flagged_ids: set = set()
+        flag_amount = 0.0
         for f in flags:
             by_rule[f["rule"]] = by_rule.get(f["rule"], 0) + 1
-        summary = {"tolls": len(tolls),
-                   "total_amount": round(float(data.get("total_amount") or 0), 2),
-                   "flags": n, "by_rule": by_rule,
-                   "window_days": int(window_days)}
-        report["start"], report["end"] = start.isoformat(), end.isoformat()
+            if f["toll_id"] not in flagged_ids:
+                flagged_ids.add(f["toll_id"])
+                flag_amount += f["amount"]
+        flag_amount = round(flag_amount, 2)
+        summary = {"pay_date": pay_date, "tolls": len(tolls),
+                   "total_amount": total_amount, "flags": n,
+                   "flag_amount": flag_amount, "by_rule": by_rule}
+        report["pay_date"] = pay_date
+        report["coverage"] = _coverage(tolls)
+        report["weeks"] = _week_breakdown(tolls, flagged_ids)
+        report["not_owed"] = {"count": n, "amount": flag_amount}
 
         # AI analysis (read-only chat). A decision model cannot free-text
         # chat (codebase convention: kind == 'decision' everywhere), so that
@@ -317,8 +379,8 @@ async def run_check(task_id: str, window_days: int = 30) -> None:
             except Exception as e:      # AIError and anything else
                 report["ai_error"] = str(e)
                 await emit({"type": "result", "tool": "AI analysis",
-                            "ok": False,
-                            "text": f"unavailable: {e}"})
+                             "ok": False,
+                             "text": f"unavailable: {e}"})
     except Exception as e:
         status, error = "failed", str(e)
         try:
@@ -333,13 +395,19 @@ async def run_check(task_id: str, window_days: int = 30) -> None:
     # task_id is the popup hook (ev.kind==='alert' -> refresh + open task).
     if status == "done":
         n = summary.get("flags", 0)
-        title = f"Check Tolls: {n} flagged toll{'s' if n != 1 else ''}"
-        parts = [f"{summary.get('tolls', 0)} tolls in the last "
-                 f"{window_days} days"]
+        if n:
+            title = (f"Check Tolls: {n} toll{'s' if n != 1 else ''} not owed "
+                     f"by current drivers (${summary.get('flag_amount', 0):.2f})")
+        else:
+            title = (f"Check Tolls: clean — pay date "
+                     f"{summary.get('pay_date', '?')}")
+        body = (f"{summary.get('tolls', 0)} tolls "
+                f"(${summary.get('total_amount', 0):.2f}) on the calculator "
+                f"for pay date {summary.get('pay_date', '?')}")
         if summary.get("by_rule"):
-            parts.append(", ".join(f"{k}: {v}"
-                                   for k, v in summary["by_rule"].items()))
-        body = "; ".join(parts) + "."
+            body += ("; " + ", ".join(f"{k}: {v}"
+                                      for k, v in summary["by_rule"].items()))
+        body += "."
     else:
         title, body = "Check Tolls failed", error or "unknown error"
     try:

@@ -47,7 +47,7 @@ class ThreadScanMixin:
         if not self.thread_scan_enabled():
             return 0
         token = self.slack_token()
-        channels = db.list_channels()
+        channels = db.active_channels()   # deactivated (parked) channels skipped
         if not token and not get_session():
             return 0
         if not channels:

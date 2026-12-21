@@ -1,5 +1,6 @@
 """Channel poll (baseline `app/pipeline.py:850-909`): READ-ONLY scan of every
-configured channel for messages newer than the last seen ts.
+active channel for messages newer than the last seen ts (deactivated channels
+are skipped).
 
 The Slack client is constructed via the `seams` resolver so patches on
 `app.pipeline.SlackReadOnlyClient` take effect (02-engine §2.1:125,
@@ -17,9 +18,10 @@ from .formatting import _is_driver_message
 
 class PollerMixin:
     async def poll_once(self) -> int:
-        """Poll all channels once. Returns number of new messages processed."""
+        """Poll all ACTIVE channels once. Returns number of new messages
+        processed. Deactivated (parked) channels are skipped."""
         token = self.slack_token()
-        channels = db.list_channels()
+        channels = db.active_channels()
         if not token and not get_session():
             await feed.publish("warn", "No Slack token configured — polling paused")
             return 0
