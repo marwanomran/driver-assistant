@@ -452,6 +452,10 @@
 
     <div class="tabpane active" id="pane-channels">
       <div class="row">
+        <span class="badge off" id="driver-count-badge" style="display:none"></span>
+        <span class="hint grow">Channels are listed sorted by driver name.</span>
+      </div>
+      <div class="row">
         <input id="ch-id" class="grow" placeholder="Channel ID (C0…)">
         <input id="ch-name" placeholder="Name (optional)">
         <input id="ch-driver" placeholder="Driver name (optional)">
@@ -1353,6 +1357,15 @@ function connectWS() {
 async function loadChannels() {
   const r = await fetch('/api/channels');
   const chans = await r.json();
+  // Count distinct drivers: a channel counts toward the driver tally when a
+  // driver name is set (parsed at scan/import or typed in the UI); channels
+  // without one are still listed but not counted as drivers.
+  const drivers = new Set(chans.map(c => (c.driver || '').trim().toLowerCase()).filter(Boolean));
+  const badge = $('driver-count-badge');
+  if (badge) {
+    badge.textContent = `${drivers.size} driver${drivers.size === 1 ? '' : 's'}`;
+    badge.style.display = '';
+  }
   $('channel-list').innerHTML = chans.length ? chans.map(c => `
     <div class="chan">
       <div>#${escapeHtml(c.name || c.id)} <span class="meta">${escapeHtml(c.id)}${c.auto_scan ? ' · scanned' : ''}</span></div>
