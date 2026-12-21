@@ -6,6 +6,12 @@ coming Thursday the tab selects by default — no range filtering), then asks
 one question of the data: **which toll amounts are NOT owed by the current
 drivers** — charges left over from previous drivers.
 
+The report covers the CURRENT PAY WEEK only: the Monday-start week that
+contains the pay date. The calculator payload can span several ISO weeks
+(pending tolls from earlier weeks ride along), but tolls dated outside the
+pay week are excluded from counts, flags and the AI analysis — the report is
+strictly about this week's charges.
+
 `flag_tolls` applies three rules over the calculator's toll rows against the
 current equipment assignments and returns flag dicts (one per rule hit):
 
@@ -21,8 +27,9 @@ current equipment assignments and returns flag dicts (one per rule hit):
                     stuck past the grace count).
 
 Pending tolls are NOT skipped: they are exactly the charges the coming
-payroll run will pay out. There is no window — the calculator's default
-pay-date payload is the data, as displayed.
+payroll run will pay out. There is no user-chosen window — the week is
+derived from the pay date itself (see `_week_bounds` and the scoping step
+in `run_check`).
 
 Row shapes are the LIVE Spotter API shapes (verified by probe): calculator
 toll rows carry numeric amounts, driverId/truckId possibly null, dates as
@@ -46,10 +53,9 @@ TASK_KIND = "toll_check"
 
 # Fresh tolls need this long before "unattributed" counts: Spotter matches
 # them to trips asynchronously and stray rows linger for weeks before the
-# attribution lands. Live-data calibration: 3 days left ~3 weeks of still-
-# matching rows as flags (151/week-payload); 30 days isolates genuinely
-# stuck strays (this week 0, last week 3, whole payload 78) — the validated
-# baseline behaviour the dispatchers expect.
+# attribution lands. (With the report scoped to the 7-day pay week, such
+# stuck strays are always older than the week and fall outside it — the rule
+# stays in `flag_tolls` for its own tests and for any future wider scope.)
 GRACE_DAYS = 30
 
 # Strong references to in-flight background tasks: asyncio.create_task()
@@ -216,9 +222,19 @@ def flag_tolls(tolls, assignments, now=None, grace_days=GRACE_DAYS) -> list:
 
 # ------------------------------------------------------------- report shape
 
-def _week_monday(dt) -> str:
+def _week_bounds(dt):
+    """The Monday-start week containing dt: (monday, next_monday) dates.
+    The pay week — the scope of the whole report."""
     d = dt.date()
-    return (d - timedelta(days=d.weekday())).isoformat()
+    monday = d - timedelta(days=d.weekday())
+    return monday, monday + timedelta(days=7)
+
+
+def _in_week(toll, week_start, week_end) -> bool:
+    """True when the toll's date falls inside [week_start, week_end).
+    Toll rows with no parseable date cannot be placed in a week: excluded."""
+    dt = _toll_date(toll)
+    return dt is not None and week_start <= dt.date() < week_end
 
 
 def _coverage(tolls) -> dict:
@@ -229,25 +245,6 @@ def _coverage(tolls) -> dict:
         return {"start": "", "end": ""}
     return {"start": min(dates).date().isoformat(),
             "end": max(dates).date().isoformat()}
-
-
-def _week_breakdown(tolls, flagged_ids) -> dict:
-    """Toll count/amount per ISO week (Monday key), with the not-owed subset
-    — so 'this week' is visible at a glance in the report."""
-    out: dict = {}
-    for i, t in enumerate(tolls or []):
-        if not isinstance(t, dict):
-            continue
-        dt = _toll_date(t)
-        week = _week_monday(dt) if dt is not None else "unknown"
-        w = out.setdefault(week, {"tolls": 0, "amount": 0.0,
-                                  "not_owed": 0, "not_owed_amount": 0.0})
-        w["tolls"] += 1
-        w["amount"] = round(w["amount"] + _amount(t), 2)
-        if _toll_id(t, i) in flagged_ids:
-            w["not_owed"] += 1
-            w["not_owed_amount"] = round(w["not_owed_amount"] + _amount(t), 2)
-    return dict(sorted(out.items()))
 
 
 # ------------------------------------------------------------- task runner
@@ -281,8 +278,10 @@ async def start_check() -> str:
 
 def _ai_prompt(summary: dict, flags: list) -> str:
     """The analysis ask: not-owed counts + up to 20 flag details, one ask."""
-    lines = [f"Toll check — payroll calculator, pay date "
-             f"{summary.get('pay_date', '?')}: {summary.get('tolls', 0)} "
+    lines = [f"Toll check — payroll calculator, week of "
+             f"{summary.get('week_start', '?')} to "
+             f"{summary.get('week_end', '?')} (pay date "
+             f"{summary.get('pay_date', '?')}): {summary.get('tolls', 0)} "
              f"tolls (${summary.get('total_amount', 0):.2f} total); "
              f"{summary.get('flags', 0)} not owed by the current drivers "
              f"(${summary.get('flag_amount', 0):.2f})."]
@@ -321,11 +320,23 @@ async def run_check(task_id: str) -> None:
         data = await client.payroll_calc()
         tolls = data.get("tolls") or []
         pay_date = str(data.get("pay_date") or "")
-        total_amount = round(float(data.get("total_amount") or 0), 2)
+        # CURRENT PAY WEEK scope: the Monday-start week containing the pay
+        # date (fallback: the week containing now). The calculator payload
+        # can span several weeks — pending tolls from earlier weeks ride
+        # along — but the report is strictly about this week's charges, so
+        # anything dated outside the week is excluded from counts, flags and
+        # the AI analysis. Rows with no parseable date cannot be placed.
+        scope_dt = parse_spotter_dt(pay_date) or datetime.now(timezone.utc)
+        week_start, week_end = _week_bounds(scope_dt)   # week_end exclusive
+        scoped = [t for t in tolls
+                  if isinstance(t, dict) and _in_week(t, week_start, week_end)]
+        total_amount = round(sum(_amount(t) for t in scoped), 2)
+        week_start_iso = week_start.isoformat()
+        week_end_iso = (week_end - timedelta(days=1)).isoformat()
         await emit({"type": "result", "tool": "Spotter calculator",
                     "ok": True,
-                    "text": f"pay date {pay_date}: {len(tolls)} tolls, "
-                            f"${total_amount:.2f}"})
+                    "text": f"pay date {pay_date}: {len(scoped)} tolls this "
+                            f"week, ${total_amount:.2f}"})
 
         # Full assignment list: the endpoint answers a plain list; the
         # assignments() helper caps at 100 rows and the fleet is bigger.
@@ -337,7 +348,7 @@ async def run_check(task_id: str) -> None:
         await emit({"type": "result", "tool": "equipment assignments",
                     "ok": True, "text": f"{len(asgs)} assignments loaded"})
 
-        flags = flag_tolls(tolls, asgs)
+        flags = flag_tolls(scoped, asgs)
         n = db.add_flags(task_id, flags)
         by_rule: dict = {}
         flagged_ids: set = set()
@@ -348,12 +359,13 @@ async def run_check(task_id: str) -> None:
                 flagged_ids.add(f["toll_id"])
                 flag_amount += f["amount"]
         flag_amount = round(flag_amount, 2)
-        summary = {"pay_date": pay_date, "tolls": len(tolls),
-                   "total_amount": total_amount, "flags": n,
-                   "flag_amount": flag_amount, "by_rule": by_rule}
+        summary = {"pay_date": pay_date,
+                   "week_start": week_start_iso, "week_end": week_end_iso,
+                   "tolls": len(scoped), "total_amount": total_amount,
+                   "flags": n, "flag_amount": flag_amount, "by_rule": by_rule}
         report["pay_date"] = pay_date
-        report["coverage"] = _coverage(tolls)
-        report["weeks"] = _week_breakdown(tolls, flagged_ids)
+        report["week"] = {"start": week_start_iso, "end": week_end_iso}
+        report["coverage"] = _coverage(scoped)
         report["not_owed"] = {"count": n, "amount": flag_amount}
 
         # AI analysis (read-only chat). A decision model cannot free-text
@@ -402,8 +414,10 @@ async def run_check(task_id: str) -> None:
             title = (f"Check Tolls: clean — pay date "
                      f"{summary.get('pay_date', '?')}")
         body = (f"{summary.get('tolls', 0)} tolls "
-                f"(${summary.get('total_amount', 0):.2f}) on the calculator "
-                f"for pay date {summary.get('pay_date', '?')}")
+                f"(${summary.get('total_amount', 0):.2f}) this week "
+                f"({summary.get('week_start', '?')} to "
+                f"{summary.get('week_end', '?')}, pay date "
+                f"{summary.get('pay_date', '?')})")
         if summary.get("by_rule"):
             body += ("; " + ", ".join(f"{k}: {v}"
                                       for k, v in summary["by_rule"].items()))

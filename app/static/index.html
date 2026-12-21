@@ -145,9 +145,28 @@
   .chan { display: flex; justify-content: space-between; align-items: center;
           padding: 6px 10px; background: var(--panel2); border-radius: 6px; margin-bottom: 6px; }
   .chan .meta { color: var(--muted); font-size: 12px; }
-  /* History reuses the .bubble cards (bubbleHtml) and grows with the page —
-     no inner scrollbar, no height cap; this only spaces the cards apart. */
-  #decisions .bubble { margin-bottom: 8px; }
+  /* History is ONE merged feed (background tasks + message decisions,
+     newest first) — no separate sections pushing the bottom content down;
+     this only spaces the cards apart. */
+  #history-feed .bubble { margin-bottom: 8px; }
+  /* Check Tolls report: week header, stat cards, rule chips, AI box */
+  .stat-row { display: flex; gap: 8px; flex-wrap: wrap; margin: 2px 0 6px; }
+  .stat { flex: 1; min-width: 105px; background: var(--panel2);
+          border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+  .stat .n { font-size: 17px; font-weight: 700; line-height: 1.3; }
+  .stat .l { color: var(--muted); font-size: 11px; }
+  .stat.hot { border-color: var(--err); }
+  .stat.hot .n { color: var(--err); }
+  .stat.good { border-color: var(--ok); }
+  .stat.good .n { color: var(--ok); }
+  .rule-chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 8px; }
+  .rule-chips .chip { border-color: var(--warn); color: var(--warn); }
+  .ai-box { background: var(--panel2); border: 1px solid var(--border);
+            border-left: 3px solid var(--ok); border-radius: 8px;
+            padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere;
+            font-size: 13px; }
+  .ai-box .ai-l { color: var(--muted); font-size: 11px; text-transform: uppercase;
+                  letter-spacing: .05em; margin-bottom: 6px; }
   .hint { color: var(--muted); font-size: 12px; margin: 4px 0 10px; }
   .tabbar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
   .tabbar button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
@@ -734,11 +753,9 @@
     </div>
 
     <div class="tabpane" id="pane-history">
-      <h2 style="font-size:13px">Background tasks<button class="hlp" onclick="openTollCheck()" title="Start a new Check Tolls task" style="margin-left:6px">+</button></h2>
-      <div class="hint">Toll checks run in the background — open any task (running or finished) to see the AI's steps and report.</div>
-      <div id="toll-tasks"></div>
-      <h2 style="font-size:13px;margin-top:16px">Message decisions</h2>
-      <div id="decisions"></div>
+      <h2 style="font-size:13px">History<button class="hlp" onclick="openTollCheck()" title="Start a new Check Tolls task" style="margin-left:6px">+</button></h2>
+      <div class="hint">Background tasks and message decisions in one feed, newest first. Open any toll check to see the AI's steps and report.</div>
+      <div id="history-feed"></div>
     </div>
 
     <div class="tabpane" id="pane-metrics">
@@ -939,11 +956,11 @@
   <div class="review-box">
     <div class="review-head">
       <b>&#128678; Check Tolls</b>
-      <span class="hint grow">Payroll &rarr; Calculator, current pay date.</span>
+      <span class="hint grow">Payroll &rarr; Calculator, this week only.</span>
       <button class="small ghost" onclick="closeTollStart()">X close</button>
     </div>
     <div class="review-body">
-      <div class="hint">Reads the <b>Payroll &rarr; Calculator</b> tab for its current pay date (the coming Thursday — the week the tab shows by default, no range to pick) and lists the toll amounts <b>not owed by the current drivers</b> — charges left over from previous drivers, plus any tolls stuck with no driver or truck. Runs in the background &mdash; you can keep working; the report pops up when it's done and stays under Tasks.</div>
+      <div class="hint">Reads the <b>Payroll &rarr; Calculator</b> tab for its current pay date (the coming Thursday — the week the tab shows by default, no range to pick) and reports <b>this week only</b>: the toll amounts not owed by the current drivers — charges left over from previous drivers. Toll rows dated outside the pay week are excluded. Runs in the background &mdash; you can keep working; the report pops up when it's done and stays under Tasks.</div>
       <div class="row">
         <button class="primary small" id="toll-start-btn" onclick="startTollCheck()">Start check</button>
         <span id="toll-start-status" class="hint grow"></span>
@@ -953,18 +970,18 @@
 </div>
 
 <div id="toll-task-modal" onclick="if (event.target === this) closeTollTask()">
-  <div class="review-box">
+  <div class="review-box" style="width:min(660px,94vw)">
     <div class="review-head">
       <b>&#128678; Check Tolls</b>
       <span id="toll-task-status" class="hint grow"></span>
       <button class="small ghost" onclick="closeTollTask()">X close</button>
     </div>
     <div class="review-body">
-      <div id="toll-task-summary" class="hint"></div>
-      <div id="toll-task-weeks" class="hint"></div>
+      <div id="toll-task-week" style="font-size:13px"></div>
+      <div id="toll-task-stats"></div>
       <div id="toll-task-log" class="step-log"></div>
       <div id="toll-task-ai"></div>
-      <div id="toll-task-flags" style="max-height:220px;overflow-y:auto"></div>
+      <div id="toll-task-flags" style="max-height:260px;overflow-y:auto"></div>
     </div>
   </div>
 </div>
@@ -1145,7 +1162,7 @@ function tab(name) {
     b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('.tabpane').forEach(p =>
     p.classList.toggle('active', p.id === 'pane-' + name));
-  if (name === 'history') { loadDecisions(); loadTollTasks(); }
+  if (name === 'history') loadHistory();
   if (name === 'metrics') loadMetrics();
   if (name === 'channels') { loadChannels(); refreshSessionStatus(); }
   if (name === 'settings') loadSettings();
@@ -1340,6 +1357,8 @@ function addEvent(ev, replay) {
   // Check Tolls finished (or failed): the alert carries the task id — pop
   // the report open. Replay on reconnect must not re-pop old completions.
   if (!replay && ev.data && ev.data.task_id) openTollTask(ev.data.task_id);
+  if (ev.data && ev.data.task_id && $('pane-history').classList.contains('active'))
+    loadTollTasks();      // finished task card updates in the merged feed
   if (ev.kind === 'knowledge' && !replay
       && $('pane-knowledge').classList.contains('active')) loadKnowledge();
 }
@@ -5423,28 +5442,81 @@ function histOutcome(act, qt) {
     default: return `logged — no action needed (${qt})`;
   }
 }
+// The History tab is ONE merged feed: background tasks (Check Tolls runs)
+// and message decisions, interleaved newest-first by timestamp. Each side is
+// cached, then renderHistoryFeed() sorts the union into a single list — no
+// separate sections pushing the bottom content down. Task cards open the
+// task modal (live or finished); decision cards are the usual bubbles.
+let _histTasks = [];       // toll-check tasks, newest first
+let _histDecisions = [];   // message decisions, newest first
+
+function taskBubbleHtml(t) {
+  const s = t.summary || {};
+  const when = new Date((t.started_at || 0) * 1000).toLocaleString();
+  let sub;
+  if (t.status === 'running') sub = 'running…';
+  else if (s.tolls !== undefined) {
+    sub = 'week of ' + (s.week_start || '?') + ' · ' + s.tolls
+        + ' tolls · ' + (s.flags || 0) + ' not owed';
+  } else sub = tollTaskLabel(t).replace('Check Tolls — ', '');
+  if (t.error) sub += ' — ' + t.error;
+  return '<div class="bubble" style="cursor:pointer;border-left-color:var(--warn)" '
+       + 'onclick="openTollTask(\'' + escapeHtml(t.id) + '\')">'
+       + '<div>' + tollStatusIcon(t.status) + ' <b>Check Tolls</b> '
+       + '<span class="badge">' + escapeHtml(t.status) + '</span></div>'
+       + '<div class="hint">' + escapeHtml(when) + ' · ' + escapeHtml(sub)
+       + ' — open for the report</div></div>';
+}
+
+function decisionBubbleHtml(d) {
+  const c = d.classification || {};
+  const act = d.action || 'log';
+  const qt = c.query_type || '?';
+  const status = act.startsWith('dry-run') ? 'dryrun' : (HIST_STATUS[act] || 'done');
+  const res = { ...c }; delete res.reasoning; delete res.error; // reasoning -> "AI thinking"
+  const b = {
+    key: `${d.channel_id || ''}:${d.ts || ''}`,
+    created: d.created_at, channel_name: d.channel_name,
+    status, text: d.text, sender: d.sender, link: d.link,
+    thinking: c.reasoning || '',
+    result: Object.keys(res).length ? res : null,
+    outcome: act === 'error' ? '' : histOutcome(act, qt),
+    error: act === 'error' ? (c.error || 'classification failed') : '',
+  };
+  if (!bubbleData.has(b.key)) bubbleData.set(b.key, b);
+  return `<div class="bubble st-${status}" data-key="${escapeHtml(b.key)}">${bubbleHtml(b)}</div>`;
+}
+
+function renderHistoryFeed() {
+  const box = $('history-feed');
+  if (!box) return;
+  const items = [];
+  for (const t of _histTasks)
+    items.push({ ts: t.started_at || 0, html: taskBubbleHtml(t) });
+  for (const d of _histDecisions)
+    items.push({ ts: d.created_at || 0, html: decisionBubbleHtml(d) });
+  items.sort((a, b) => b.ts - a.ts);      // newest first, both kinds mixed
+  box.innerHTML = items.length
+    ? items.map(i => i.html).join('')
+    : '<div class="hint">No history yet — start a toll check with the + button.</div>';
+}
+
 async function loadDecisions() {
   const r = await fetch('/api/decisions?limit=1000000'); // all history - grows with the page
-  const items = await r.json();
-  $('decisions').innerHTML = items.length ? items.map(d => {
-    const c = d.classification || {};
-    const act = d.action || 'log';
-    const qt = c.query_type || '?';
-    const status = act.startsWith('dry-run') ? 'dryrun' : (HIST_STATUS[act] || 'done');
-    const res = { ...c }; delete res.reasoning; delete res.error; // reasoning -> "AI thinking"
-    const b = {
-      key: `${d.channel_id || ''}:${d.ts || ''}`,
-      created: d.created_at, channel_name: d.channel_name,
-      status, text: d.text, sender: d.sender, link: d.link,
-      thinking: c.reasoning || '',
-      result: Object.keys(res).length ? res : null,
-      outcome: act === 'error' ? '' : histOutcome(act, qt),
-      error: act === 'error' ? (c.error || 'classification failed') : '',
-    };
-    if (!bubbleData.has(b.key)) bubbleData.set(b.key, b);
-    return `<div class="bubble st-${status}" data-key="${escapeHtml(b.key)}">${bubbleHtml(b)}</div>`;
-  }).join('') : '<div class="hint">No decisions yet.</div>';
+  _histDecisions = await r.json();
+  renderHistoryFeed();
 }
+
+async function loadTollTasks() {
+  try {
+    const r = await fetch('/api/tolls/check/tasks');
+    const j = await r.json();
+    _histTasks = j.tasks || [];
+  } catch (e) { /* keep the cached list; the merged feed still renders */ }
+  renderHistoryFeed();
+}
+
+function loadHistory() { return Promise.all([loadDecisions(), loadTollTasks()]); }
 
 // ---------- check tolls (background task) ----------
 // The start dialog POSTs /api/tolls/check; the runner broadcasts its steps on
@@ -5508,42 +5580,11 @@ async function startTollCheck() {
       return;
     }
     closeTollStart();
-    loadTollTasks();
     openTollTask(j.task_id);
   } catch (e) {
     status.textContent = 'Could not start the check: ' + e;
   } finally {
     btn.disabled = false;
-  }
-}
-
-async function loadTollTasks() {
-  const box = $('toll-tasks');
-  if (!box) return;
-  try {
-    const r = await fetch('/api/tolls/check/tasks');
-    const j = await r.json();
-    const tasks = j.tasks || [];
-    box.innerHTML = tasks.length ? tasks.map(t => {
-      const s = t.summary || {};
-      const when = new Date((t.started_at || 0) * 1000).toLocaleString();
-      let sub;
-      if (t.status === 'running') sub = 'running…';
-      else if (s.tolls !== undefined)
-        sub = s.tolls + ' tolls · ' + (s.flags || 0) + ' not owed';
-      else sub = t.status;
-      if (t.error) sub += ' — ' + t.error;
-      return '<div class="bubble" style="cursor:pointer" '
-           + 'onclick="openTollTask(\'' + escapeHtml(t.id) + '\')">'
-           + '<div>' + tollStatusIcon(t.status) + ' '
-           + escapeHtml(tollTaskLabel(t)) + '</div>'
-           + '<div class="hint">' + escapeHtml(when) + ' · '
-           + escapeHtml(sub) + '</div></div>';
-    }).join('')
-      : '<div class="hint">No toll checks yet — start one with the + button.</div>';
-  } catch (e) {
-    box.innerHTML = '<div class="hint">Could not load tasks: '
-                  + escapeHtml(String(e)) + '</div>';
   }
 }
 
@@ -5557,6 +5598,14 @@ function renderTollSteps(steps) {
     return;
   }
   for (const s of steps) addStepTo(log, s);
+}
+
+// "2026-12-21" -> "Mon 21 Dec 2026" (locale-aware; raw iso as fallback)
+function fmtDay(iso) {
+  const d = new Date(String(iso) + 'T00:00:00');
+  return isNaN(d) ? String(iso)
+    : d.toLocaleDateString(undefined,
+        { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
 }
 
 async function refreshTollTask() {
@@ -5577,76 +5626,99 @@ async function refreshTollTask() {
   const s = t.summary || {};
   const rep = t.report || {};
   const running = t.status === 'running';
-  $('toll-task-status').textContent = tollStatusIcon(t.status) + ' '
-    + t.status + (s.pay_date ? ' — pay date ' + s.pay_date
-                             : ' — last ' + t.window_days + ' days');
+  $('toll-task-status').textContent = tollStatusIcon(t.status) + ' ' + t.status;
+  const wk = $('toll-task-week');
   if (running) {
-    $('toll-task-summary').textContent =
-      'Checking Spotter — steps appear in the log below…';
-    $('toll-task-weeks').innerHTML = '';
+    wk.textContent = 'Checking Spotter \u2014 steps appear in the log below\u2026';
+    $('toll-task-stats').innerHTML = '';
     $('toll-task-ai').innerHTML = '';
     $('toll-task-flags').innerHTML = '';
     return;
   }
   // Finished: render the full report once, then stop polling.
   if (_tollPoll) { clearInterval(_tollPoll); _tollPoll = null; }
-  const bits = [];
-  if (s.tolls !== undefined) bits.push(s.tolls + ' tolls');
-  if (s.total_amount !== undefined)
-    bits.push('$' + Number(s.total_amount).toFixed(2) + ' total');
-  if (s.flags !== undefined)
-    bits.push(s.flags + ' not owed by current drivers'
-      + (s.flag_amount !== undefined
-         ? ' ($' + Number(s.flag_amount).toFixed(2) + ')' : ''));
-  if (s.by_rule)
-    bits.push(Object.keys(s.by_rule).map(k =>
-      (TOLL_RULE_LABEL[k] || k) + ': ' + s.by_rule[k]).join(', '));
-  $('toll-task-summary').textContent =
-    bits.join(' · ') || (t.error ? 'Failed: ' + t.error : '');
-  // Week breakdown (calculator-era reports): per-week toll totals plus the
-  // not-owed subset, so "this week" is visible at a glance.
-  const wk = $('toll-task-weeks');
-  const entries = Object.entries(rep.weeks || {});
-  wk.innerHTML = entries.length
-    ? '<b>Tolls by week:</b> ' + entries.map(([w, v]) => {
-        let line = w + ': ' + v.tolls + ' ($'
-          + Number(v.amount || 0).toFixed(2) + ')';
-        if (v.not_owed) line += ', ' + v.not_owed + ' not owed ($'
-          + Number(v.not_owed_amount || 0).toFixed(2) + ')';
-        return line;
-      }).join(' &middot; ')
-    : '';
+  // Week header: the report covers the current pay week only. Calculator-era
+  // tasks carry report.week; older window tasks fall back to pay date/window.
+  const w = rep.week || {};
+  let head;
+  if (w.start)
+    head = '<b>Week of ' + escapeHtml(fmtDay(w.start)) + ' &ndash; '
+         + escapeHtml(fmtDay(w.end)) + '</b>'
+         + (s.pay_date ? ' &middot; pay date ' + escapeHtml(fmtDay(s.pay_date))
+                        : '');
+  else if (s.pay_date) head = 'Pay date ' + escapeHtml(s.pay_date);
+  else head = 'Last ' + escapeHtml(String(t.window_days || '?')) + ' days';
+  wk.innerHTML = head;
+  // Stat cards: this week's tolls + total, and the not-owed subset up front;
+  // the rule breakdown sits under them as chips.
+  let statsHtml = '';
+  if (t.error) {
+    statsHtml = '<div class="hint" style="color:var(--err)">Failed: '
+              + escapeHtml(t.error) + '</div>';
+  } else {
+    const cards = [];
+    if (s.tolls !== undefined)
+      cards.push('<div class="stat"><div class="n">' + s.tolls + '</div>'
+               + '<div class="l">tolls this week</div></div>');
+    if (s.total_amount !== undefined)
+      cards.push('<div class="stat"><div class="n">$'
+               + Number(s.total_amount).toFixed(2) + '</div>'
+               + '<div class="l">total charged</div></div>');
+    if (s.flags !== undefined) {
+      const cls = s.flags ? 'stat hot' : 'stat good';
+      cards.push('<div class="' + cls + '"><div class="n">' + s.flags + '</div>'
+               + '<div class="l">not owed by current drivers</div></div>');
+      if (s.flag_amount !== undefined)
+        cards.push('<div class="' + cls + '"><div class="n">$'
+                 + Number(s.flag_amount).toFixed(2) + '</div>'
+                 + '<div class="l">not owed amount</div></div>');
+    }
+    if (cards.length)
+      statsHtml = '<div class="stat-row">' + cards.join('') + '</div>';
+    if (s.by_rule)
+      statsHtml += '<div class="rule-chips">' + Object.keys(s.by_rule).map(k =>
+        '<span class="chip">' + escapeHtml(TOLL_RULE_LABEL[k] || k)
+        + ': ' + s.by_rule[k] + '</span>').join('') + '</div>';
+  }
+  $('toll-task-stats').innerHTML = statsHtml;
   renderTollSteps(rep.steps || []);
   const ai = rep.ai || '';
   const aiErr = rep.ai_error || '';
   $('toll-task-ai').innerHTML =
-    (ai ? '<div class="hint" style="white-space:pre-wrap">'
-          + escapeHtml(ai) + '</div>' : '')
+    (ai ? '<div class="ai-box"><div class="ai-l">AI analysis</div>'
+           + escapeHtml(ai) + '</div>' : '')
     + (aiErr ? '<div class="hint">AI analysis unavailable: '
                + escapeHtml(aiErr) + '</div>' : '');
   const flags = j.flags || [];
-  $('toll-task-flags').innerHTML = flags.length ? flags.map(f => {
-    const label = TOLL_RULE_LABEL[f.rule] || f.rule;
-    const meta = [f.driver_name || f.driver_id || 'no driver',
-                  f.license_plate, f.plaza, f.posting_dt]
-      .filter(Boolean).join(' · ');
-    return '<div class="alert-item"><div class="grow">'
-         + '<b>' + escapeHtml(label) + '</b>'
-         + '<div class="hint">' + escapeHtml(f.detail || '') + '</div>'
-         + '<div class="hint">' + escapeHtml(meta) + '</div></div>'
-         + '<div><b>$' + Number(f.amount || 0).toFixed(2) + '</b></div>'
-         + '</div>';
-  }).join('') : '<div class="hint">No flags — tolls look clean.</div>';
-  loadTollTasks();                    // keep the History list fresh
+  $('toll-task-flags').innerHTML =
+    ((flags.length || s.flags !== undefined)
+      ? '<div class="hint" style="margin:8px 0 6px"><b>Not owed by current drivers'
+        + (s.flag_amount !== undefined
+           ? ' &mdash; $' + Number(s.flag_amount).toFixed(2) : '') + '</b></div>'
+      : '')
+    + (flags.length ? flags.map(f => {
+        const label = TOLL_RULE_LABEL[f.rule] || f.rule;
+        const meta = [f.driver_name || f.driver_id || 'no driver',
+                      f.license_plate, f.plaza, f.posting_dt]
+          .filter(Boolean).join(' \u00b7 ');
+        return '<div class="alert-item"><div class="grow">'
+             + '<b>' + escapeHtml(label) + '</b>'
+             + '<div class="hint">' + escapeHtml(f.detail || '') + '</div>'
+             + '<div class="hint">' + escapeHtml(meta) + '</div></div>'
+             + '<div><b>$' + Number(f.amount || 0).toFixed(2) + '</b></div>'
+             + '</div>';
+      }).join('')
+      : (t.error ? '' : '<div class="hint">No flags \u2014 tolls look clean.</div>'));
+  loadTollTasks();                    // keep the merged History feed fresh
 }
 
 async function openTollTask(id) {
   if (!id) return;
   _tollTaskId = id;
   $('toll-task-modal').classList.add('open');
-  $('toll-task-status').textContent = 'Loading…';
-  $('toll-task-summary').textContent = '';
-  $('toll-task-weeks').innerHTML = '';
+  $('toll-task-status').textContent = 'Loading\u2026';
+  $('toll-task-week').textContent = '';
+  $('toll-task-stats').innerHTML = '';
   $('toll-task-ai').innerHTML = '';
   $('toll-task-flags').innerHTML = '';
   // Register the log so live review-step events for this task render.

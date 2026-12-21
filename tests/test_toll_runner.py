@@ -18,14 +18,30 @@ from app.integrations import tms
 from app.integrations.ai import AIError
 from app.integrations.tms import SpotterError
 
-# Posted 40 days before 'now' — older than the unattributed grace period,
-# so the happy-path fixture deterministically yields one flag.
-_OLD = (datetime.now(timezone.utc) - timedelta(days=40))
-POSTING = _OLD.strftime("%Y-%m-%d %H:%M:%S UTC")
+# Tolls inside the pay week: the runner scopes everything to the week
+# containing FakeSpotter's pay date (2026-12-24, a Thursday — Monday-start
+# week 2026-12-21..2026-12-27), so fixtures must be dated within it.
+#   TOLL       — driver "111" charged to truck "12211" (ASG: driverAId 111,
+#                contract start 2026-11-01) -> no flag (on-truck, post-start).
+#   TOLL_FLAG  — driver "222" charged to the same truck -> driver_mismatch
+#                (deterministically flagged inside the week).
+#   TOLL_OUT   — same as TOLL_FLAG but dated the previous Sunday: outside
+#                the pay week -> excluded by scoping even though it would flag.
+_POSTING = datetime(2026, 12, 23, 8, 30, tzinfo=timezone.utc)
+POSTING = _POSTING.strftime("%Y-%m-%d %H:%M:%S UTC")
+PAY_DATE = "2026-12-24"
+_OUTSIDE = _POSTING - timedelta(days=3)
+OUTSIDE_POSTING = _OUTSIDE.strftime("%Y-%m-%d %H:%M:%S UTC")
 
-TOLL = {"id": "t1", "driverId": "", "truckId": "", "postingDt": POSTING,
+TOLL = {"id": "t1", "driverId": "111", "truckId": "12211", "postingDt": POSTING,
         "exitDt": "", "amount": 47.84, "plaza": "Plaza-E",
         "licensePlate": "ABC123", "isPending": False}
+TOLL_FLAG = {"id": "t2", "driverId": "222", "truckId": "12211",
+             "postingDt": POSTING, "exitDt": "", "amount": 12.00,
+             "plaza": "Plaza-W", "licensePlate": "DEF456", "isPending": True}
+TOLL_OUT = {"id": "t9", "driverId": "222", "truckId": "12211",
+            "postingDt": OUTSIDE_POSTING, "exitDt": "", "amount": 12.00,
+            "plaza": "Plaza-X", "licensePlate": "XYZ999", "isPending": True}
 ASG = {"id": "12211", "unitId": "SET-C201", "truckProfileId": "3283",
        "driverAId": "111", "driverAFullName": "Ann",
        "driverAContractStart": "2026-11-01",
@@ -48,7 +64,7 @@ class FakeSpotter:
         if self.calc_exc:
             raise self.calc_exc
         total = sum(float(r.get("amount") or 0) for r in self.tolls_rows)
-        return {"pay_date": "2026-12-24", "count": len(self.tolls_rows),
+        return {"pay_date": PAY_DATE, "count": len(self.tolls_rows),
                 "total_amount": round(total, 2), "tolls": self.tolls_rows}
 
     async def get(self, path, params=None):
@@ -126,7 +142,7 @@ def test_start_check_refuses_second_task(wired):
 
 
 def test_run_check_happy_path(wired, monkeypatch):
-    fake = FakeSpotter(tolls_rows=[TOLL], asg_rows=[ASG])
+    fake = FakeSpotter(tolls_rows=[TOLL, TOLL_FLAG], asg_rows=[ASG])
     monkeypatch.setattr(tms, "SpotterClient", lambda: fake)
     chat_calls = []
     monkeypatch.setattr("app.knowledge_agent.run_chat",
@@ -137,18 +153,22 @@ def test_run_check_happy_path(wired, monkeypatch):
 
     t = db.get_task(tid)
     assert t["status"] == "done"
-    assert t["summary"]["pay_date"] == "2026-12-24"
-    assert t["summary"]["tolls"] == 1
+    assert t["summary"]["pay_date"] == PAY_DATE
+    assert t["summary"]["week_start"] == "2026-12-21"
+    assert t["summary"]["week_end"] == "2026-12-27"
+    assert t["summary"]["tolls"] == 2
+    assert t["summary"]["total_amount"] == 59.84
     assert t["summary"]["flags"] == 1
-    assert t["summary"]["by_rule"]["unattributed"] == 1
-    assert t["summary"]["flag_amount"] == 47.84
+    assert t["summary"]["by_rule"]["driver_mismatch"] == 1
+    assert t["summary"]["flag_amount"] == 12.00
+    assert t["report"]["week"] == {"start": "2026-12-21", "end": "2026-12-27"}
     assert t["report"]["ai"]  # AI final text recorded
-    assert t["report"]["not_owed"] == {"count": 1, "amount": 47.84}
+    assert t["report"]["not_owed"] == {"count": 1, "amount": 12.00}
     assert t["error"] == ""
 
     flags = db.task_flags(tid)
     assert len(flags) == 1
-    assert flags[0]["rule"] == "unattributed"
+    assert flags[0]["rule"] == "driver_mismatch"
 
     alerts = _alerts()
     assert len(alerts) == 1
@@ -168,9 +188,11 @@ def test_run_check_happy_path(wired, monkeypatch):
     assert chat_calls, "AI analysis must run when a chat provider exists"
 
 
-def test_run_check_week_breakdown(wired, monkeypatch):
-    """The report groups tolls by ISO week so 'this week' is visible."""
-    fake = FakeSpotter(tolls_rows=[TOLL], asg_rows=[ASG])
+def test_run_check_scopes_to_pay_week(wired, monkeypatch):
+    """The report covers the pay week only: tolls dated outside it are
+    excluded from counts, flags and totals (even when they'd be flagged)."""
+    fake = FakeSpotter(tolls_rows=[TOLL, TOLL_FLAG, TOLL_OUT],
+                       asg_rows=[ASG])
     monkeypatch.setattr(tms, "SpotterClient", lambda: fake)
     monkeypatch.setattr("app.knowledge_agent.run_chat",
                         _chat(result={"final": "clean"}))
@@ -178,11 +200,15 @@ def test_run_check_week_breakdown(wired, monkeypatch):
     tid = db.create_task("toll_check", 0)
     asyncio.run(toll_check.run_check(tid))
 
-    weeks = db.get_task(tid)["report"].get("weeks") or {}
-    assert weeks, "week breakdown must be present"
-    total = sum(w["tolls"] for w in weeks.values())
-    assert total == 1
-    assert any(w["not_owed"] == 1 for w in weeks.values())
+    t = db.get_task(tid)
+    assert t["status"] == "done"
+    # only the in-week tolls survive scoping: 2 tolls, $59.84, one flag
+    assert t["summary"]["tolls"] == 2
+    assert t["summary"]["total_amount"] == 59.84
+    assert t["summary"]["flags"] == 1
+    assert t["report"]["week"] == {"start": "2026-12-21", "end": "2026-12-27"}
+    ids = [f["toll_id"] for f in db.task_flags(tid)]
+    assert ids == ["t2"]            # the outside-week mismatch (t9) is excluded
 
 
 def test_run_check_persists_steps_for_later_viewing(wired, monkeypatch):
@@ -205,7 +231,7 @@ def test_run_check_persists_steps_for_later_viewing(wired, monkeypatch):
 
 
 def test_run_check_ai_failure_still_completes(wired, monkeypatch):
-    fake = FakeSpotter(tolls_rows=[TOLL], asg_rows=[ASG])
+    fake = FakeSpotter(tolls_rows=[TOLL, TOLL_FLAG], asg_rows=[ASG])
     monkeypatch.setattr(tms, "SpotterClient", lambda: fake)
     monkeypatch.setattr("app.knowledge_agent.run_chat",
                         _chat(exc=AIError("provider down")))
@@ -245,7 +271,7 @@ def test_run_check_decision_provider_skips_ai(wired, monkeypatch):
     from app import pipeline as pipeline_mod
     monkeypatch.setattr(pipeline_mod.pipeline, "provider_cfg",
                         lambda: {"kind": "decision", "label": "openjev"})
-    fake = FakeSpotter(tolls_rows=[TOLL], asg_rows=[ASG])
+    fake = FakeSpotter(tolls_rows=[TOLL, TOLL_FLAG], asg_rows=[ASG])
     monkeypatch.setattr(tms, "SpotterClient", lambda: fake)
     chat_calls = []
     monkeypatch.setattr("app.knowledge_agent.run_chat", _chat(calls=chat_calls))
