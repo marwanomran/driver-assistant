@@ -5,11 +5,17 @@ from .connection import _conn
 
 
 def list_channels() -> list[dict]:
-    """All tracked channels, alphabetical by name."""
+    """All tracked channels, sorted by the driver's name (alphabetically),
+    falling back to the channel name for rows with no driver name."""
     con = _conn()
     rows = con.execute("SELECT * FROM channels ORDER BY name").fetchall()
     con.close()
-    return [dict(r) for r in rows]
+    out = [dict(r) for r in rows]
+    # Sort by driver name when present, otherwise by channel name. A driver
+    # name is set by scan/import (parsed from the channel name) or edited by
+    # the user in the UI; the channel name alone is not a good sort key.
+    out.sort(key=lambda c: (c.get("driver") or c.get("name") or "").lower())
+    return out
 
 
 def add_channel(channel_id: str, name: str, auto_scan: int = 0, driver: str = "") -> None:
