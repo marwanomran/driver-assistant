@@ -1,0 +1,141 @@
+"""Model listing + LM Studio model-load routes (baseline
+`app/server.py:977–1095`).
+
+GET /api/models lists the active (or named) provider's models over HTTP;
+POST /api/models/load-model drives LM Studio's REST load endpoint with the
+per-provider loading settings and reports the loaded model `type` ('decision'
+= usable for /v1/systemone). External modules per 01-server.md §7.1: `db`,
+`config` (DEFAULT_PROVIDERS), `feed`, `httpx`.
+"""
+from typing import Optional
+
+import httpx
+from fastapi import APIRouter
+from fastapi.responses import JSONResponse
+
+from .. import db
+from ..activity import feed
+from ..config import DEFAULT_PROVIDERS
+
+router = APIRouter()
+
+
+# ---------------- model listing (strata / LM Studio / any OpenAI-compatible) --------
+
+@router.get("/api/models")
+async def list_models(provider: Optional[str] = None):
+    name = provider or db.get_setting("active_provider", "strata")
+    providers = db.get_setting("providers", {}) or {}
+    cfg = providers.get(name) or DEFAULT_PROVIDERS.get(name, {})
+    base = (cfg.get("base_url") or "").rstrip("/")
+    if not base:
+        return JSONResponse({"ok": False, "error": "provider has no base_url"}, status_code=400)
+    headers = {}
+    if cfg.get("api_key"):
+        headers["Authorization"] = f"Bearer {cfg['api_key']}"
+        # Anthropic's native /models endpoint wants x-api-key (its OpenAI
+        # compatibility layer only covers /chat/completions), so send both.
+        if "anthropic.com" in base:
+            headers["x-api-key"] = cfg["api_key"]
+            headers["anthropic-version"] = "2023-06-01"
+    try:
+        async with httpx.AsyncClient(timeout=10) as c:
+            r = await c.get(f"{base}/models", headers=headers)
+        if r.status_code != 200:
+            # Cloud providers return a clear auth error without a valid key —
+            # surface it instead of an empty list.
+            try:
+                err = r.json().get("error")
+                if isinstance(err, dict):
+                    err = err.get("message") or str(err)
+                msg = err or r.text[:200]
+            except Exception:
+                msg = r.text[:200]
+            return JSONResponse({"ok": False,
+                                 "error": f"HTTP {r.status_code}: {msg}"},
+                                status_code=400)
+        data = r.json()
+    except Exception as e:
+        return JSONResponse({"ok": False,
+                             "error": f"{cfg.get('label', name)} unreachable: {e}"},
+                            status_code=400)
+    models = sorted(m.get("id", "") for m in data.get("data", []) if m.get("id"))
+    return {"ok": True, "provider": name, "models": models, "current": cfg.get("model", "")}
+
+
+# ---------------- LM Studio model loading (REST /api/v1/models/load) ----------------
+
+def _lmstudio_root(base_url: str) -> str:
+    """http://host:1234/v1 -> http://host:1234 (LM Studio REST root)."""
+    root = (base_url or "").rstrip("/")
+    # Check "/api/v1" BEFORE "/v1" — the longer suffix wins.
+    for suffix in ("/api/v1", "/v1"):
+        if root.endswith(suffix):
+            root = root[:-len(suffix)]
+            break
+    return root
+
+
+@router.post("/api/models/load-model")
+async def load_model(payload: dict):
+    """Load a model into LM Studio with the configured loading settings.
+
+    POST {root}/api/v1/models/load with context_length / eval_batch_size /
+    flash_attention / num_experts / offload_kv_cache_to_gpu / echo_load_config
+    from the per-provider loading settings. The response reports the model
+    `type` — 'decision' means it can serve /v1/systemone (Jev/OpenJev).
+    """
+    name = payload.get("provider") or db.get_setting("active_provider", "strata")
+    providers = db.get_setting("providers", {}) or {}
+    cfg = providers.get(name) or DEFAULT_PROVIDERS.get(name, {})
+    base = cfg.get("base_url") or ""
+    if not base:
+        return JSONResponse({"ok": False, "error": "provider has no base_url"},
+                            status_code=400)
+    root = _lmstudio_root(base)
+    loading = ((db.get_setting("loading", {}) or {}).get(name) or {})
+    body = {
+        "model": cfg.get("model", ""),
+        "context_length": loading.get("context_length", 4096),
+        "eval_batch_size": loading.get("eval_batch_size", 512),
+        "flash_attention": loading.get("flash_attention", True),
+        "num_experts": loading.get("num_experts", -1),
+        "offload_kv_cache_to_gpu": loading.get("offload_kv_cache_to_gpu", False),
+        "echo_load_config": loading.get("echo_load_config", True),
+    }
+    if not body["model"]:
+        return JSONResponse({"ok": False,
+                             "error": "no model set for this provider — pick or type one first"},
+                            status_code=400)
+    try:
+        async with httpx.AsyncClient(timeout=300) as c:
+            r = await c.post(f"{root}/api/v1/models/load", json=body)
+    except Exception as e:
+        msg = (f"{cfg.get('label', name)} unreachable at {root} — is LM Studio running "
+               f"with its server on? ({e})")
+        await feed.publish("error", f"Load model failed: {msg}")
+        return JSONResponse({"ok": False, "error": msg}, status_code=400)
+    try:
+        data = r.json()
+    except Exception:
+        data = {"raw": r.text[:300]}
+    if r.status_code != 200:
+        err = data.get("error") if isinstance(data.get("error"), dict) else data.get("error")
+        msg = (err.get("message") if isinstance(err, dict) else err) or r.text[:300]
+        await feed.publish("error", f"Load model failed: HTTP {r.status_code}: {msg}")
+        return JSONResponse({"ok": False, "error": f"HTTP {r.status_code}: {msg}"},
+                            status_code=400)
+    mtype = data.get("type", "?")
+    note = ""
+    if cfg.get("kind") == "decision" and mtype != "decision":
+        note = (f"WARNING: loaded a '{mtype}' model but this provider is a decision "
+                f"route — /v1/systemone needs a decision model (openjev, kev, clef, …)")
+    elif mtype == "decision":
+        note = "Decision model loaded — /v1/systemone is ready."
+    await feed.publish("settings",
+                       f"Loaded {body['model']} ({mtype}) in {data.get('load_time_seconds', '?')}s"
+                       + (f" — {note}" if note else ""))
+    return {"ok": True, "provider": name, "model": body["model"],
+            "type": mtype, "instance_id": data.get("instance_id"),
+            "load_time_seconds": data.get("load_time_seconds"),
+            "status": data.get("status"), "note": note, "load_config": data.get("load_config")}

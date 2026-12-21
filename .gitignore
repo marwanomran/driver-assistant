@@ -20,4 +20,5 @@ dist/
 # Internal dev artifacts (business data / session notes / dev scripts)
 extracted/
 tools/
+!docs/**/tools/
 MORNING_SUMMARY.md
