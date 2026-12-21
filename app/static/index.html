@@ -287,6 +287,30 @@
   #manual-modal, #update-modal, #sanitize-modal, #diff-modal, #log-modal, #toll-start-modal, #toll-task-modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
                   align-items: center; justify-content: center; z-index: 60; }
   #manual-modal.open, #update-modal.open, #sanitize-modal.open, #diff-modal.open, #log-modal.open, #toll-start-modal.open, #toll-task-modal.open { display: flex; }
+  /* Check Tolls report window: actions/steps pane on the LEFT (Ask-AI style),
+     report on the right. The divider resizes the panes and the corner grip
+     resizes the whole window — both sizes are remembered per driver. */
+  #toll-task-box { width: min(920px, 94vw); height: min(640px, 90vh);
+          min-width: 620px; min-height: 380px; overflow: hidden; position: relative;
+          background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+          display: flex; flex-direction: column; }
+  #toll-task-grip { position: absolute; right: 0; bottom: 0; width: 16px; height: 16px;
+          cursor: nwse-resize; z-index: 5; }
+  #toll-task-grip::after { content: ''; position: absolute; right: 3px; bottom: 3px;
+          width: 7px; height: 7px; border-right: 2px solid var(--muted);
+          border-bottom: 2px solid var(--muted); border-radius: 0 0 2px 0; }
+  #toll-task-grip:hover::after, #toll-task-grip.on::after { border-color: var(--text); }
+  #toll-task-panes { flex: 1; display: flex; min-height: 0; }
+  #toll-task-steps { width: 280px; min-width: 170px; max-width: 520px;
+          display: flex; flex-direction: column; border-right: 1px solid var(--border);
+          background: #121826; }
+  /* the step log fills the left pane — no 230px cap like the inline modals */
+  #toll-task-steps #toll-task-log { flex: 1; max-height: none; border: 0;
+          border-radius: 0; background: transparent; display: flex; }
+  #toll-task-split { flex: none; width: 5px; cursor: col-resize; }
+  #toll-task-split:hover, #toll-task-split.on { background: var(--border); }
+  #toll-task-report { flex: 1; min-width: 0; overflow-y: auto;
+          padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
   /* Tasks dropdown in the header: small menu listing background tasks */
   #tasks-wrap { position: relative; display: inline-block; }
   #tasks-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 70;
@@ -967,20 +991,27 @@
   </div>
 </div>
 
-<div id="toll-task-modal" onclick="if (event.target === this) closeTollTask()">
-  <div class="review-box" style="width:min(660px,94vw)">
+<div id="toll-task-modal" onpointerdown="_tollBackdropDown = (event.target === this)" onclick="if (_tollBackdropDown && event.target === this) closeTollTask()">
+  <div id="toll-task-box">
     <div class="review-head">
       <b>&#128678; Check Tolls</b>
       <span id="toll-task-status" class="hint grow"></span>
       <button class="small ghost" onclick="closeTollTask()">X close</button>
     </div>
-    <div class="review-body">
-      <div id="toll-task-week" style="font-size:13px"></div>
-      <div id="toll-task-stats"></div>
-      <div id="toll-task-log" class="step-log"></div>
-      <div id="toll-task-ai"></div>
-      <div id="toll-task-flags" style="max-height:260px;overflow-y:auto"></div>
+    <div id="toll-task-panes">
+      <div id="toll-task-steps">
+        <div class="trace-head">&#129504; Actions &amp; steps</div>
+        <div id="toll-task-log" class="step-log"></div>
+      </div>
+      <div id="toll-task-split" title="Drag to resize the panes"></div>
+      <div id="toll-task-report">
+        <div id="toll-task-week" style="font-size:13px"></div>
+        <div id="toll-task-stats"></div>
+        <div id="toll-task-ai"></div>
+        <div id="toll-task-flags"></div>
+      </div>
     </div>
+    <div id="toll-task-grip" title="Drag to resize the window"></div>
   </div>
 </div>
 
@@ -5627,7 +5658,7 @@ async function refreshTollTask() {
   $('toll-task-status').textContent = tollStatusIcon(t.status) + ' ' + t.status;
   const wk = $('toll-task-week');
   if (running) {
-    wk.textContent = 'Checking Spotter \u2014 steps appear in the log below\u2026';
+    wk.textContent = 'Checking Spotter \u2014 steps stream in the left pane\u2026';
     $('toll-task-stats').innerHTML = '';
     $('toll-task-ai').innerHTML = '';
     $('toll-task-flags').innerHTML = '';
@@ -5736,6 +5767,86 @@ function closeTollTask() {
     if (_stepTargets[k] === log) delete _stepTargets[k];
   _tollTaskId = '';
 }
+
+// Backdrop-click guard for the report window: a grip/splitter drag released
+// outside the box would otherwise count as a backdrop click and close it
+// (same fix as the Ask AI session window).
+let _tollBackdropDown = false;
+
+// Report window resizing: drag the divider to resize the steps/report panes,
+// drag the corner grip to resize the whole window. Both sizes are remembered
+// in localStorage, so every driver gets their own layout back next time.
+(function () {
+  const split = $('toll-task-split'), steps = $('toll-task-steps');
+  if (!split || !steps) return;
+  let drag = null;
+  split.addEventListener('mousedown', (e) => {
+    drag = { x: e.clientX, w: steps.getBoundingClientRect().width };
+    split.classList.add('on');
+    e.preventDefault();
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!drag) return;
+    const w = Math.min(520, Math.max(170, drag.w + e.clientX - drag.x));
+    steps.style.width = w + 'px';
+  });
+  window.addEventListener('mouseup', () => {
+    if (!drag) return;
+    drag = null;
+    split.classList.remove('on');
+    try { localStorage.setItem('tollStepsW', steps.style.width); } catch (e) { /* private mode */ }
+  });
+  // Restore the pane width chosen in a previous session.
+  try {
+    const w = parseInt(localStorage.getItem('tollStepsW') || '', 10);
+    if (w) steps.style.width = Math.min(520, Math.max(170, w)) + 'px';
+  } catch (e) { /* private mode */ }
+})();
+
+(function () {
+  const box = $('toll-task-box'), grip = $('toll-task-grip');
+  if (!box || !grip) return;
+  const clampW = (v) => Math.min(window.innerWidth - 24, Math.max(620, v));
+  const clampH = (v) => Math.min(window.innerHeight - 24, Math.max(380, v));
+  let drag = null;
+  grip.addEventListener('pointerdown', (e) => {
+    drag = { x: e.clientX, y: e.clientY, w: box.offsetWidth, h: box.offsetHeight };
+    grip.classList.add('on');
+    try { grip.setPointerCapture(e.pointerId); } catch (_) {}
+    document.body.style.userSelect = 'none';
+    e.preventDefault();
+  });
+  grip.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    box.style.width = clampW(drag.w + e.clientX - drag.x) + 'px';
+    box.style.height = clampH(drag.h + e.clientY - drag.y) + 'px';
+  });
+  const end = () => {
+    if (!drag) return;
+    drag = null;
+    grip.classList.remove('on');
+    document.body.style.userSelect = '';
+    try {
+      localStorage.setItem('tollBoxW', box.style.width);
+      localStorage.setItem('tollBoxH', box.style.height);
+    } catch (e) { /* private mode */ }
+  };
+  grip.addEventListener('pointerup', end);
+  grip.addEventListener('pointercancel', end);
+  // Keep a remembered size inside a (possibly later) smaller window.
+  const reclamp = () => {
+    if (box.style.width) box.style.width = clampW(parseInt(box.style.width, 10)) + 'px';
+    if (box.style.height) box.style.height = clampH(parseInt(box.style.height, 10)) + 'px';
+  };
+  window.addEventListener('resize', reclamp);
+  // Restore the window size chosen in a previous session.
+  try {
+    const bw = parseInt(localStorage.getItem('tollBoxW') || '', 10);
+    const bh = parseInt(localStorage.getItem('tollBoxH') || '', 10);
+    if (bw) box.style.width = clampW(bw) + 'px';
+    if (bh) box.style.height = clampH(bh) + 'px';
+  } catch (e) { /* private mode */ }
+})();
 
 // ---------- tasks menu (header button) ----------
 // The Tasks button opens a small dropdown listing the background tasks
