@@ -268,6 +268,18 @@
   #manual-modal, #update-modal, #sanitize-modal, #diff-modal, #log-modal, #toll-start-modal, #toll-task-modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
                   align-items: center; justify-content: center; z-index: 60; }
   #manual-modal.open, #update-modal.open, #sanitize-modal.open, #diff-modal.open, #log-modal.open, #toll-start-modal.open, #toll-task-modal.open { display: flex; }
+  /* Tasks dropdown in the header: small menu listing background tasks */
+  #tasks-wrap { position: relative; display: inline-block; }
+  #tasks-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 70;
+                min-width: 300px; max-width: 380px; max-height: 60vh; overflow-y: auto;
+                background: var(--panel); border: 1px solid var(--border);
+                border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.45);
+                padding: 6px; display: none; }
+  #tasks-menu.open { display: block; }
+  #tasks-menu .tmi { padding: 8px 10px; border-radius: 7px; cursor: pointer; }
+  #tasks-menu .tmi:hover { background: var(--panel2); }
+  #tasks-menu .tsec { padding: 6px 10px 2px; font-size: 11px; color: var(--muted);
+                      text-transform: uppercase; letter-spacing: .05em; }
   /* Ask AI chat session: TWO panes — thoughts & steps on the left, the
      conversation on the right. Both resizable: drag the splitter between the
      panes, or resize the whole window by the corner grip. The grip runs its
@@ -418,6 +430,10 @@
   <span id="tms-badge" class="badge off" title="Spotter TMS — checking…">TMS</span>
   <span id="slack-badge" class="badge off" title="Slack — checking…">Slack</span>
   <span class="grow"></span>
+  <span id="tasks-wrap">
+    <button class="small ghost" id="tasks-btn" onclick="toggleTasksMenu(event)" title="Background tasks — Check Tolls and more">&#128203; Tasks</button>
+    <div id="tasks-menu"></div>
+  </span>
   <button class="small ghost" onclick="openKnowledgeBase()" title="Open the 3D knowledge graph full-size in the browser">&#129504; Knowledge Base</button>
   <button class="small ghost" onclick="openAskSession()" title="Open an Ask AI chat session — answers from your knowledge base, and Slack search when the vault does not cover it (read-only). Attach images, text files or PDFs">&#129300; Ask AI</button>
   <button class="small ghost" onclick="openGuide()">? Setup guide</button>
@@ -5611,6 +5627,61 @@ function closeTollTask() {
     if (_stepTargets[k] === log) delete _stepTargets[k];
   _tollTaskId = '';
 }
+
+// ---------- tasks menu (header button) ----------
+// The Tasks button opens a small dropdown listing the background tasks
+// (Check Tolls first). Each entry opens that task's modal — live or finished.
+// Closes on outside click or Escape; opening a task closes the menu first.
+
+function closeTasksMenu() {
+  const menu = $('tasks-menu');
+  if (menu) menu.classList.remove('open');
+}
+
+async function toggleTasksMenu(ev) {
+  if (ev) ev.stopPropagation();
+  const menu = $('tasks-menu');
+  if (!menu) return;
+  if (menu.classList.contains('open')) { closeTasksMenu(); return; }
+  menu.classList.add('open');
+  menu.innerHTML =
+    '<div class="tmi" onclick="closeTasksMenu(); openTollCheck();">'
+    + '&#65291; Start a new toll check&hellip;</div>';
+  try {
+    const r = await fetch('/api/tolls/check/tasks');
+    const j = await r.json();
+    const tasks = j.tasks || [];
+    menu.innerHTML += '<div class="tsec">Check Tolls</div>';
+    if (!tasks.length) {
+      menu.innerHTML += '<div class="hint" style="padding:4px 10px">'
+                      + 'No checks yet &mdash; start one above.</div>';
+      return;
+    }
+    menu.innerHTML += tasks.map(t => {
+      const when = new Date((t.started_at || 0) * 1000).toLocaleString();
+      return '<div class="tmi" onclick="closeTasksMenu(); openTollTask(\''
+           + escapeHtml(t.id) + '\')">'
+           + '<div>' + tollStatusIcon(t.status) + ' Check Tolls &mdash; last '
+           + escapeHtml(String(t.window_days)) + ' days &middot; '
+           + escapeHtml(t.status) + '</div>'
+           + '<div class="hint">' + escapeHtml(when) + '</div></div>';
+    }).join('');
+  } catch (e) {
+    menu.innerHTML += '<div class="hint" style="padding:4px 10px">'
+                    + 'Could not load tasks: ' + escapeHtml(String(e)) + '</div>';
+  }
+}
+
+// Outside-click / Escape closing for the Tasks menu.
+document.addEventListener('click', (e) => {
+  const menu = $('tasks-menu');
+  if (!menu || !menu.classList.contains('open')) return;
+  const wrap = $('tasks-wrap');
+  if (wrap && !wrap.contains(e.target)) closeTasksMenu();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeTasksMenu();
+});
 
 // ---------- metrics ----------
 // Server returns /api/metrics counts for the chosen period. The cost boxes are
