@@ -1704,6 +1704,9 @@ async function loadSettings() {
   loadSpotterStatus();
 
   const sel = $('active-provider');
+  // Remember each provider's current model so dropdowns can mark the selection.
+  window._providerModels = {};
+  for (const [k, v] of Object.entries(s.providers)) window._providerModels[k] = { model: v.model || '' };
   // Only ENABLED providers can be selected; disabled ones stay on their cards.
   sel.innerHTML = Object.entries(s.providers).filter(([, v]) => v.enabled !== false).map(([k, v]) =>
     `<option value="${k}" ${k === s.active_provider ? 'selected' : ''}>${escapeHtml(v.label || k)}</option>`).join('');
@@ -1728,8 +1731,18 @@ async function loadSettings() {
         </select>
         <button class="small" onclick="loadModels('${k}')">Load models</button>
       </div>
+      ${k === 'google' ? `
+      <div class="row">
+        <select id="free-sel-${k}" class="grow" onchange="pickModel('${k}', this.value)">
+          <option value="">Free-tier models…</option>
+        </select>
+        <button class="small ghost" onclick="fillFreeModels('${k}')">Free list</button>
+      </div>
+      <div class="hint" style="margin-top:-4px">Free-tier Gemini models only (no billing needed). "Load models" shows everything, including paid ones.</div>
+      ` : `
       <div class="row"><input class="grow" placeholder="Or type a model name manually"
         onchange="saveProvider('${k}','model',this.value)" value="${escapeHtml(v.model || '')}"></div>
+      `}
       <div class="row">
         <input id="key-${k}" class="grow" type="password" placeholder="API key (paste to change — currently: ${escapeHtml(v.api_key_masked || 'none')})"
           onchange="saveProvider('${k}','api_key',this.value)">
@@ -5021,6 +5034,28 @@ async function removeSound() {
 }
 
 // ---------- model picker ----------
+// Free-tier Gemini text-chat models (verified against Google's pricing page,
+// Dec 2026). These work with a free AI Studio key — no billing account needed.
+// Paid-only models (carbon, neon, argon, 3.1-pro, image/video gen) are excluded.
+const FREE_GOOGLE_MODELS = [
+  'models/gemini-4-helium', 'models/gemini-helium',
+  'models/gemini-3.8-flash', 'models/gemini-3.6-flash',
+  'models/gemini-3.5-flash-lite', 'models/gemini-3.1-flash-lite',
+  'models/gemini-3-flash-preview', 'models/gemini-flash-latest',
+  'models/gemini-flash-lite-latest',
+  'models/gemini-2.5-flash', 'models/gemini-2.5-flash-lite', 'models/gemini-2.5-pro',
+  'models/gemma-4-26b-a4b-it', 'models/gemma-4-31b-it',
+];
+function fillFreeModels(name) {
+  const sel = $('free-sel-' + name);
+  if (!sel) return;
+  const cur = (window._providerModels && window._providerModels[name] || {}).model || '';
+  const opts = FREE_GOOGLE_MODELS
+    .map(m => `<option value="${escapeHtml(m)}" ${m === cur ? 'selected' : ''}>${escapeHtml(m.replace(/^models\//, ''))}</option>`)
+    .join('');
+  sel.innerHTML = `<option value="">Free-tier models…</option>${opts}`;
+  addEvent({kind:'settings', message:`Free-tier list shown for ${name} (${FREE_GOOGLE_MODELS.length} models)`, ts: Date.now()/1000});
+}
 async function loadModels(name) {
   const sel = $('model-sel-' + name);
   sel.innerHTML = '<option value="">loading…</option>';
@@ -5034,6 +5069,7 @@ async function loadModels(name) {
 async function pickModel(name, value) {
   if (!value) return;
   await saveProvider(name, 'model', value);
+  if (window._providerModels && window._providerModels[name]) window._providerModels[name].model = value;
   addEvent({kind:'settings', message:`Model set to ${value} (${name})`, ts: Date.now()/1000});
 }
 async function testAI() { await testProvider(null); }
