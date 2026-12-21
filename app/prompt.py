@@ -24,7 +24,7 @@ Rules:
    - Cash advance requests — any driver asking for a cash advance, paycheck advance, or pay advance. ALWAYS an immediate alert, regardless of whether a manager is tagged or mentioned. Management involvement is irrelevant; the advance itself is always urgent.
    - Safety concerns: accidents, collisions, breakdowns, anything dangerous.
    - Home-time COMPLAINTS (driver upset about not being taken home, or home time being ignored). A driver merely ASKING for home time to be scheduled is a Dispatch scheduling matter — not an alert.
-   - Any mention of "Marwan".
+   - Any mention of the driver rep — by name (any reasonable variation, e.g. first name or nickname) or by the role ("driver rep", "driver representative", "my rep").
 3. Everything else that needs attention: Requires attention "yes", Wait 10 minutes "yes", Alert now "no" — give the team 10 minutes for someone else to respond. General questions and queries unrelated to Dispatch, Maintenance or ELD get the 10-minute wait so another rep can pick them up.
 4. Business hours are 8 AM - 6 PM local time. A message posted outside business hours (after 6 PM until 2 AM) usually must be handled within an hour: if it raises an unanswered question or complaint, set Requires attention "yes" with the 10-minute wait — the thread re-check will alert if it stays unanswered.
 5. Complaints about a broker or shipper are Dispatch, not driver rep. Road expenses (fuel, straps...) are Dispatch to post about; EFS grants are Maintenance. Lumper fees — payment for getting the vehicle loaded or unloaded (e.g. "Payment for unloading", lumper pay) — are Maintenance, NOT driver-rep payroll: Requires attention "yes" with the 10-minute wait (rule 3), Alert now "no".
@@ -38,6 +38,19 @@ Wait 10 minutes: <yes|no>
 Alert now: <yes|no>
 Reasoning: <one short sentence>
 Link: <the Slack permalink provided in the input>"""
+
+# The v4.0.0 classification default: the rep-mention rule hard-coded the
+# legacy rep name "Marwan" (the configured "Driver Rep app name" was swapped
+# in at send time, but every fresh install still SAW the name in the prompt).
+# Kept ONLY so startup can migrate installs still running it to the neutral
+# rule above (user edits are never overwritten). DERIVED by swapping the rule
+# back, so the migration anchor can never drift away from what v4.0.0
+# installs actually carry.
+MARWAN_SYSTEM_PROMPT = DEFAULT_SYSTEM_PROMPT.replace(
+    '   - Any mention of the driver rep — by name (any reasonable variation, '
+    'e.g. first name or nickname) or by the role ("driver rep", "driver '
+    'representative", "my rep").',
+    '   - Any mention of "Marwan".')
 
 
 DEFAULT_THREAD_PROMPT = """You are a trucking dispatch assistant. You are shown one Slack message that needed attention, followed by the other messages in its thread, plus any newer top-level messages posted in the channel after it, as read 10 minutes after the message was posted.
@@ -327,7 +340,9 @@ DEFAULT_DECISION_QUESTIONS = {
             "before it is escalated? Answer true when the message needs attention "
             "but is NOT an immediate-alert driver-rep matter (payroll or "
             "compensation, cash advance request, safety/accident, home-time "
-            "complaint, or any mention of 'Marwan'). Lumper fees — payment for "
+            "complaint, or any mention of the driver rep — by name (any "
+            "reasonable variation) or by the role 'driver rep' / 'driver "
+            "representative'). Lumper fees — payment for "
             "loading/unloading the vehicle — are a maintenance matter, not "
             "payroll, so they get the 10-minute wait. General questions "
             "unrelated to dispatch, maintenance or ELD get the 10-minute wait "
@@ -342,7 +357,9 @@ DEFAULT_DECISION_QUESTIONS = {
             "advance request (any driver asking for a cash advance, paycheck "
             "advance, or pay advance — ALWAYS immediate, management tagging "
             "irrelevant), a safety concern (accident, collision, breakdown), a "
-            "home-time COMPLAINT, or mention 'Marwan'? Messages like these must "
+            "home-time COMPLAINT, or any mention of the driver rep — by name "
+            "(any reasonable variation) or by the role 'driver rep' / 'driver "
+            "representative'? Messages like these must "
             "be alerted on immediately. A driver merely asking for home time to "
             "be scheduled is a dispatch scheduling matter, NOT an immediate "
             "alert. Lumper fees — payment for getting the vehicle loaded or "
@@ -369,6 +386,32 @@ DEFAULT_DECISION_QUESTIONS = {
         "instructions": "How urgent is this message for the dispatch team?",
         "criteria": ["can wait", "within a few hours", "today", "right now"],
     },
+}
+
+# The v4.0.0 generation of the decision questions: the two immediate-alert
+# questions hard-coded the legacy rep name "Marwan" (the configured "Driver
+# Rep app name" was swapped in at send time, but every fresh install still
+# SAW the name in the prompt). Kept ONLY so startup can migrate installs
+# still running them to the neutral mention rule above (user edits are never
+# overwritten). DERIVED by swapping the rule back, so the migration anchor
+# can never drift away from what v4.0.0 installs actually carry.
+_MENTION_RULE = ("any mention of the driver rep — by name (any reasonable "
+                 "variation) or by the role 'driver rep' / 'driver "
+                 "representative'")
+MARWAN_DECISION_QUESTIONS = {
+    "requires_attention": DEFAULT_DECISION_QUESTIONS["requires_attention"],
+    "wait_10_minutes": {
+        **DEFAULT_DECISION_QUESTIONS["wait_10_minutes"],
+        "instructions": DEFAULT_DECISION_QUESTIONS["wait_10_minutes"][
+            "instructions"].replace(_MENTION_RULE, "any mention of 'Marwan'"),
+    },
+    "alert_now": {
+        **DEFAULT_DECISION_QUESTIONS["alert_now"],
+        "instructions": DEFAULT_DECISION_QUESTIONS["alert_now"][
+            "instructions"].replace(_MENTION_RULE, "mention 'Marwan'"),
+    },
+    "query_type": DEFAULT_DECISION_QUESTIONS["query_type"],
+    "urgency": DEFAULT_DECISION_QUESTIONS["urgency"],
 }
 
 DEFAULT_THREAD_DECISIONS = {

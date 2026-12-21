@@ -624,11 +624,13 @@
 
     <div class="tabpane" id="pane-prompt">
       <h2 style="font-size:13px">Driver Rep app name</h2>
-      <div class="hint">The name of the driver rep whose mentions trigger an <b>immediate alert</b>. The name is <b>appended at the end</b> of the prompts sent to the AI (classification + decision questions) and replaces the old hard-coded name inside your saved prompts &mdash; change it here and the AI keeps using the current name. Blank = prompts are sent exactly as saved.</div>
+      <div class="hint">The name of the driver rep whose mentions trigger an <b>immediate alert</b>. The name is <b>appended at the end</b> of the prompts sent to the AI (classification + decision questions) and replaces the old hard-coded name inside your saved prompts &mdash; change it here and the AI keeps using the current name. Mentions are matched <b>loosely</b>: any reasonable variation of the name (first name, nickname, different spelling) or the role itself ("driver rep", "driver representative") counts. <b>Detect from Slack</b> fills the field with your workspace name (personal token + <code>users:read</code>, or a captured browser session) &mdash; it never overwrites what you typed; press <b>Save</b> to keep it. Blank = prompts are sent exactly as saved.</div>
       <div class="row">
         <input id="driver-rep-name" class="grow" placeholder="Driver rep app name">
         <button class="small" onclick="saveDriverRepName()">Save</button>
+        <button class="small ghost" onclick="detectDriverRepName()" title="Fill this field with your Slack workspace name (personal token + users:read, or a captured browser session). Nothing is saved until you press Save.">Detect from Slack</button>
       </div>
+      <div class="hint" id="driver-rep-detect-status" style="margin-top:4px"></div>
 
       <h2 style="font-size:13px;margin-top:16px">Classification prompt<button class="hlp" onclick="openHelp('prompts')" title="Prompt tutorial">?</button></h2>
       <div class="hint">Used to classify each new message. The prompt tells the model the four departments (Dispatch, Maintenance, ELD, Driver rep), when to wait 10 minutes vs alert immediately, and that recent channel messages are context only.</div>
@@ -2021,6 +2023,24 @@ async function saveDriverRepName() {
   const name = ($('driver-rep-name').value || '').trim();
   await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({driver_rep_name: name})});
+  $('driver-rep-detect-status').textContent = '';
+}
+
+async function detectDriverRepName() {
+  const el = $('driver-rep-detect-status');
+  el.textContent = 'Detecting…';
+  try {
+    const r = await fetch('/api/settings/detect-driver-rep-name', {method:'POST'});
+    const d = await r.json().catch(() => ({}));
+    if (d.ok && d.name) {
+      $('driver-rep-name').value = d.name;
+      el.textContent = 'Detected — press Save to keep it.';
+    } else {
+      el.textContent = d.error || 'No name detected.';
+    }
+  } catch (e) {
+    el.textContent = 'Detection failed: ' + e.message;
+  }
 }
 
 async function saveSyncDomain() {
@@ -5336,7 +5356,7 @@ slack_token: { title: 'Slack user token — plain-English setup guide', html: `
 <div class="step" style="margin-left:20px">
   <code>channels:read</code> &nbsp; <code>channels:history</code> &nbsp; <code>groups:read</code> &nbsp; <code>groups:history</code> &nbsp; <code>users:read</code>
 </div>
-<p style="font-size:13px; color:var(--muted)">What each one does: <code>channels:read</code>/<code>groups:read</code> let the app see the channel lists; <code>channels:history</code>/<code>groups:history</code> let it read messages inside channels (the <code>groups:*</code> pair covers private channels); <code>users:read</code> lets it show driver names correctly. Nothing else is needed — do not add any more scopes than these five.</p>
+<p style="font-size:13px; color:var(--muted)">What each one does: <code>channels:read</code>/<code>groups:read</code> let the app see the channel lists; <code>channels:history</code>/<code>groups:history</code> let it read messages inside channels (the <code>groups:*</code> pair covers private channels); <code>users:read</code> lets it show driver names correctly and detect your name for the Driver Rep app name. Nothing else is needed — do not add any more scopes than these five.</p>
 
 <h2>Step 3 — Install it and copy the token</h2>
 <div class="step"><b class="n">5</b> At the top of the page, click <b>Install App</b> (newer UI: <b>Install to Workspace</b>). If it asks you to review or authorize, click <b>Allow</b> / <b>Authorize</b>.</div>

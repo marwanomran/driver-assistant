@@ -1,10 +1,11 @@
 """Slack API client — READ-ONLY.
 
 Only read methods are ever called: conversations.list, conversations.history,
-conversations.replies and the legacy search endpoints (search.messages /
-search.files, scope search:read). There is deliberately NO post/message send
-method anywhere in this codebase: the app cannot write to Slack until the user
-flips go-live and a posting path is explicitly added after approval.
+conversations.replies, the legacy search endpoints (search.messages /
+search.files, scope search:read), auth.test and users.info (token identity /
+token-owner name). There is deliberately NO post/message send method anywhere
+in this codebase: the app cannot write to Slack until the user flips go-live
+and a posting path is explicitly added after approval.
 """
 from typing import Optional
 
@@ -174,6 +175,14 @@ class SlackReadOnlyClient:
                 return await self._call_method(c, "auth.test", {})
             except RuntimeError as e:
                 return {"ok": False, "error": str(e)}
+
+    async def user_info(self, user_id: str) -> dict:
+        """Look up one workspace member (users.info) — used to resolve the
+        token owner's name (Settings -> Prompt "Detect from Slack"). Needs
+        users:read; falls back to the captured browser session like the
+        other read methods."""
+        async with httpx.AsyncClient(timeout=15) as c:
+            return await self._call_method(c, "users.info", {"user": user_id})
 
     async def list_channels(self) -> list[dict]:
         """List all public+private channels the token can see.

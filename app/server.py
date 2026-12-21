@@ -61,6 +61,7 @@ from .api.pages import (index, graph_page, vendor_force_graph,
                         vendor_three_setup)
 from .api.ws import ws_endpoint
 from .api.settings import (get_settings, update_settings, reset_to_defaults,
+                           detect_driver_rep_name, _detect_driver_rep_name,
                            _clamp_int, _clamp_float, _mask,
                            _loading_with_defaults, _validate_questions,
                            _effective_sync_domain, _migrate_thread_prompt,
@@ -165,6 +166,10 @@ async def _startup():
     # Spotter token expires/is rejected, raise a persistent alert instead of
     # letting scans and Ask AI TMS searches fail silently.
     asyncio.create_task(_token_health_loop())
+    # One-time convenience: fill the driver-rep name from the Slack token
+    # when it is still blank (never overwrites a manual edit; silent on any
+    # failure — retried on the next start).
+    asyncio.create_task(_autofill_driver_rep_name())
     # Automatic driver-channel scan on start: skips silently when no token is
     # configured or a scan (manual or automatic) ran within the last 30
     # minutes; otherwise it scans and auto-adds every 5-digit channel found.
@@ -174,6 +179,27 @@ async def _startup():
     global _mcp_stack
     _mcp_stack = AsyncExitStack()
     await _mcp_stack.enter_async_context(mcp_server.server.session_manager.run())
+
+
+async def _autofill_driver_rep_name():
+    """One-time convenience at startup: when no driver-rep name is
+    configured and a Slack token is stored, detect the token owner's name
+    (auth.test -> users.info) and fill the setting in. Only runs while the
+    setting is blank — a manual edit is never overwritten; silent on any
+    failure, best-effort (retried on the next start)."""
+    try:
+        if str(db.get_setting("driver_rep_name", "") or "").strip():
+            return
+        name = await _detect_driver_rep_name()
+        if not name:
+            return
+        db.set_setting("driver_rep_name", name)
+        await feed.publish(
+            "settings",
+            f"Driver-rep name detected from Slack: {name} — correct it in "
+            "Settings → Prompt if it is not the right person")
+    except Exception:
+        pass
 
 
 async def _update_startup_check():

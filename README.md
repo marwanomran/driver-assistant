@@ -174,7 +174,16 @@ clone first, so this only applies when the app was started directly with
    re-check prompt** (used after the wait window to decide whether the issue
    was answered). If the active provider is a **decision** model, edit the
    **decision questions** + **probability thresholds** on the same tab instead
-   (see "Decision models" below).
+   (see "Decision models" below). On the same tab, the **Driver Rep app
+   name** is the name whose mentions trigger an **immediate alert**: it is
+   appended at the end of the prompts (and replaces an older hard-coded name
+   inside your saved prompts). Mentions are matched loosely — any reasonable
+   variation of the name (first name, nickname, different spelling) or the
+   role itself ("driver rep", "driver representative") counts. **Detect from
+   Slack** fills the field with your workspace name (personal token +
+   `users:read`, or a captured browser session), and the field fills itself
+   automatically on start while it is blank — nothing is ever overwritten
+   without your Save.
 8. Watch the **Live activity** feed while it polls and classifies.
 
 ### Go-live switch
@@ -212,7 +221,7 @@ run.py             # headless server entry point (browser mode)
 app/
   config.py        # paths, defaults (no secrets)
   db.py            # SQLite: settings, channels, dedup, decisions, delayed queue
-  slack_client.py  # READ-ONLY Slack client (history/list/replies, auth.test)
+  slack_client.py  # READ-ONLY Slack client (history/list/replies, auth.test, users.info)
   ai_client.py     # chat clients (OpenAI protocol) + decisions client
                     # (TypeSafe System One) + parsers + routing
   prompt.py        # default prompts + decision questions/thresholds (editable)

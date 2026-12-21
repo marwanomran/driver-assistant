@@ -1,16 +1,19 @@
 """Settings routes + shared seeding/migration helpers (baseline
 `app/server.py:57–165, 403–835`).
 
-GET/POST /api/settings and POST /api/reset, plus the helpers that server-core
-imports and re-exports (never redefines): `_clamp_int`, `_clamp_float`,
-`_mask`, `_loading_with_defaults`, `_validate_questions`,
-`_effective_sync_domain`, `_seed_defaults` and the four migrators
-(`_merge_default_providers`, `_migrate_lmstudio_provider`,
-`_migrate_thread_prompt`, `_migrate_classification_prompts`). Defined HERE per
-the 01-server.md §7.1 fallback; `_sound_path`/`DEFAULT_SOUND_PATH` live in
-`.sound` and are imported from there. External modules per 01-server.md §7.1:
-`db`, `config`, `prompt`, `hub_host`, `feed`; `pipeline` is imported lazily
-inside `reset_to_defaults` per the task directive.
+GET/POST /api/settings and POST /api/reset, plus POST
+/api/settings/detect-driver-rep-name (resolves the Slack token owner's name —
+returned, never saved), plus the helpers that server-core imports and
+re-exports (never redefines): `_clamp_int`, `_clamp_float`, `_mask`,
+`_loading_with_defaults`, `_validate_questions`, `_effective_sync_domain`,
+`_seed_defaults` and the four migrators (`_merge_default_providers`,
+`_migrate_lmstudio_provider`, `_migrate_thread_prompt`,
+`_migrate_classification_prompts`). Defined HERE per the 01-server.md §7.1
+fallback; `_sound_path`/`DEFAULT_SOUND_PATH` live in `.sound` and are imported
+from there. External modules per 01-server.md §7.1: `db`, `config`, `prompt`,
+`hub_host`, `feed`; `pipeline` is imported lazily inside `reset_to_defaults`
+per the task directive; the Slack client is imported lazily inside
+`_detect_driver_rep_name`.
 """
 import os
 import re
@@ -27,7 +30,8 @@ from ..prompt import (DEFAULT_SYSTEM_PROMPT, DEFAULT_THREAD_PROMPT,
                       LEGACY_THREAD_PROMPT, PREV_THREAD_PROMPT,
                       PREV_THREAD_DECISIONS, PREV_SYSTEM_PROMPT,
                       PREV_DECISION_QUESTIONS, LUMPER_SYSTEM_PROMPT,
-                      LUMPER_DECISION_QUESTIONS)
+                      LUMPER_DECISION_QUESTIONS, MARWAN_SYSTEM_PROMPT,
+                      MARWAN_DECISION_QUESTIONS)
 from .sound import DEFAULT_SOUND_PATH, _sound_path
 
 router = APIRouter()
@@ -127,14 +131,18 @@ def _migrate_thread_prompt():
 def _migrate_classification_prompts():
     """The classification defaults gained cash-advance rules: any driver asking
     for a cash advance / paycheck advance is ALWAYS an immediate alert, whether
-    or not a manager is tagged or mentioned. Install the new defaults for
-    installs still running the previous ones — user edits are never
-    overwritten."""
+    or not a manager is tagged or mentioned. Later generation: the hard-coded
+    "Marwan" mention rule became neutral (name variations or the role), so no
+    fresh install shows a stranger's name in the prompt. Install the new
+    defaults for installs still running the previous ones — user edits are
+    never overwritten."""
     if db.get_setting("system_prompt") in (PREV_SYSTEM_PROMPT,
-                                           LUMPER_SYSTEM_PROMPT):
+                                           LUMPER_SYSTEM_PROMPT,
+                                           MARWAN_SYSTEM_PROMPT):
         db.set_setting("system_prompt", DEFAULT_SYSTEM_PROMPT)
     if db.get_setting("decision_questions") in (PREV_DECISION_QUESTIONS,
-                                                LUMPER_DECISION_QUESTIONS):
+                                                LUMPER_DECISION_QUESTIONS,
+                                                MARWAN_DECISION_QUESTIONS):
         db.set_setting("decision_questions", DEFAULT_DECISION_QUESTIONS)
 
 
@@ -466,6 +474,52 @@ async def update_settings(payload: dict):
                        _clamp_int(payload["max_messages_per_poll"], 1, 200, 50))
     await feed.publish("settings", "Settings updated")
     return {"ok": True}
+
+
+async def _detect_driver_rep_name() -> str:
+    """The Slack token owner's real name via auth.test -> users.info.
+    Returns "" when there is no token, the token is a BOT token (its identity
+    is the app, not a person), the lookup fails (missing users:read without a
+    usable session, rate limits, …) or the profile carries no name. Never
+    raises — detection must not disturb the app."""
+    token = str(db.get_setting("slack_token", "") or "").strip()
+    if not token:
+        return ""
+    try:
+        from ..slack_client import SlackReadOnlyClient  # lazy at call time
+        cli = SlackReadOnlyClient(token)
+        auth = await cli.auth_test()
+        if not auth.get("ok") or auth.get("bot_id"):
+            return ""
+        user_id = str(auth.get("user") or auth.get("user_id") or "").strip()
+        if not user_id:
+            return ""
+        info = await cli.user_info(user_id)
+        user = info.get("user") or {}
+        profile = user.get("profile") or {}
+        name = (profile.get("real_name") or profile.get("display_name")
+                or str(user.get("real_name") or "")).strip()
+        return name[:80]
+    except Exception:
+        return ""
+
+
+@router.post("/api/settings/detect-driver-rep-name")
+async def detect_driver_rep_name():
+    """Resolve the Slack token owner's name (auth.test -> users.info) and
+    return it WITHOUT saving — the UI fills the field and the user saves it.
+    Never touches the stored setting, so a manual edit is never overwritten
+    here. 400 when no personal name could be resolved (no token, bot token,
+    missing users:read without a session, lookup failure)."""
+    name = await _detect_driver_rep_name()
+    if not name:
+        return JSONResponse(
+            {"ok": False,
+             "error": "No name detected — the stored Slack token must be a "
+                      "personal (xoxp) token with users:read, or a captured "
+                      "browser session. You can still type the name manually."},
+            status_code=400)
+    return {"ok": True, "name": name}
 
 
 @router.post("/api/reset")

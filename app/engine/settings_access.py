@@ -25,30 +25,40 @@ def _decision_thresholds() -> dict:
 
 
 # Driver-rep name: the rep whose mentions trigger an immediate alert. The name
-# is configurable in Settings -> Prompt ("Driver Rep app name"). At every AI
-# send site the configured name REPLACES the legacy hard-coded "Marwan" inside
-# the stored prompts (user edits included — they are never overwritten) and is
+# is configurable in Settings -> Prompt ("Driver Rep app name") and can be
+# detected from the Slack token (api/settings.py). At every AI send site the
+# configured name REPLACES the legacy hard-coded "Marwan" inside stored prompts
+# that still carry it (user edits included — they are never overwritten) and is
 # APPENDED at the end of the prompt, so the AI always knows who the driver rep
-# is. Blank setting = prompts are sent exactly as saved.
+# is. The current defaults no longer hard-code any name — the mention rule is
+# neutral (name variations or the role). Blank setting = prompts are sent
+# exactly as saved.
 def driver_rep_name() -> str:
     """Configured driver-rep app name; empty string when unset."""
     return str(db.get_setting("driver_rep_name", "") or "").strip()[:80]
 
 
 def _driver_rep_swap(text: str) -> str:
-    """Swap the legacy hard-coded rep name for the configured one."""
+    """Swap the legacy hard-coded rep name for the configured one. Kept for
+    user edits that still carry the old name — the current defaults carry no
+    name, so the swap is a no-op there."""
     name = driver_rep_name()
     return text.replace("Marwan", name) if name else text
 
 
 def _driver_rep_note() -> str:
-    """The name block appended at the end of the prompts sent to the AI."""
+    """The name block appended at the end of the prompts sent to the AI.
+    Deliberately LENIENT: a mention counts through any reasonable variation
+    of the name (first name, nickname, different spelling) or through the
+    role itself, so references the exact name would miss still trigger."""
     name = driver_rep_name()
     if not name:
         return ""
     return ("\n\nThe driver rep's name is: " + name + ". Any message "
-            "mentioning this name is a driver-rep matter and must be "
-            "alerted on immediately.")
+            "mentioning this name — or a reasonable variation of it "
+            "(first name, nickname, different spelling), or the role "
+            "'driver rep' / 'driver representative' — is a driver-rep "
+            "matter and must be alerted on immediately.")
 
 
 def _decision_questions_with_rep(kind_setting: str, default: dict) -> dict:
