@@ -524,8 +524,12 @@ class SpotterClient:
         """Payroll -> Calculator tab data for one pay date. With no `pay_date`
         the current one is selected automatically (the coming Thursday the
         tab shows every week — no range filtering, just the default view).
-        Returns {"pay_date", "count", "total_amount", "tolls"} where `tolls`
-        are the calculator's toll rows for that pay date."""
+        Returns {"pay_date", "count", "total_amount", "tolls", "payroll"}:
+        `tolls` are the calculator's raw toll rows for that pay date, and
+        `payroll` the tab's driver rows slimmed to the identity + Tolls
+        column fields (driverId, driverName, status, tolls, payStartDate,
+        payEndDate) — the per-driver toll totals the UI renders and the
+        pay cycle (Tuesday -> Monday) they run under."""
         pd = str(pay_date or "").strip()
         if not pd:
             opts = await self.payroll_calc_options()
@@ -542,8 +546,23 @@ class SpotterClient:
         data = data if isinstance(data, dict) else {}
         rows = [t for t in (data.get("toll") or []) if isinstance(t, dict)]
         total = sum(float(t.get("amount") or 0) for t in rows)
+        payroll = []
+        for r in (data.get("payroll") or []):
+            if not isinstance(r, dict):
+                continue
+            try:
+                tolls = round(float(r.get("tolls") or 0), 2)
+            except (TypeError, ValueError):
+                tolls = 0.0
+            payroll.append({"driverId": str(r.get("driverId") or "").strip(),
+                            "driverName": str(r.get("driverName") or "").strip(),
+                            "status": str(r.get("status") or "").strip(),
+                            "tolls": tolls,
+                            "payStartDate": str(r.get("payStartDate") or "").strip(),
+                            "payEndDate": str(r.get("payEndDate") or "").strip()})
         return {"pay_date": pd, "count": len(rows),
-                "total_amount": round(total, 2), "tolls": rows}
+                "total_amount": round(total, 2), "tolls": rows,
+                "payroll": payroll}
 
     async def payroll_contracts(self) -> list[dict[str, Any]]:
         """All contract rows for the current company, slimmed to the identity

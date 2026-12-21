@@ -149,7 +149,7 @@
      newest first) — no separate sections pushing the bottom content down;
      this only spaces the cards apart. */
   #history-feed .bubble { margin-bottom: 8px; }
-  /* Check Tolls report: week header, stat cards, rule chips, AI box */
+  /* Toll Ownership Check report: cycle header, stat cards, rule chips, AI box */
   .stat-row { display: flex; gap: 8px; flex-wrap: wrap; margin: 2px 0 6px; }
   .stat { flex: 1; min-width: 105px; background: var(--panel2);
           border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
@@ -287,7 +287,7 @@
   #manual-modal, #update-modal, #sanitize-modal, #diff-modal, #log-modal, #toll-start-modal, #toll-task-modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
                   align-items: center; justify-content: center; z-index: 60; }
   #manual-modal.open, #update-modal.open, #sanitize-modal.open, #diff-modal.open, #log-modal.open, #toll-start-modal.open, #toll-task-modal.open { display: flex; }
-  /* Check Tolls report window: actions/steps pane on the LEFT (Ask-AI style),
+  /* Toll Ownership Check report window: actions/steps pane on the LEFT (Ask-AI style),
      report on the right. The divider resizes the panes and the corner grip
      resizes the whole window — both sizes are remembered per driver. */
   #toll-task-box { width: min(920px, 94vw); height: min(640px, 90vh);
@@ -472,7 +472,7 @@
   <span id="slack-badge" class="badge off" title="Slack — checking…">Slack</span>
   <span class="grow"></span>
   <span id="tasks-wrap">
-    <button class="small ghost" id="tasks-btn" onclick="toggleTasksMenu(event)" title="Start a Check Tolls task — past runs are in the History tab">&#128203; Tasks</button>
+    <button class="small ghost" id="tasks-btn" onclick="toggleTasksMenu(event)" title="Start a Toll Ownership Check task — past runs are in the History tab">&#128203; Tasks</button>
     <div id="tasks-menu"></div>
   </span>
   <button class="small ghost" onclick="openKnowledgeBase()" title="Open the 3D knowledge graph full-size in the browser">&#129504; Knowledge Base</button>
@@ -775,7 +775,7 @@
     </div>
 
     <div class="tabpane" id="pane-history">
-      <h2 style="font-size:13px">History<button class="hlp" onclick="openTollCheck()" title="Start a new Check Tolls task" style="margin-left:6px">+</button></h2>
+      <h2 style="font-size:13px">History<button class="hlp" onclick="openTollCheck()" title="Start a new Toll Ownership Check task" style="margin-left:6px">+</button></h2>
       <div class="hint">Background tasks and message decisions in one feed, newest first. Open any toll check to see the AI's steps and report.</div>
       <div id="history-feed"></div>
     </div>
@@ -973,16 +973,16 @@
   </div>
 </div>
 
-<!-- Check Tolls: start dialog + task report (steps stream via review-step WS) -->
+<!-- Toll Ownership Check: start dialog + task report (steps stream via review-step WS) -->
 <div id="toll-start-modal" onclick="if (event.target === this) closeTollStart()">
   <div class="review-box">
     <div class="review-head">
-      <b>&#128678; Check Tolls</b>
-      <span class="hint grow">Payroll &rarr; Calculator, this week only.</span>
+      <b>&#128678; Toll Ownership Check</b>
+      <span class="hint grow">Payroll &rarr; Calculator, this pay cycle.</span>
       <button class="small ghost" onclick="closeTollStart()">X close</button>
     </div>
     <div class="review-body">
-      <div class="hint">Reads the <b>Payroll &rarr; Calculator</b> tab for its current pay date (the coming Thursday — the week the tab shows by default, no range to pick) and reports <b>this week only</b>: the toll amounts not owed by the current drivers — charges left over from previous drivers. Toll rows dated outside the pay week are excluded. Runs in the background &mdash; you can keep working; the report pops up when it's done and stays under Tasks.</div>
+      <div class="hint">Reads the <b>Payroll &rarr; Calculator</b> tab for its current pay date (the coming Thursday — no range to pick) and reports the <b>pay cycle</b> (Tuesday &rarr; Monday) only: who owns which tolls this run (each driver's $ total, matching the UI's Tolls column) and the toll amounts NOT owed by the current drivers — charges left over from previous drivers. Toll rows dated outside the cycle are excluded. Runs in the background &mdash; you can keep working; the report pops up when it's done and stays under Tasks.</div>
       <div class="row">
         <button class="primary small" id="toll-start-btn" onclick="startTollCheck()">Start check</button>
         <span id="toll-start-status" class="hint grow"></span>
@@ -994,7 +994,7 @@
 <div id="toll-task-modal" onpointerdown="_tollBackdropDown = (event.target === this)" onclick="if (_tollBackdropDown && event.target === this) closeTollTask()">
   <div id="toll-task-box">
     <div class="review-head">
-      <b>&#128678; Check Tolls</b>
+      <b>&#128678; Toll Ownership Check</b>
       <span id="toll-task-status" class="hint grow"></span>
       <button class="small ghost" onclick="closeTollTask()">X close</button>
     </div>
@@ -1383,7 +1383,7 @@ function addEvent(ev, replay) {
   feedInsert(div, div.dataset.sort);
   if (ev.data && ev.data.sound && !replay) playAlertSound();
   if (ev.kind === 'alert') refreshAlerts();
-  // Check Tolls finished (or failed): the alert carries the task id — pop
+  // Toll Ownership Check finished (or failed): the alert carries the task id — pop
   // the report open. Replay on reconnect must not re-pop old completions.
   if (!replay && ev.data && ev.data.task_id) openTollTask(ev.data.task_id);
   if (ev.data && ev.data.task_id && $('pane-history').classList.contains('active'))
@@ -5471,7 +5471,7 @@ function histOutcome(act, qt) {
     default: return `logged — no action needed (${qt})`;
   }
 }
-// The History tab is ONE merged feed: background tasks (Check Tolls runs)
+// The History tab is ONE merged feed: background tasks (Toll Ownership Check runs)
 // and message decisions, interleaved newest-first by timestamp. Each side is
 // cached, then renderHistoryFeed() sorts the union into a single list — no
 // separate sections pushing the bottom content down. Task cards open the
@@ -5485,13 +5485,13 @@ function taskBubbleHtml(t) {
   let sub;
   if (t.status === 'running') sub = 'running…';
   else if (s.tolls !== undefined) {
-    sub = 'week of ' + (s.week_start || '?') + ' · ' + s.tolls
-        + ' tolls · ' + (s.flags || 0) + ' not owed';
-  } else sub = tollTaskLabel(t).replace('Check Tolls — ', '');
+    sub = 'cycle ' + (s.cycle_start || '?') + ' → ' + (s.cycle_end || '?')
+        + ' · ' + s.tolls + ' tolls · ' + (s.flags || 0) + ' not owed';
+  } else sub = tollTaskLabel(t).replace('Toll Ownership Check — ', '');
   if (t.error) sub += ' — ' + t.error;
   return '<div class="bubble" style="cursor:pointer;border-left-color:var(--warn)" '
        + 'onclick="openTollTask(\'' + escapeHtml(t.id) + '\')">'
-       + '<div>' + tollStatusIcon(t.status) + ' <b>Check Tolls</b> '
+       + '<div>' + tollStatusIcon(t.status) + ' <b>Toll Ownership Check</b> '
        + '<span class="badge">' + escapeHtml(t.status) + '</span></div>'
        + '<div class="hint">' + escapeHtml(when) + ' · ' + escapeHtml(sub)
        + ' — open for the report</div></div>';
@@ -5574,8 +5574,8 @@ function tollStatusIcon(status) {
 // tasks fall back to their window.
 function tollTaskLabel(t) {
   const s = t.summary || {};
-  if (s.pay_date) return 'Check Tolls — pay date ' + s.pay_date;
-  return 'Check Tolls — last ' + (t.window_days || '?') + ' days';
+  if (s.pay_date) return 'Toll Ownership Check — pay date ' + s.pay_date;
+  return 'Toll Ownership Check — last ' + (t.window_days || '?') + ' days';
 }
 
 function openTollCheck() {
@@ -5666,29 +5666,33 @@ async function refreshTollTask() {
   }
   // Finished: render the full report once, then stop polling.
   if (_tollPoll) { clearInterval(_tollPoll); _tollPoll = null; }
-  // Week header: the report covers the current pay week only. Calculator-era
-  // tasks carry report.week; older window tasks fall back to pay date/window.
-  const w = rep.week || {};
+  // Cycle header: the report covers the pay cycle (Tuesday &rarr; Monday) only.
+  // Calculator-era tasks carry report.cycle; older window tasks fall back to pay date/window.
+  const w = rep.cycle || {};
   let head;
   if (w.start)
-    head = '<b>Week of ' + escapeHtml(fmtDay(w.start)) + ' &ndash; '
+    head = '<b>Pay cycle ' + escapeHtml(fmtDay(w.start)) + ' &ndash; '
          + escapeHtml(fmtDay(w.end)) + '</b>'
          + (s.pay_date ? ' &middot; pay date ' + escapeHtml(fmtDay(s.pay_date))
                         : '');
   else if (s.pay_date) head = 'Pay date ' + escapeHtml(s.pay_date);
   else head = 'Last ' + escapeHtml(String(t.window_days || '?')) + ' days';
   wk.innerHTML = head;
-  // Stat cards: this week's tolls + total, and the not-owed subset up front;
-  // the rule breakdown sits under them as chips.
+  // Stat cards: per-driver toll total + cycle rows, and the not-owed subset
+  // up front; the rule breakdown sits under them as chips.
   let statsHtml = '';
   if (t.error) {
     statsHtml = '<div class="hint" style="color:var(--err)">Failed: '
               + escapeHtml(t.error) + '</div>';
   } else {
     const cards = [];
+    if (s.driver_toll_total !== undefined)
+      cards.push('<div class="stat"><div class="n">$'
+               + Number(s.driver_toll_total).toFixed(2) + '</div>'
+               + '<div class="l">tolls attributed to drivers</div></div>');
     if (s.tolls !== undefined)
       cards.push('<div class="stat"><div class="n">' + s.tolls + '</div>'
-               + '<div class="l">tolls this week</div></div>');
+               + '<div class="l">toll rows in the cycle</div></div>');
     if (s.total_amount !== undefined)
       cards.push('<div class="stat"><div class="n">$'
                + Number(s.total_amount).toFixed(2) + '</div>'
@@ -5702,8 +5706,8 @@ async function refreshTollTask() {
                  + Number(s.flag_amount).toFixed(2) + '</div>'
                  + '<div class="l">not owed amount</div></div>');
     }
-    // Driver picture: who was checked this week, who is clean, who has
-    // potential issues — a zero-toll week still reads meaningfully.
+    // Driver picture: who was checked this run, who is clean, who has
+    // potential issues — a zero-toll run still reads meaningfully.
     const dv = s.drivers || {};
     if (dv.checked !== undefined) {
       cards.push('<div class="stat"><div class="n">' + dv.checked + '</div>'
@@ -5764,7 +5768,7 @@ async function refreshTollTask() {
   }
   const cd = rep.clean_drivers || [];
   if (cd.length)
-    flagsHtml += '<div class="hint" style="margin:6px 0">Clean this week: '
+    flagsHtml += '<div class="hint" style="margin:6px 0">Clean this run: '
               + cd.map(n => escapeHtml(n)).join(', ') + '</div>';
   if (flags.length || s.flags !== undefined)
     flagsHtml += '<div class="hint" style="margin:8px 0 6px"><b>Not owed by '
@@ -5776,11 +5780,19 @@ async function refreshTollTask() {
   if (comps.length > 1) {
     for (const cb of comps) {
       const cbd = cb.drivers || {};
+      const cbp = cb.payroll || {};
       flagsHtml += '<div class="hint" style="margin:8px 0 4px"><b>'
-                 + escapeHtml(cb.name) + '</b> &mdash; ' + cb.tolls
-                 + ' tolls ($' + Number(cb.total_amount || 0).toFixed(2) + ') '
-                 + '\u00b7 ' + cbd.clean + ' clean / ' + cbd.flagged
+                 + escapeHtml(cb.name) + '</b> &mdash; ' + cbd.checked
+                 + ' drivers with tolls ($' + Number(cbp.toll_total || 0).toFixed(2)
+                 + ' attributed) · ' + cbd.clean + ' clean / ' + cbd.flagged
                  + ' flagged</div>';
+      const tdl = cbp.toll_drivers || [];
+      if (tdl.length)
+        flagsHtml += tdl.map(d => '<div class="alert-item"><div class="grow">'
+            + '<b>' + escapeHtml(d.name || 'unknown driver') + '</b>'
+            + '<div class="hint">tolls this run</div></div>'
+            + '<div><b>$' + Number(d.amount || 0).toFixed(2) + '</b></div>'
+            + '</div>').join('');
       const cf = flags.filter(f => (f.company || '') === cb.name);
       flagsHtml += cf.length ? cf.map(renderFlag).join('')
                  : '<div class="hint">' + (cb.error
@@ -5904,7 +5916,7 @@ let _tollBackdropDown = false;
 
 // ---------- tasks menu (header button) ----------
 // The Tasks button opens a small dropdown listing the background tasks
-// (Check Tolls first). Each entry opens that task's modal — live or finished.
+// (Toll Ownership Check first). Each entry opens that task's modal — live or finished.
 // Closes on outside click or Escape; opening a task closes the menu first.
 
 function closeTasksMenu() {

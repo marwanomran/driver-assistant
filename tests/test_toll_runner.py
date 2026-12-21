@@ -1,4 +1,4 @@
-"""Check Tolls task runner (calculator era): start_check / run_check.
+"""Toll Ownership Check task runner (calculator era): start_check / run_check.
 
 The runner orchestrates: Spotter calculator fetch (current pay date) ->
 deterministic flags -> AI analysis (read-only run_chat) -> task row + alert
@@ -18,19 +18,21 @@ from app.integrations import tms
 from app.integrations.ai import AIError
 from app.integrations.tms import SpotterError
 
-# Tolls inside the pay week: the runner scopes everything to the week
-# containing FakeSpotter's pay date (2026-12-24, a Thursday — Monday-start
-# week 2026-12-21..2026-12-27), so fixtures must be dated within it.
+# Tolls inside the PAY CYCLE: the runner scopes everything to the cycle the
+# pay run carries — FakeSpotter's payroll rows state payStartDate/payEndDate
+# 2026-12-15..2026-12-21 (Tuesday..Monday) for pay date 2026-12-24 — so
+# fixtures must be dated within it.
 #   TOLL       — driver "111" charged to truck "12211" (ASG: driverAId 111,
 #                contract start 2026-11-01) -> no flag (on-truck, post-start).
 #   TOLL_FLAG  — driver "222" charged to the same truck -> driver_mismatch
-#                (deterministically flagged inside the week).
-#   TOLL_OUT   — same as TOLL_FLAG but dated the previous Sunday: outside
-#                the pay week -> excluded by scoping even though it would flag.
-_POSTING = datetime(2026, 12, 23, 8, 30, tzinfo=timezone.utc)
+#                (deterministically flagged inside the cycle).
+#   TOLL_OUT   — same as TOLL_FLAG but dated before the cycle: outside it
+#                -> excluded by scoping even though it would flag.
+_POSTING = datetime(2026, 12, 18, 8, 30, tzinfo=timezone.utc)  # Friday, in cycle
 POSTING = _POSTING.strftime("%Y-%m-%d %H:%M:%S UTC")
 PAY_DATE = "2026-12-24"
-_OUTSIDE = _POSTING - timedelta(days=3)
+CYCLE_START, CYCLE_END = "2026-12-15", "2026-12-21"
+_OUTSIDE = datetime(2026, 12, 10, 8, 30, tzinfo=timezone.utc)  # before the cycle
 OUTSIDE_POSTING = _OUTSIDE.strftime("%Y-%m-%d %H:%M:%S UTC")
 
 TOLL = {"id": "t1", "driverId": "111", "truckId": "12211", "postingDt": POSTING,
@@ -47,6 +49,15 @@ ASG = {"id": "12211", "unitId": "SET-C201", "truckProfileId": "3283",
        "driverAContractStart": "2026-11-01",
        "driverBId": "", "driverBFullName": ""}
 
+# Pay-run driver rows (the UI's driver table): per-driver toll totals (the
+# report's headline) and the cycle they run under.
+PAYROLL = [
+    {"driverId": "111", "driverName": "Ann", "status": ":active",
+     "tolls": 47.84, "payStartDate": CYCLE_START, "payEndDate": CYCLE_END},
+    {"driverId": "222", "driverName": "Bob", "status": ":active",
+     "tolls": 12.00, "payStartDate": CYCLE_START, "payEndDate": CYCLE_END},
+]
+
 
 class FakeSpotter:
     """Stands in for SpotterClient: company list + switch (records every
@@ -55,7 +66,8 @@ class FakeSpotter:
     def __init__(self, tolls_rows=(), asg_rows=(), calc_exc=None,
                  asg_exc=None, companies=None, contracts=(),
                  original=(22, "Chaura"), tolls_by_company=None,
-                 calc_exc_for=None):
+                 calc_exc_for=None, payroll_rows=None,
+                 payroll_by_company=None):
         self.tolls_rows = list(tolls_rows)
         self.asg_rows = list(asg_rows)
         self.calc_exc = calc_exc
@@ -69,6 +81,9 @@ class FakeSpotter:
         self.tolls_by_company = tolls_by_company
         self.calc_exc_for = calc_exc_for
         self.calc_calls = []
+        self.payroll_rows = (PAYROLL if payroll_rows is None
+                            else list(payroll_rows))
+        self.payroll_by_company = payroll_by_company
 
     async def user(self):
         return {"currentCompany": {"id": self.original[0],
@@ -101,8 +116,12 @@ class FakeSpotter:
         if self.tolls_by_company is not None:
             rows = self.tolls_by_company.get(self.current_id, [])
         total = sum(float(r.get("amount") or 0) for r in rows)
+        payroll = self.payroll_rows
+        if self.payroll_by_company is not None:
+            payroll = self.payroll_by_company.get(self.current_id, [])
         return {"pay_date": PAY_DATE, "count": len(rows),
-                "total_amount": round(total, 2), "tolls": rows}
+                "total_amount": round(total, 2), "tolls": rows,
+                "payroll": payroll}
 
     async def get(self, path, params=None):
         if self.asg_exc:
@@ -119,7 +138,7 @@ def _chat(result=None, exc=None, calls=None):
             await on_step({"type": "thinking", "text": "weighing the tolls"})
         if exc:
             raise exc
-        return result or {"final": "This week's toll picture looks clean.",
+        return result or {"final": "This run's toll picture looks clean.",
                           "sources": [], "transcript": "", "rounds": 1,
                           "thinking": ""}
     return fake
@@ -191,14 +210,17 @@ def test_run_check_happy_path(wired, monkeypatch):
     t = db.get_task(tid)
     assert t["status"] == "done"
     assert t["summary"]["pay_date"] == PAY_DATE
-    assert t["summary"]["week_start"] == "2026-12-21"
-    assert t["summary"]["week_end"] == "2026-12-27"
+    assert t["summary"]["cycle_start"] == CYCLE_START
+    assert t["summary"]["cycle_end"] == CYCLE_END
     assert t["summary"]["tolls"] == 2
     assert t["summary"]["total_amount"] == 59.84
+    assert t["summary"]["driver_toll_total"] == 59.84
+    assert t["summary"]["drivers"] == {"checked": 2, "clean": 0,
+                                       "flagged": 1}
     assert t["summary"]["flags"] == 1
     assert t["summary"]["by_rule"]["driver_mismatch"] == 1
     assert t["summary"]["flag_amount"] == 12.00
-    assert t["report"]["week"] == {"start": "2026-12-21", "end": "2026-12-27"}
+    assert t["report"]["cycle"] == {"start": CYCLE_START, "end": CYCLE_END}
     assert t["report"]["ai"]  # AI final text recorded
     assert t["report"]["not_owed"] == {"count": 1, "amount": 12.00}
     assert t["error"] == ""
@@ -226,8 +248,8 @@ def test_run_check_happy_path(wired, monkeypatch):
     assert chat_calls, "AI analysis must run when a chat provider exists"
 
 
-def test_run_check_scopes_to_pay_week(wired, monkeypatch):
-    """The report covers the pay week only: tolls dated outside it are
+def test_run_check_scopes_to_pay_cycle(wired, monkeypatch):
+    """The report covers the pay cycle only: tolls dated outside it are
     excluded from counts, flags and totals (even when they'd be flagged)."""
     fake = FakeSpotter(tolls_rows=[TOLL, TOLL_FLAG, TOLL_OUT],
                        asg_rows=[ASG])
@@ -240,13 +262,31 @@ def test_run_check_scopes_to_pay_week(wired, monkeypatch):
 
     t = db.get_task(tid)
     assert t["status"] == "done"
-    # only the in-week tolls survive scoping: 2 tolls, $59.84, one flag
+    # only the in-cycle tolls survive scoping: 2 tolls, $59.84, one flag
     assert t["summary"]["tolls"] == 2
     assert t["summary"]["total_amount"] == 59.84
     assert t["summary"]["flags"] == 1
-    assert t["report"]["week"] == {"start": "2026-12-21", "end": "2026-12-27"}
+    assert t["report"]["cycle"] == {"start": CYCLE_START, "end": CYCLE_END}
     ids = [f["toll_id"] for f in db.task_flags(tid)]
-    assert ids == ["t2"]            # the outside-week mismatch (t9) is excluded
+    assert ids == ["t2"]            # the outside-cycle mismatch (t9) is excluded
+
+
+def test_cycle_bounds_from_payroll_rows():
+    """The cycle comes from the payroll rows' payStartDate/payEndDate: the
+    most common pair wins (terminated drivers end mid-cycle)."""
+    rows = ([{"payStartDate": "2026-12-15", "payEndDate": "2026-12-21"}] * 3
+            + [{"payStartDate": "2026-12-08", "payEndDate": "2026-12-14"}])
+    s, e = toll_check._cycle_bounds(rows, "2026-12-24")
+    assert (s.isoformat(), e.isoformat()) == ("2026-12-15", "2026-12-21")
+
+
+def test_cycle_bounds_fallback_from_pay_date():
+    """No dated payroll rows: the cycle is derived from the pay date —
+    the Tuesday..Monday week ending the Monday on or before it."""
+    s, e = toll_check._cycle_bounds([], "2026-12-24")
+    assert (s.isoformat(), e.isoformat()) == ("2026-12-15", "2026-12-21")
+    s, e = toll_check._cycle_bounds([], "")
+    assert (e - s).days == 6 and s.weekday() == 1 and e.weekday() == 0
 
 
 def test_run_check_persists_steps_for_later_viewing(wired, monkeypatch):
@@ -324,8 +364,8 @@ def test_run_check_decision_provider_skips_ai(wired, monkeypatch):
     assert t["summary"]["flags"] == 1     # deterministic part still runs
 
 
-# A third company's in-week toll: driver "333" charged to the same truck
-# (ASG: driverAId 111) -> driver_mismatch for 333 inside the week.
+# A third company's in-cycle toll: driver "333" charged to the same truck
+# (ASG: driverAId 111) -> driver_mismatch for 333 inside the cycle.
 TOLL_C3 = {"id": "t3", "driverId": "333", "truckId": "12211",
            "postingDt": POSTING, "exitDt": "", "amount": 20.00,
            "plaza": "Plaza-N", "licensePlate": "GHI789", "isPending": True}
@@ -343,6 +383,15 @@ def test_run_check_covers_all_companies_and_restores(wired, monkeypatch):
         original=(3, "EB Infinity"),            # session parked on EB Infinity
         contracts=[{"driverId": "222", "driverName": "Bob"}],
         tolls_by_company={22: [TOLL, TOLL_FLAG], 3: [TOLL_C3]},
+        payroll_by_company={
+            22: PAYROLL + [{"driverId": "444", "driverName": "Cara",
+                           "status": ":active", "tolls": 0.0,
+                           "payStartDate": CYCLE_START,
+                           "payEndDate": CYCLE_END}],
+            3: [{"driverId": "333", "driverName": "", "status": ":active",
+                "tolls": 20.00, "payStartDate": CYCLE_START,
+                "payEndDate": CYCLE_END}],
+        },
     )
     monkeypatch.setattr(tms, "SpotterClient", lambda: fake)
     monkeypatch.setattr("app.knowledge_agent.run_chat",
@@ -360,16 +409,21 @@ def test_run_check_covers_all_companies_and_restores(wired, monkeypatch):
     # grand totals across companies: 2 + 1 tolls, 1 + 1 flags
     assert s["tolls"] == 3
     assert s["total_amount"] == 79.84
+    assert s["driver_toll_total"] == 79.84
     assert s["flags"] == 2
     assert s["flag_amount"] == 32.00
     assert [c["name"] for c in s["companies"]] == ["Chaura", "EB Infinity"]
-    # driver picture: Chaura 111 clean + 222 flagged; EB Infinity 333 flagged
+    # driver picture from the pay runs: Chaura Ann+Bob tolls, Cara clean;
+    # EB Infinity 333 tolls; 222 and 333 carry the mismatch flags
     assert s["drivers"] == {"checked": 3, "clean": 1, "flagged": 2}
     fd = {d["name"]: d for d in t["report"]["flagged_drivers"]}
-    assert fd["Bob"]["company"] == "Chaura"          # contract name resolved
+    assert fd["Bob"]["company"] == "Chaura"          # pay-run name resolved
     assert fd["Bob"]["flags"] == 1
     assert fd["driver #333"]["company"] == "EB Infinity"
-    assert t["report"]["clean_drivers"] == ["Ann"]   # assignment slot name
+    assert t["report"]["clean_drivers"] == ["Cara"]  # zero-toll driver on the run
+    cb = {c["name"]: c for c in s["companies"]}
+    assert cb["Chaura"]["payroll"]["toll_total"] == 59.84
+    assert cb["EB Infinity"]["payroll"]["toll_total"] == 20.00
     # flags tagged with the company that produced them
     by_company = {}
     for f in db.task_flags(tid):

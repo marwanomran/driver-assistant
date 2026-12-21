@@ -1,4 +1,4 @@
-"""Check Tolls task routes: start a background check, list tasks, read one.
+"""Toll Ownership Check task routes: start a background check, list tasks, read one.
 
 External modules per 01-server.md §7.1: `db`, `toll_check` (engine). The
 start route delegates to the engine runner (single-instance guard lives

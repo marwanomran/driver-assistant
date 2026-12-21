@@ -1,23 +1,30 @@
-"""Check Tolls — calculator-based toll reconciliation (pure logic here).
+"""Toll Ownership Check — calculator-based toll reconciliation (pure logic here).
 
 The task reads the Spotter PAYROLL -> CALCULATOR tab (the view the dispatcher
 already uses every week: `api/payroll-calc/` for the current pay date — the
 coming Thursday the tab selects by default — no range filtering), then asks
-one question of the data: **which toll amounts are NOT owed by the current
-drivers** — charges left over from previous drivers.
+one question of the data: **who owns which tolls, and which toll amounts are
+NOT owed by the current drivers** — charges left over from previous drivers.
 
-The report covers the CURRENT PAY WEEK only: the Monday-start week that
-contains the pay date. The calculator payload can span several ISO weeks
-(pending tolls from earlier weeks ride along), but tolls dated outside the
-pay week are excluded from counts, flags and the AI analysis — the report is
-strictly about this week's charges.
+The report covers the PAY CYCLE only: Tuesday -> Monday, the cycle the pay
+run itself carries. The calculator payload's payroll rows state it
+(`payStartDate`/`payEndDate`, e.g. 2026-12-15..2026-12-21 for pay date
+2026-12-24) and the runner takes the cycle from them; raw toll rows dated
+outside the cycle are excluded from counts, flags and the AI analysis. When
+no payroll row carries dates, the cycle is derived from the pay date (the
+Tuesday..Monday week ending the Monday on or before it).
+
+Per-driver toll totals come from the pay run's payroll rows — the Spotter UI's
+Tolls column, attributed server-side: every driver on the run, their $ total,
+who is clean (no tolls). That is what the report shows per driver, matching
+the UI exactly; the raw toll rows feed the rule flags only.
 
 EVERY company (MC) on the account is checked in turn: the calculator
 endpoint follows the switched Spotter session context (companyId params are
 ignored), so the runner switches company by company and restores the
 original company at the end even on failure. Each company's block reports
-its tolls, flags and a driver picture — how many drivers had tolls this
-week, how many are clean and how many have potential issues (with who is
+its toll rows, flags and a driver picture — how many drivers had tolls this
+run, how many are clean and how many have potential issues (with who is
 highlighted).
 
 `flag_tolls` applies three rules over the calculator's toll rows against the
@@ -35,8 +42,8 @@ current equipment assignments and returns flag dicts (one per rule hit):
                     stuck past the grace count).
 
 Pending tolls are NOT skipped: they are exactly the charges the coming
-payroll run will pay out. There is no user-chosen window — the week is
-derived from the pay date itself (see `_week_bounds` and the scoping step
+payroll run will pay out. There is no user-chosen window — the cycle is
+derived from the pay run itself (see `_cycle_bounds` and the scoping step
 in `run_check`).
 
 Row shapes are the LIVE Spotter API shapes (verified by probe): calculator
@@ -51,6 +58,7 @@ task row + alert + feed events. Steps ride the review-step channel tagged
 with the task id, so any open task popup shows the AI's thinking live.
 """
 import asyncio
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from .. import db
@@ -61,8 +69,8 @@ TASK_KIND = "toll_check"
 
 # Fresh tolls need this long before "unattributed" counts: Spotter matches
 # them to trips asynchronously and stray rows linger for weeks before the
-# attribution lands. (With the report scoped to the 7-day pay week, such
-# stuck strays are always older than the week and fall outside it — the rule
+# attribution lands. (With the report scoped to the pay cycle, such stuck
+# strays are always older than the cycle and fall outside it — the rule
 # stays in `flag_tolls` for its own tests and for any future wider scope.)
 GRACE_DAYS = 30
 
@@ -234,19 +242,35 @@ def flag_tolls(tolls, assignments, now=None, grace_days=GRACE_DAYS,
 
 # ------------------------------------------------------------- report shape
 
-def _week_bounds(dt):
-    """The Monday-start week containing dt: (monday, next_monday) dates.
-    The pay week — the scope of the whole report."""
-    d = dt.date()
-    monday = d - timedelta(days=d.weekday())
-    return monday, monday + timedelta(days=7)
+def _cycle_bounds(payroll_rows, pay_date):
+    """The PAY CYCLE (Tuesday -> Monday) as (start, end) date objects.
+
+    Spotter's payroll rows carry the cycle the pay run runs under
+    (payStartDate/payEndDate — verified live: pay date 2026-12-24 ->
+    2026-12-15..2026-12-21): the most common pair among the rows wins (a
+    few terminated drivers end mid-cycle). With no dated rows, derive the
+    cycle from the pay date: the Monday on or before it, then six days
+    back — the same Tuesday..Monday window."""
+    pairs = Counter((str(r.get("payStartDate") or "").strip(),
+                     str(r.get("payEndDate") or "").strip())
+                    for r in (payroll_rows or []) if isinstance(r, dict))
+    for (ps, pe), _n in pairs.most_common():
+        if not ps or not pe:
+            continue
+        s, e = parse_spotter_dt(ps), parse_spotter_dt(pe)
+        if s is not None and e is not None:
+            return s.date(), e.date()
+    dt = parse_spotter_dt(pay_date) or datetime.now(timezone.utc)
+    monday = dt.date() - timedelta(days=dt.date().weekday())
+    return monday - timedelta(days=6), monday
 
 
-def _in_week(toll, week_start, week_end) -> bool:
-    """True when the toll's date falls inside [week_start, week_end).
-    Toll rows with no parseable date cannot be placed in a week: excluded."""
+def _in_cycle(toll, cycle_start, cycle_end) -> bool:
+    """True when the toll's date falls inside the pay cycle [start, end]
+    (both ends inclusive — the cycle's Monday is its last day). Toll rows
+    with no parseable date cannot be placed in a cycle: excluded."""
     dt = _toll_date(toll)
-    return dt is not None and week_start <= dt.date() < week_end
+    return dt is not None and cycle_start <= dt.date() <= cycle_end
 
 
 def _coverage(tolls) -> dict:
@@ -259,11 +283,19 @@ def _coverage(tolls) -> dict:
             "end": max(dates).date().isoformat()}
 
 
-def _driver_names_from(contracts, asgs) -> dict:
-    """driverId -> display name map: payroll contracts first (the
-    authoritative payroll identity), then current assignment slots. Ids the
-    maps do not know fall back to 'driver #<id>' at render time."""
+def _driver_names_from(contracts, asgs, payroll=None) -> dict:
+    """driverId -> display name map: the pay run's payroll rows first (the
+    authoritative identity for THIS run), then payroll contracts, then
+    current assignment slots. Ids the maps do not know fall back to
+    'driver #<id>' at render time."""
     names: dict = {}
+    for r in payroll or []:
+        if not isinstance(r, dict):
+            continue
+        did = str(r.get("driverId") or "").strip()
+        nm = str(r.get("driverName") or "").strip()
+        if did and nm and nm != "None":
+            names.setdefault(did, nm)
     for c in contracts or []:
         if not isinstance(c, dict):
             continue
@@ -282,52 +314,64 @@ def _driver_names_from(contracts, asgs) -> dict:
     return names
 
 
-def _driver_stats(scoped, flags, names) -> dict:
-    """Driver-level picture for one company's week-scoped tolls (pure, no
-    IO): who had tolls, who is clean, who has potential issues.
-
-    A driver's 'issues' are flags carrying that driverId (mismatch /
-    pre-assignment). Unattributed tolls have no driverId — they never blame
-    a driver and stay out of these counts. Drivers with no tolls this week
-    are not counted at all: they were not checked, and calling them 'clean'
-    would be meaningless."""
-    by_driver: dict = {}
-    for t in scoped or []:
-        if not isinstance(t, dict):
+def _payroll_picture(payroll_rows) -> dict:
+    """Driver picture straight from the pay run (pure, no IO). The payroll
+    rows ARE the Spotter UI's driver table: `checked` = drivers with tolls
+    (the Tolls column, attributed server-side — the report's headline,
+    matching the UI exactly), `clean` = drivers on the run with no tolls.
+    `toll_drivers` lists {name, driver_id, amount} per driver with a toll,
+    largest first. Drivers with no tolls are NOT dropped: the UI shows them
+    as zero rows, and 'clean' is only meaningful against the run."""
+    toll_drivers: list = []
+    clean: list = []
+    for r in payroll_rows or []:
+        if not isinstance(r, dict):
             continue
-        did = str(t.get("driverId") or "").strip()
-        if not did:
-            continue
-        e = by_driver.setdefault(did, {"tolls": 0, "amount": 0.0})
-        e["tolls"] += 1
-        e["amount"] = round(e["amount"] + _amount(t), 2)
+        did = str(r.get("driverId") or "").strip()
+        nm = str(r.get("driverName") or "").strip()
+        who = nm or (f"driver #{did}" if did else "unknown driver")
+        try:
+            amt = round(float(r.get("tolls") or 0), 2)
+        except (TypeError, ValueError):
+            amt = 0.0
+        if amt > 0:
+            toll_drivers.append({"name": who, "driver_id": did,
+                                 "amount": amt})
+        else:
+            clean.append(who)
+    toll_drivers.sort(key=lambda x: -x["amount"])
+    clean.sort()
+    return {"on_run": len(toll_drivers) + len(clean),
+            "checked": len(toll_drivers), "clean": len(clean),
+            "toll_total": round(sum(d["amount"] for d in toll_drivers), 2),
+            "toll_drivers": toll_drivers, "clean_drivers": clean}
 
+
+def _flagged_drivers(flags, names) -> list:
+    """Drivers the rule flags blame (mismatch / pre-assignment): one entry
+    per driverId with flag count, amount and rules. Unattributed tolls carry
+    no driverId — they never blame a driver and stay out of this list."""
     flagged: dict = {}
     for f in flags or []:
         did = str(f.get("driver_id") or "").strip()
         if not did:
             continue
-        e = flagged.setdefault(did, {"flags": 0, "amount": 0.0, "rules": set()})
+        e = flagged.setdefault(did, {"flags": 0, "amount": 0.0,
+                                     "rules": set()})
         e["flags"] += 1
         e["amount"] = round(e["amount"] + float(f.get("amount") or 0), 2)
         e["rules"].add(str(f.get("rule") or "?"))
-
-    flagged_drivers = []
+    out = []
     for did, e in flagged.items():
-        flagged_drivers.append({
+        out.append({
             "driver_id": did,
             "name": names.get(did) or f"driver #{did}",
-            "tolls": by_driver.get(did, {}).get("tolls", 0),
             "flags": e["flags"],
             "amount": e["amount"],
             "rules": sorted(e["rules"]),
         })
-    flagged_drivers.sort(key=lambda x: (-x["flags"], x["name"]))
-    clean = sorted(names.get(d) or f"driver #{d}"
-                   for d in by_driver if d not in flagged)
-    return {"checked": len(by_driver), "clean": len(clean),
-            "flagged": len(flagged_drivers),
-            "flagged_drivers": flagged_drivers, "clean_drivers": clean}
+    out.sort(key=lambda x: (-x["flags"], x["name"]))
+    return out
 
 
 # ------------------------------------------------------------- task runner
@@ -360,29 +404,35 @@ async def start_check() -> str:
 
 
 def _ai_prompt(summary: dict, flags: list) -> str:
-    """The analysis ask: not-owed counts + the driver picture + up to 20
-    flag details, one ask."""
-    lines = [f"Toll check — payroll calculator, week of "
-             f"{summary.get('week_start', '?')} to "
-             f"{summary.get('week_end', '?')} (pay date "
+    """The analysis ask: per-driver toll totals + the not-owed counts + up to
+    20 flag details, one ask."""
+    lines = [f"Toll Ownership Check — payroll calculator, pay cycle "
+             f"{summary.get('cycle_start', '?')} to "
+             f"{summary.get('cycle_end', '?')} (pay date "
              f"{summary.get('pay_date', '?')}), across "
              f"{len(summary.get('companies') or [])} companies: "
-             f"{summary.get('tolls', 0)} tolls "
-             f"(${summary.get('total_amount', 0):.2f} total); "
+             f"${summary.get('driver_toll_total', 0):.2f} in tolls attributed "
+             f"to drivers; {summary.get('tolls', 0)} toll rows in the cycle "
+             f"(${summary.get('total_amount', 0):.2f}); "
              f"{summary.get('flags', 0)} not owed by the current drivers "
              f"(${summary.get('flag_amount', 0):.2f})."]
     dv = summary.get("drivers") or {}
     if dv:
-        lines.append(f"- Drivers with tolls this week: {dv.get('checked', 0)} "
+        lines.append(f"- Drivers with tolls this run: {dv.get('checked', 0)} "
                      f"— {dv.get('clean', 0)} clean, "
                      f"{dv.get('flagged', 0)} with potential issues.")
     for cb in summary.get("companies") or []:
         cbd = cb.get("drivers") or {}
-        lines.append(f"- {cb.get('name', '?')}: {cb.get('tolls', 0)} tolls "
-                     f"(${cb.get('total_amount', 0):.2f}), "
-                     f"{cb.get('flags', 0)} flags; drivers {cbd.get('checked', 0)} "
+        cbp = cb.get("payroll") or {}
+        lines.append(f"- {cb.get('name', '?')}: {cbd.get('checked', 0)} "
+                     f"drivers with tolls "
+                     f"(${cbp.get('toll_total', 0):.2f} attributed), "
                      f"— {cbd.get('clean', 0)} clean, "
-                     f"{cbd.get('flagged', 0)} with potential issues.")
+                     f"{cbd.get('flagged', 0)} with potential issues, "
+                     f"{cb.get('flags', 0)} not-owed flags.")
+        for d in (cbp.get("toll_drivers") or [])[:5]:
+            lines.append(f"  * {d.get('name', '?')}: "
+                         f"${d.get('amount', 0):.2f} in tolls")
     for rule, n in (summary.get("by_rule") or {}).items():
         lines.append(f"- {rule}: {n}")
     for f in (flags or [])[:20]:
@@ -432,14 +482,13 @@ async def run_check(task_id: str) -> None:
             companies = [{"id": original_id,
                           "name": current.get("name") or "Spotter"}]
 
-        # CURRENT PAY WEEK scope: the Monday-start week containing the pay
-        # date (fallback: the week containing now), derived once from the
-        # first company that answers. The calculator payload can span several
-        # weeks — pending tolls from earlier weeks ride along — but the report
-        # is strictly about this week's charges, so anything dated outside the
-        # week is excluded from counts, flags and the AI analysis.
+        # PAY CYCLE scope: the Tuesday->Monday cycle the pay run carries,
+        # taken from the payroll rows' payStartDate/payEndDate (fallback:
+        # derived from the pay date), derived once from the first company
+        # that answers. Raw toll rows dated outside the cycle are excluded
+        # from counts, flags and the AI analysis.
         pay_date = ""
-        week_start = week_end = None
+        cycle_start = cycle_end = None
         blocks: list = []            # per-company report blocks (all MCs)
         company_errors: list = []
         all_flags: list = []
@@ -447,6 +496,7 @@ async def run_check(task_id: str) -> None:
         by_rule: dict = {}
         total_tolls = 0
         total_amount = 0.0
+        total_driver_tolls = 0.0
         total_flag_amount = 0.0
         d_checked = d_clean = d_flagged = 0
         flagged_drivers: list = []
@@ -463,15 +513,14 @@ async def run_check(task_id: str) -> None:
                 data = await client.payroll_calc()
                 tolls = data.get("tolls") or []
                 pd = str(data.get("pay_date") or "")
-                if week_start is None:
+                payroll_rows = data.get("payroll") or []
+                if cycle_start is None:
                     pay_date = pd
-                    scope_dt = parse_spotter_dt(pd) or datetime.now(
-                        timezone.utc)
-                    week_start, week_end = _week_bounds(scope_dt)
+                    cycle_start, cycle_end = _cycle_bounds(payroll_rows, pd)
                 pay_date = pay_date or pd
                 scoped = [t for t in tolls
                           if isinstance(t, dict)
-                          and _in_week(t, week_start, week_end)]
+                          and _in_cycle(t, cycle_start, cycle_end)]
                 c_total = round(sum(_amount(t) for t in scoped), 2)
                 cov = _coverage(scoped)
                 if cov["start"] and (not cov_start or cov["start"] < cov_start):
@@ -489,7 +538,7 @@ async def run_check(task_id: str) -> None:
                 asgs = rows if isinstance(rows, list) else (rows.get("results") or [])
                 asgs = [r for r in asgs if isinstance(r, dict)]
                 contracts = await client.payroll_contracts()
-                names = _driver_names_from(contracts, asgs)
+                names = _driver_names_from(contracts, asgs, payroll_rows)
 
                 flags = flag_tolls(scoped, asgs, company=cname)
                 n_flag_rows += db.add_flags(task_id, flags)
@@ -505,34 +554,39 @@ async def run_check(task_id: str) -> None:
                         c_flag_amount += f["amount"]
                 c_flag_amount = round(c_flag_amount, 2)
 
-                ds = _driver_stats(scoped, flags, names)
-                for fd in ds["flagged_drivers"]:
+                pp = _payroll_picture(payroll_rows)
+                fd_list = _flagged_drivers(flags, names)
+                for fd in fd_list:
                     flagged_drivers.append({**fd, "company": cname})
-                clean_drivers.extend(ds["clean_drivers"])
-                d_checked += ds["checked"]
-                d_clean += ds["clean"]
-                d_flagged += ds["flagged"]
+                clean_drivers.extend(pp["clean_drivers"])
+                d_checked += pp["checked"]
+                d_clean += pp["clean"]
+                d_flagged += len(fd_list)
                 total_tolls += len(scoped)
                 total_amount = round(total_amount + c_total, 2)
+                total_driver_tolls = round(
+                    total_driver_tolls + pp["toll_total"], 2)
                 total_flag_amount = round(total_flag_amount + c_flag_amount, 2)
 
                 blocks.append({"name": cname, "id": cid, "error": "",
                                "tolls": len(scoped), "total_amount": c_total,
                                "flags": len(flags), "flag_amount": c_flag_amount,
                                "by_rule": c_by_rule,
-                               "drivers": {"checked": ds["checked"],
-                                           "clean": ds["clean"],
-                                           "flagged": ds["flagged"]},
-                               "flagged_drivers": ds["flagged_drivers"],
-                               "clean_drivers": ds["clean_drivers"]})
+                               "payroll": pp,
+                               "drivers": {"checked": pp["checked"],
+                                           "clean": pp["clean"],
+                                           "flagged": len(fd_list)},
+                               "flagged_drivers": fd_list,
+                               "clean_drivers": pp["clean_drivers"]})
                 await emit({"type": "result",
                             "tool": f"Spotter calculator — {cname}",
                             "ok": True,
-                            "text": f"pay date {pd}: {len(scoped)} tolls this "
-                                    f"week (${c_total:.2f}), {len(flags)} "
-                                    f"flags; {ds['checked']} drivers with "
-                                    f"tolls — {ds['clean']} clean, "
-                                    f"{ds['flagged']} with potential issues"})
+                            "text": f"pay date {pd}: {pp['checked']} "
+                                    f"drivers with tolls "
+                                    f"(${pp['toll_total']:.2f}) — "
+                                    f"{pp['clean']} clean, "
+                                    f"{len(fd_list)} with potential issues; "
+                                    f"{len(flags)} not-owed flags"})
             except Exception as e:
                 # One company failing must not sink the others: record it
                 # and keep going; the task fails only if NOTHING answered.
@@ -543,6 +597,10 @@ async def run_check(task_id: str) -> None:
                 blocks.append({"name": cname, "id": cid, "error": str(e),
                                "tolls": 0, "total_amount": 0.0, "flags": 0,
                                "flag_amount": 0.0, "by_rule": {},
+                               "payroll": {"on_run": 0, "checked": 0,
+                                           "clean": 0, "toll_total": 0.0,
+                                           "toll_drivers": [],
+                                           "clean_drivers": []},
                                "drivers": {"checked": 0, "clean": 0,
                                            "flagged": 0},
                                "flagged_drivers": [], "clean_drivers": []})
@@ -552,11 +610,12 @@ async def run_check(task_id: str) -> None:
                 company_errors[0] if company_errors
                 else "no company data could be read")
 
-        week_start_iso = week_start.isoformat()
-        week_end_iso = (week_end - timedelta(days=1)).isoformat()
+        cycle_start_iso = cycle_start.isoformat()
+        cycle_end_iso = cycle_end.isoformat()
         summary = {"pay_date": pay_date,
-                   "week_start": week_start_iso, "week_end": week_end_iso,
+                   "cycle_start": cycle_start_iso, "cycle_end": cycle_end_iso,
                    "tolls": total_tolls, "total_amount": total_amount,
+                   "driver_toll_total": total_driver_tolls,
                    "flags": n_flag_rows, "flag_amount": total_flag_amount,
                    "by_rule": by_rule,
                    "drivers": {"checked": d_checked, "clean": d_clean,
@@ -564,12 +623,13 @@ async def run_check(task_id: str) -> None:
                    "companies": [{"name": b["name"], "id": b.get("id"),
                                   "tolls": b["tolls"],
                                   "total_amount": b["total_amount"],
+                                  "payroll": b.get("payroll") or {},
                                   "flags": b["flags"],
                                   "flag_amount": b["flag_amount"],
                                   "error": b.get("error", ""),
                                   "drivers": b["drivers"]} for b in blocks]}
         report["pay_date"] = pay_date
-        report["week"] = {"start": week_start_iso, "end": week_end_iso}
+        report["cycle"] = {"start": cycle_start_iso, "end": cycle_end_iso}
         report["coverage"] = {"start": cov_start, "end": cov_end}
         report["not_owed"] = {"count": n_flag_rows, "amount": total_flag_amount}
         report["companies"] = blocks
@@ -627,19 +687,21 @@ async def run_check(task_id: str) -> None:
     if status == "done":
         n = summary.get("flags", 0)
         dv = summary.get("drivers") or {}
-        driver_line = (f"{dv.get('checked', 0)} drivers with tolls this week: "
+        driver_line = (f"{dv.get('checked', 0)} drivers with tolls this run: "
                        f"{dv.get('clean', 0)} clean, "
                        f"{dv.get('flagged', 0)} with potential issues")
         if n:
-            title = (f"Check Tolls: {n} toll{'s' if n != 1 else ''} not owed "
-                     f"by current drivers (${summary.get('flag_amount', 0):.2f})")
+            title = (f"Toll Ownership Check: {n} toll{'s' if n != 1 else ''} "
+                     f"not owed by current drivers "
+                     f"(${summary.get('flag_amount', 0):.2f})")
         else:
-            title = (f"Check Tolls: clean — pay date "
+            title = (f"Toll Ownership Check: clean — pay date "
                      f"{summary.get('pay_date', '?')}")
-        body = (f"{summary.get('tolls', 0)} tolls "
-                f"(${summary.get('total_amount', 0):.2f}) this week "
-                f"({summary.get('week_start', '?')} to "
-                f"{summary.get('week_end', '?')}, pay date "
+        body = (f"${summary.get('driver_toll_total', 0):.2f} in tolls "
+                f"attributed to drivers; {summary.get('tolls', 0)} toll rows "
+                f"in the cycle (${summary.get('total_amount', 0):.2f}) "
+                f"({summary.get('cycle_start', '?')} to "
+                f"{summary.get('cycle_end', '?')}, pay date "
                 f"{summary.get('pay_date', '?')}) across "
                 f"{len(summary.get('companies') or [])} companies; "
                 f"{driver_line}")
@@ -651,7 +713,7 @@ async def run_check(task_id: str) -> None:
                      f"failed)")
         body += "."
     else:
-        title, body = "Check Tolls failed", error or "unknown error"
+        title, body = "Toll Ownership Check failed", error or "unknown error"
     try:
         db.create_alert("toll-check", title, body)
     except Exception:
