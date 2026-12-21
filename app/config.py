@@ -138,6 +138,16 @@ DEFAULT_PROVIDERS = {
                 "continuous triage, Sonnet = balanced default, Opus = strongest. "
                 "Chat provider only — decision-model features (OpenJev) do not apply.",
     },
+    "google": {
+        "label": "Google AI Studio / Gemini (cloud)",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "api_key": "",
+        "model": "gemini-3.5-flash-lite",
+        "hint": "Paste an API key from aistudio.google.com (Get API key; free "
+                "tier available). Default gemini-3.5-flash-lite is the fast/cheap "
+                "model — the 2.5 generation is retired for new keys. Press Load "
+                "models for stronger ones; a 503 'high demand' means retry.",
+    },
 }
 
 # Per-provider loading settings (editable in Settings UI, SQLite key 'loading').

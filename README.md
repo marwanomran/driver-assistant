@@ -143,6 +143,8 @@ clone first, so this only applies when the app was started directly with
    - **Kimi / Moonshot** — key from platform.kimi.ai (or platform.moonshot.cn)
    - **Qwen / DashScope** — key from Alibaba Cloud Model Studio; international
      endpoint is preconfigured, China endpoint is in the hint text
+   - **Google AI Studio / Gemini** — key from aistudio.google.com (free tier;
+     default gemini-3.5-flash-lite, Load models lists the stronger ones)
    Keys are masked after saving and never leave the server except as Bearer
    auth to the provider you configured. The active provider switch takes
    effect immediately — no restart.
