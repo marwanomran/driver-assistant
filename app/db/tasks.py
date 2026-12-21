@@ -87,11 +87,12 @@ def add_flags(task_id: str, flags) -> int:
              str(f.get("driver_name") or ""), str(f.get("driver_id") or ""),
              str(f.get("license_plate") or ""), str(f.get("plaza") or ""),
              float(f.get("amount") or 0), str(f.get("posting_dt") or ""),
-             str(f.get("detail") or ""), now) for f in (flags or [])]
+             str(f.get("detail") or ""), str(f.get("company") or ""), now)
+            for f in (flags or [])]
     cur = con.executemany(
         "INSERT OR IGNORE INTO toll_flags(task_id,toll_id,rule,driver_name,"
-        "driver_id,license_plate,plaza,amount,posting_dt,detail,created_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?)", rows)
+        "driver_id,license_plate,plaza,amount,posting_dt,detail,company,"
+        "created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", rows)
     con.commit()
     n = cur.rowcount
     con.close()

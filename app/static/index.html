@@ -5702,6 +5702,18 @@ async function refreshTollTask() {
                  + Number(s.flag_amount).toFixed(2) + '</div>'
                  + '<div class="l">not owed amount</div></div>');
     }
+    // Driver picture: who was checked this week, who is clean, who has
+    // potential issues — a zero-toll week still reads meaningfully.
+    const dv = s.drivers || {};
+    if (dv.checked !== undefined) {
+      cards.push('<div class="stat"><div class="n">' + dv.checked + '</div>'
+               + '<div class="l">drivers with tolls</div></div>');
+      cards.push('<div class="stat good"><div class="n">' + dv.clean + '</div>'
+               + '<div class="l">drivers clean</div></div>');
+      cards.push('<div class="stat' + (dv.flagged ? ' hot' : '') + '">'
+               + '<div class="n">' + dv.flagged + '</div>'
+               + '<div class="l">drivers with potential issues</div></div>');
+    }
     if (cards.length)
       statsHtml = '<div class="stat-row">' + cards.join('') + '</div>';
     if (s.by_rule)
@@ -5719,25 +5731,67 @@ async function refreshTollTask() {
     + (aiErr ? '<div class="hint">AI analysis unavailable: '
                + escapeHtml(aiErr) + '</div>' : '');
   const flags = j.flags || [];
-  $('toll-task-flags').innerHTML =
-    ((flags.length || s.flags !== undefined)
-      ? '<div class="hint" style="margin:8px 0 6px"><b>Not owed by current drivers'
-        + (s.flag_amount !== undefined
-           ? ' &mdash; $' + Number(s.flag_amount).toFixed(2) : '') + '</b></div>'
-      : '')
-    + (flags.length ? flags.map(f => {
-        const label = TOLL_RULE_LABEL[f.rule] || f.rule;
-        const meta = [f.driver_name || f.driver_id || 'no driver',
-                      f.license_plate, f.plaza, f.posting_dt]
-          .filter(Boolean).join(' \u00b7 ');
-        return '<div class="alert-item"><div class="grow">'
-             + '<b>' + escapeHtml(label) + '</b>'
-             + '<div class="hint">' + escapeHtml(f.detail || '') + '</div>'
-             + '<div class="hint">' + escapeHtml(meta) + '</div></div>'
-             + '<div><b>$' + Number(f.amount || 0).toFixed(2) + '</b></div>'
-             + '</div>';
-      }).join('')
-      : (t.error ? '' : '<div class="hint">No flags \u2014 tolls look clean.</div>'));
+  const renderFlag = f => {
+    const label = TOLL_RULE_LABEL[f.rule] || f.rule;
+    const meta = [f.driver_name || f.driver_id || 'no driver',
+                  f.license_plate, f.plaza, f.posting_dt]
+      .filter(Boolean).join(' \u00b7 ');
+    return '<div class="alert-item"><div class="grow">'
+         + '<b>' + escapeHtml(label) + '</b>'
+         + '<div class="hint">' + escapeHtml(f.detail || '') + '</div>'
+         + '<div class="hint">' + escapeHtml(meta) + '</div></div>'
+         + '<div><b>$' + Number(f.amount || 0).toFixed(2) + '</b></div>'
+         + '</div>';
+  };
+  let flagsHtml = '';
+  // Who has issues first: driver-level highlights (name in red, company
+  // chip, flag count / amount / rules), then the clean list, then flag
+  // details — grouped per company when the task covered several MCs.
+  const fd = rep.flagged_drivers || [];
+  if (fd.length) {
+    flagsHtml += '<div class="hint" style="margin:8px 0 6px"><b>Drivers with '
+              + 'potential issues</b></div>';
+    flagsHtml += fd.map(d => {
+      const rules = (d.rules || []).map(k => TOLL_RULE_LABEL[k] || k).join(', ');
+      return '<div class="alert-item"><div class="grow">'
+           + '<b style="color:var(--err)">'
+           + escapeHtml(d.name || d.driver_id || 'unknown driver') + '</b>'
+           + (d.company ? ' <span class="chip">' + escapeHtml(d.company) + '</span>' : '')
+           + '<div class="hint">' + d.flags + ' flag' + (d.flags === 1 ? '' : 's')
+           + ' \u00b7 $' + Number(d.amount || 0).toFixed(2)
+           + (rules ? ' \u00b7 ' + escapeHtml(rules) : '') + '</div></div></div>';
+    }).join('');
+  }
+  const cd = rep.clean_drivers || [];
+  if (cd.length)
+    flagsHtml += '<div class="hint" style="margin:6px 0">Clean this week: '
+              + cd.map(n => escapeHtml(n)).join(', ') + '</div>';
+  if (flags.length || s.flags !== undefined)
+    flagsHtml += '<div class="hint" style="margin:8px 0 6px"><b>Not owed by '
+              + 'current drivers'
+              + (s.flag_amount !== undefined
+                  ? ' &mdash; $' + Number(s.flag_amount).toFixed(2) : '')
+              + '</b></div>';
+  const comps = s.companies || [];
+  if (comps.length > 1) {
+    for (const cb of comps) {
+      const cbd = cb.drivers || {};
+      flagsHtml += '<div class="hint" style="margin:8px 0 4px"><b>'
+                 + escapeHtml(cb.name) + '</b> &mdash; ' + cb.tolls
+                 + ' tolls ($' + Number(cb.total_amount || 0).toFixed(2) + ') '
+                 + '\u00b7 ' + cbd.clean + ' clean / ' + cbd.flagged
+                 + ' flagged</div>';
+      const cf = flags.filter(f => (f.company || '') === cb.name);
+      flagsHtml += cf.length ? cf.map(renderFlag).join('')
+                 : '<div class="hint">' + (cb.error
+                     ? 'fetch failed: ' + escapeHtml(cb.error)
+                     : 'No flags \u2014 clean.') + '</div>';
+    }
+  } else {
+    flagsHtml += flags.length ? flags.map(renderFlag).join('')
+              : (t.error ? '' : '<div class="hint">No flags \u2014 tolls look clean.</div>');
+  }
+  $('toll-task-flags').innerHTML = flagsHtml;
   loadTollTasks();                    // keep the merged History feed fresh
 }
 

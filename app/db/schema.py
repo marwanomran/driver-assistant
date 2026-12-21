@@ -112,6 +112,7 @@ _SCHEMA_SQL = """        CREATE TABLE IF NOT EXISTS settings (
             amount REAL NOT NULL DEFAULT 0,
             posting_dt TEXT NOT NULL DEFAULT '',
             detail TEXT NOT NULL DEFAULT '',
+            company TEXT NOT NULL DEFAULT '',
             created_at REAL NOT NULL,
             UNIQUE(task_id, toll_id, rule)
         );
@@ -207,6 +208,9 @@ def init_db(migrate: bool = True) -> None:
     ucols = {r["name"] for r in con.execute("PRAGMA table_info(ai_usage)").fetchall()}
     if "estimated" not in ucols:
         con.execute("ALTER TABLE ai_usage ADD COLUMN estimated INTEGER NOT NULL DEFAULT 0")
+    fcols = {r["name"] for r in con.execute("PRAGMA table_info(toll_flags)").fetchall()}
+    if "company" not in fcols:
+        con.execute("ALTER TABLE toll_flags ADD COLUMN company TEXT NOT NULL DEFAULT ''")
     con.commit()
     con.close()
     _set_schema_done(True)

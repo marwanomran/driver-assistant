@@ -49,23 +49,60 @@ ASG = {"id": "12211", "unitId": "SET-C201", "truckProfileId": "3283",
 
 
 class FakeSpotter:
-    """Stands in for SpotterClient: payroll_calc() + get() for assignments."""
+    """Stands in for SpotterClient: company list + switch (records every
+    visit) + per-company payroll_calc() + get() for assignments + contracts."""
 
     def __init__(self, tolls_rows=(), asg_rows=(), calc_exc=None,
-                 asg_exc=None):
+                 asg_exc=None, companies=None, contracts=(),
+                 original=(22, "Chaura"), tolls_by_company=None,
+                 calc_exc_for=None):
         self.tolls_rows = list(tolls_rows)
         self.asg_rows = list(asg_rows)
         self.calc_exc = calc_exc
         self.asg_exc = asg_exc
+        self.company_list = list(companies) if companies else [
+            {"id": 22, "name": "Chaura"}]
+        self.original = original
+        self.current_id = original[0]
+        self.switches = []
+        self.contracts = list(contracts)
+        self.tolls_by_company = tolls_by_company
+        self.calc_exc_for = calc_exc_for
         self.calc_calls = []
+
+    async def user(self):
+        return {"currentCompany": {"id": self.original[0],
+                                   "name": self.original[1]},
+                "companies": self.company_list}
+
+    async def companies(self):
+        return self.company_list
+
+    async def switch_company(self, company):
+        key = str(company)
+        cid = int(key) if key.isdigit() else next(
+            (c["id"] for c in self.company_list
+             if str(c.get("name", "")).lower() == key.lower()), None)
+        self.switches.append(cid)
+        self.current_id = cid
+        return {"ok": True}
+
+    async def payroll_contracts(self):
+        return self.contracts
 
     async def payroll_calc(self, pay_date=""):
         self.calc_calls.append(pay_date)
         if self.calc_exc:
             raise self.calc_exc
-        total = sum(float(r.get("amount") or 0) for r in self.tolls_rows)
-        return {"pay_date": PAY_DATE, "count": len(self.tolls_rows),
-                "total_amount": round(total, 2), "tolls": self.tolls_rows}
+        if self.calc_exc_for is not None and self.current_id == self.calc_exc_for:
+            raise SpotterError(
+                f"calculator unavailable for company {self.current_id}")
+        rows = self.tolls_rows
+        if self.tolls_by_company is not None:
+            rows = self.tolls_by_company.get(self.current_id, [])
+        total = sum(float(r.get("amount") or 0) for r in rows)
+        return {"pay_date": PAY_DATE, "count": len(rows),
+                "total_amount": round(total, 2), "tolls": rows}
 
     async def get(self, path, params=None):
         if self.asg_exc:
@@ -169,6 +206,7 @@ def test_run_check_happy_path(wired, monkeypatch):
     flags = db.task_flags(tid)
     assert len(flags) == 1
     assert flags[0]["rule"] == "driver_mismatch"
+    assert flags[0]["company"] == "Chaura"   # single-company tag
 
     alerts = _alerts()
     assert len(alerts) == 1
@@ -284,3 +322,87 @@ def test_run_check_decision_provider_skips_ai(wired, monkeypatch):
     assert chat_calls == []               # no AI call with a decision model
     assert "no chat provider" in t["report"].get("ai", "")
     assert t["summary"]["flags"] == 1     # deterministic part still runs
+
+
+# A third company's in-week toll: driver "333" charged to the same truck
+# (ASG: driverAId 111) -> driver_mismatch for 333 inside the week.
+TOLL_C3 = {"id": "t3", "driverId": "333", "truckId": "12211",
+           "postingDt": POSTING, "exitDt": "", "amount": 20.00,
+           "plaza": "Plaza-N", "licensePlate": "GHI789", "isPending": True}
+
+
+def test_run_check_covers_all_companies_and_restores(wired, monkeypatch):
+    """Every company (MC) on the account is checked in turn — the calculator
+    follows the switched session context, companyId params are ignored — and
+    the ORIGINAL company is restored at the end even though the last visit
+    was a different one. Driver stats aggregate per company; flags carry
+    their company tag."""
+    fake = FakeSpotter(
+        asg_rows=[ASG],
+        companies=[{"id": 22, "name": "Chaura"}, {"id": 3, "name": "EB Infinity"}],
+        original=(3, "EB Infinity"),            # session parked on EB Infinity
+        contracts=[{"driverId": "222", "driverName": "Bob"}],
+        tolls_by_company={22: [TOLL, TOLL_FLAG], 3: [TOLL_C3]},
+    )
+    monkeypatch.setattr(tms, "SpotterClient", lambda: fake)
+    monkeypatch.setattr("app.knowledge_agent.run_chat",
+                        _chat(result={"final": "clean"}))
+
+    tid = db.create_task("toll_check", 0)
+    asyncio.run(toll_check.run_check(tid))
+
+    t = db.get_task(tid)
+    assert t["status"] == "done"
+    s = t["summary"]
+    # both companies visited in order, then the original restored
+    assert fake.switches == [22, 3, 3]
+    assert fake.current_id == 3
+    # grand totals across companies: 2 + 1 tolls, 1 + 1 flags
+    assert s["tolls"] == 3
+    assert s["total_amount"] == 79.84
+    assert s["flags"] == 2
+    assert s["flag_amount"] == 32.00
+    assert [c["name"] for c in s["companies"]] == ["Chaura", "EB Infinity"]
+    # driver picture: Chaura 111 clean + 222 flagged; EB Infinity 333 flagged
+    assert s["drivers"] == {"checked": 3, "clean": 1, "flagged": 2}
+    fd = {d["name"]: d for d in t["report"]["flagged_drivers"]}
+    assert fd["Bob"]["company"] == "Chaura"          # contract name resolved
+    assert fd["Bob"]["flags"] == 1
+    assert fd["driver #333"]["company"] == "EB Infinity"
+    assert t["report"]["clean_drivers"] == ["Ann"]   # assignment slot name
+    # flags tagged with the company that produced them
+    by_company = {}
+    for f in db.task_flags(tid):
+        by_company.setdefault(f["company"], []).append(f["toll_id"])
+    assert by_company == {"Chaura": ["t2"], "EB Infinity": ["t3"]}
+    # the alert body carries the driver picture
+    alerts = _alerts()
+    assert "with potential issues" in alerts[0]["body"]
+
+
+def test_run_check_company_failure_does_not_sink_others(wired, monkeypatch):
+    """One company's calculator failing is recorded on its block; the other
+    companies are still checked and the task completes. The original company
+    is restored anyway."""
+    fake = FakeSpotter(
+        asg_rows=[ASG],
+        companies=[{"id": 22, "name": "Chaura"}, {"id": 3, "name": "EB Infinity"}],
+        original=(22, "Chaura"),
+        calc_exc_for=3,
+        tolls_by_company={22: [TOLL], 3: [TOLL_FLAG]},
+    )
+    monkeypatch.setattr(tms, "SpotterClient", lambda: fake)
+    monkeypatch.setattr("app.knowledge_agent.run_chat",
+                        _chat(result={"final": "clean"}))
+
+    tid = db.create_task("toll_check", 0)
+    asyncio.run(toll_check.run_check(tid))
+
+    t = db.get_task(tid)
+    assert t["status"] == "done"
+    assert t["summary"]["tolls"] == 1              # only Chaura answered
+    blocks = {b["name"]: b for b in t["report"]["companies"]}
+    assert blocks["Chaura"]["error"] == ""
+    assert "unavailable" in blocks["EB Infinity"]["error"]
+    assert len(t["report"]["company_errors"]) == 1
+    assert fake.current_id == 22                   # original restored anyway
