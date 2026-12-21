@@ -267,14 +267,24 @@
   #manual-modal.open, #update-modal.open, #sanitize-modal.open, #diff-modal.open, #log-modal.open { display: flex; }
   /* Ask AI chat session: TWO panes — thoughts & steps on the left, the
      conversation on the right. Both resizable: drag the splitter between the
-     panes, or resize the whole window by its bottom-right corner. */
+     panes, or resize the whole window by the corner grip. The grip runs its
+     own pointer-captured drag: the native `resize` tracked the mouse off 1:1
+     under WebView2 display scaling, and a resize drag released outside the
+     box counted as a backdrop click and closed the session. */
   #ask-session-modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
                   align-items: center; justify-content: center; z-index: 60; }
   #ask-session-modal.open { display: flex; }
   #ask-session-box { width: min(960px, 96vw); height: min(680px, 92vh);
-          min-width: 560px; min-height: 360px; resize: both; overflow: hidden;
+          min-width: 560px; min-height: 360px; overflow: hidden; position: relative;
           background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
           display: flex; flex-direction: column; }
+  /* corner grip: visible affordance + custom drag (see the resize IIFE) */
+  #ask-session-grip { position: absolute; right: 0; bottom: 0; width: 16px; height: 16px;
+          cursor: nwse-resize; z-index: 5; }
+  #ask-session-grip::after { content: ''; position: absolute; right: 3px; bottom: 3px;
+          width: 7px; height: 7px; border-right: 2px solid var(--muted);
+          border-bottom: 2px solid var(--muted); border-radius: 0 0 2px 0; }
+  #ask-session-grip:hover::after, #ask-session-grip.on::after { border-color: var(--text); }
   #ask-session-panes { flex: 1; display: flex; min-height: 0; }
   #ask-session-trace { width: 260px; min-width: 160px; max-width: 520px;
           display: flex; flex-direction: column; border-right: 1px solid var(--border);
@@ -914,7 +924,7 @@
   </div>
 </div>
 
-<div id="ask-session-modal" onclick="if (event.target === this) closeAskSession()">
+<div id="ask-session-modal" onpointerdown="_askBackdropDown = (event.target === this)" onclick="if (_askBackdropDown && event.target === this) closeAskSession()">
   <div id="ask-session-box">
     <div class="review-head">
       <b>&#129300; Ask AI</b>
@@ -943,6 +953,7 @@
         </div>
       </div>
     </div>
+    <div id="ask-session-grip" title="Drag to resize the window"></div>
   </div>
 </div>
 
@@ -2541,6 +2552,10 @@ async function sendReview() {
 // _stepTargets), tagged per send. Attachments: images (vision), text files
 // and PDFs — via the picker or Ctrl+V.
 const _askS = { history: [], atts: [], busy: false, gen: 0 };
+// True only while the pointer went DOWN on the backdrop itself: the modal's
+// onclick closes only on a real backdrop click, so a drag that starts inside
+// the box (e.g. a resize or text selection) and ends outside cannot close it.
+let _askBackdropDown = false;
 let _askGsLoaded = false;   // saved graph palette fetched once per page load
 
 function _askStatus(t) { $('ask-session-status').textContent = t; }
@@ -2776,6 +2791,56 @@ function mdAskHtml(text) {
   $('ask-session-input').addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendAskSession(); }
   });
+})();
+
+// Whole-window resize: custom corner grip (the box no longer uses native
+// `resize`). Pointer capture keeps the drag on the grip, and clientX/Y
+// deltas are CSS pixels, so the window tracks the mouse 1:1 at any display
+// scaling. The chosen size is remembered, like the pane splitter's width.
+(function () {
+  const box = $('ask-session-box'), grip = $('ask-session-grip');
+  if (!box || !grip) return;
+  const clampW = (v) => Math.min(window.innerWidth - 24, Math.max(560, v));
+  const clampH = (v) => Math.min(window.innerHeight - 24, Math.max(360, v));
+  let drag = null;
+  grip.addEventListener('pointerdown', (e) => {
+    drag = { x: e.clientX, y: e.clientY, w: box.offsetWidth, h: box.offsetHeight };
+    grip.classList.add('on');
+    try { grip.setPointerCapture(e.pointerId); } catch (_) {}
+    document.body.style.userSelect = 'none';
+    e.preventDefault();
+  });
+  grip.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    box.style.width = clampW(drag.w + e.clientX - drag.x) + 'px';
+    box.style.height = clampH(drag.h + e.clientY - drag.y) + 'px';
+  });
+  const end = () => {
+    if (!drag) return;
+    drag = null;
+    grip.classList.remove('on');
+    document.body.style.userSelect = '';
+    try {
+      localStorage.setItem('askBoxW', box.style.width);
+      localStorage.setItem('askBoxH', box.style.height);
+    } catch (e) { /* private mode */ }
+  };
+  grip.addEventListener('pointerup', end);
+  grip.addEventListener('pointercancel', end);
+  // Keep a remembered size inside a (possibly later) smaller window — only
+  // once it was explicitly resized, so the responsive default stays intact.
+  const reclamp = () => {
+    if (box.style.width) box.style.width = clampW(parseInt(box.style.width, 10)) + 'px';
+    if (box.style.height) box.style.height = clampH(parseInt(box.style.height, 10)) + 'px';
+  };
+  window.addEventListener('resize', reclamp);
+  // Restore the size chosen in a previous session.
+  try {
+    const bw = parseInt(localStorage.getItem('askBoxW') || '', 10);
+    const bh = parseInt(localStorage.getItem('askBoxH') || '', 10);
+    if (bw) box.style.width = clampW(bw) + 'px';
+    if (bh) box.style.height = clampH(bh) + 'px';
+  } catch (e) { /* private mode */ }
 })();
 
 function appendAskMsg(cls, text) {
