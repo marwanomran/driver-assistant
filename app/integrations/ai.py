@@ -62,6 +62,13 @@ def _require(provider_cfg: dict) -> tuple[str, str]:
     model = provider_cfg.get("model", "")
     if not base_url or not model:
         raise AIError("AI provider not configured (base_url/model missing)")
+    if not provider_cfg.get("api_key") and base_url.startswith("https://"):
+        # Cloud provider with no key pasted yet — a request would fail with a
+        # confusing provider-side auth error; say what to do instead. Keys are
+        # never hardcoded; each install pastes its own in Settings.
+        label = provider_cfg.get("label") or "This cloud provider"
+        raise AIError(f"{label} has no API key — paste it in Settings "
+                      "(this provider's card), then try again.")
     return base_url, model
 
 

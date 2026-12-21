@@ -30,6 +30,15 @@ async def list_models(provider: Optional[str] = None):
     base = (cfg.get("base_url") or "").rstrip("/")
     if not base:
         return JSONResponse({"ok": False, "error": "provider has no base_url"}, status_code=400)
+    if not cfg.get("api_key") and base.startswith("https://"):
+        # Cloud provider with no key pasted yet — listing without an Authorization
+        # header fails with a confusing provider-side error; say what to do instead.
+        label = cfg.get("label") or name
+        return JSONResponse({"ok": False,
+                             "error": (f"{label} has no API key — paste it in "
+                                       "Settings (this provider's card), then "
+                                       "press Load models again.")},
+                            status_code=400)
     headers = {}
     if cfg.get("api_key"):
         headers["Authorization"] = f"Bearer {cfg['api_key']}"
