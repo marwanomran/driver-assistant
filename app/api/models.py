@@ -39,6 +39,11 @@ async def list_models(provider: Optional[str] = None):
                                        "Settings (this provider's card), then "
                                        "press Load models again.")},
                             status_code=400)
+    if "api.cloudflare.com" in base:
+        # Workers AI's OpenAI-compatible surface has NO GET /models — the
+        # account-aware catalog lives at /ai/models/search (different envelope).
+        # Query it directly and map items to @cf/... chat model IDs.
+        return await _list_cloudflare_models(name, cfg)
     headers = {}
     if cfg.get("api_key"):
         headers["Authorization"] = f"Bearer {cfg['api_key']}"
@@ -70,6 +75,79 @@ async def list_models(provider: Optional[str] = None):
                             status_code=400)
     models = sorted(m.get("id", "") for m in data.get("data", []) if m.get("id"))
     return {"ok": True, "provider": name, "models": models, "current": cfg.get("model", "")}
+
+
+# ---------------- Cloudflare Workers AI model listing (account catalog) ----------------
+
+def _cf_account_root(base_url: str) -> str:
+    """https://api.cloudflare.com/client/v4/accounts/{id}/ai/v1 -> .../accounts/{id}."""
+    root = (base_url or "").rstrip("/")
+    if root.endswith("/ai/v1"):
+        root = root[: -len("/ai/v1")]
+    return root
+
+
+async def _list_cloudflare_models(name: str, cfg: dict):
+    """List Workers AI text-generation models via the account catalog endpoint
+    GET /accounts/{id}/ai/models/search (Workers AI has no OpenAI-style
+    /models). Item shape varies between Cloudflare releases, so accept
+    {result:[...]} / {data:[...]} and pull the identifier from id/name/model;
+    bare names are prefixed with @cf/ (optionally @cf/{author}/{name})."""
+    root = _cf_account_root(cfg.get("base_url") or "")
+    if "YOUR_ACCOUNT_ID" in root:
+        return JSONResponse({"ok": False,
+                             "error": ("Cloudflare provider still has the YOUR_ACCOUNT_ID "
+                                       "placeholder — replace it in the base URL with your "
+                                       "account ID (Dashboard → Workers & Pages → Account ID), "
+                                       "paste your API token, then press Load models again.")},
+                            status_code=400)
+    if not cfg.get("api_key"):
+        return JSONResponse({"ok": False,
+                             "error": "Cloudflare Workers AI has no API token — paste it in "
+                                      "this provider's card, then press Load models again."},
+                            status_code=400)
+    try:
+        async with httpx.AsyncClient(timeout=10) as c:
+            r = await c.get(f"{root}/ai/models/search",
+                            params={"task": "Text Generation", "per_page": 100,
+                                    "hide_experimental": "true"},
+                            headers={"Authorization": f"Bearer {cfg['api_key']}"})
+    except Exception as e:
+        return JSONResponse({"ok": False,
+                             "error": f"Cloudflare unreachable: {e}"}, status_code=400)
+    if r.status_code != 200:
+        try:
+            err = r.json()
+            msg = (err.get("messages") or err.get("error") or r.text[:200])
+            if isinstance(msg, list):
+                msg = msg[0] if msg else r.text[:200]
+        except Exception:
+            msg = r.text[:200]
+        return JSONResponse({"ok": False,
+                             "error": f"HTTP {r.status_code}: {msg}"}, status_code=400)
+    data = r.json()
+    items = data.get("result") or data.get("data") or []
+    models = []
+    for it in items:
+        if isinstance(it, str):
+            ident = it
+        elif isinstance(it, dict):
+            ident = it.get("id") or it.get("name") or it.get("model") or ""
+            if ident and not str(ident).startswith("@"):
+                author = it.get("author") or ""
+                ident = f"@cf/{author}/{ident}" if author else f"@cf/{ident}"
+        else:
+            continue
+        if ident:
+            models.append(str(ident))
+    if not models:
+        return JSONResponse({"ok": False,
+                             "error": ("Cloudflare returned no text-generation models — "
+                                       "use the 'Free list' button or type a model manually "
+                                       "(e.g. @cf/openai/gpt-oss-120b).")},
+                            status_code=400)
+    return {"ok": True, "provider": name, "models": sorted(models),
+            "current": cfg.get("model", "")}
 
 
 # ---------------- LM Studio model loading (REST /api/v1/models/load) ----------------

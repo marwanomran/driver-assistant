@@ -554,8 +554,7 @@
       <div class="row" style="margin-top:8px">
         <label><input type="checkbox" id="provider-fallback" onchange="saveProviderFallback()"> Auto-fallback: when a provider fails in an automatic flow, try the next enabled provider (OFF = only the selected provider is ever used)</label>
       </div>
-      <div class="hint">Only the <b>selected</b> provider is used — the app never silently tries the others; a failure shows up as a failed bubble. Untick a provider's <b>Enabled</b> box to exclude it from the dropdown; disabling the selected one auto-switches to the next enabled provider. <b>Test</b> / <b>Chat</b> always use the provider you pick. Providers with <b>kind: decision</b> (like OpenJev) answer typed questions with probabilities via the System One API — load a <i>decision</i> model in LM Studio for those. Chat providers need a chat model. Each provider has a <b>concurrency</b> loading setting (default 1 = one request at a time).</div>
-      <div id="provider-forms"></div>
+      <div class="hint">Only the <b>selected</b> provider is used — the app never silently tries the others; a failure shows up as a failed bubble. <b>Test</b> / <b>Chat</b> always use the provider you pick. Each provider's full settings card (base URL, model, API key, concurrency, LM Studio loading) is collapsed at the <b>bottom of this tab</b> — click its arrow to open one only when you need to change it. There you can also untick a provider's <b>Enabled</b> box (disabling the selected one auto-switches to the next enabled provider). Providers with <b>kind: decision</b> (like OpenJev) answer typed questions with probabilities via the System One API — load a <i>decision</i> model in LM Studio for those.</div>
 
       <h2 style="font-size:13px;margin-top:16px">Alert channel<button class="hlp" onclick="openHelp('alert')" title="Alert channel & sound tutorial">?</button></h2>
       <div class="hint">Where alerts are posted once you go live. Nothing posts while Dry-run is ON.</div>
@@ -652,6 +651,12 @@
       </div>
       <div class="hint" id="update-restart-hint" style="display:none;margin-top:6px"></div>
       <div class="hint" id="update-result" style="margin-top:6px"></div>
+
+      <details id="provider-cards" style="margin-top:16px">
+        <summary style="cursor:pointer;font-size:13px;font-weight:700">AI provider cards <span class="hint" id="provider-cards-count"></span> — click the arrow to expand</summary>
+        <div class="hint" style="margin-top:6px">Every provider's full settings card (base URL, model picker, API key, concurrency, Strata/LM Studio controls). Day-to-day you only need the <b>active-provider</b> dropdown near the top of this tab — open a card here only to change that provider's settings.</div>
+        <div id="provider-forms"></div>
+      </details>
     </div>
 
     <div class="tabpane" id="pane-prompt">
@@ -1770,6 +1775,24 @@ async function loadSettings() {
         <button class="small ghost" onclick="fillFreeModels('${k}')">Free list</button>
       </div>
       <div class="hint" style="margin-top:-4px">Free-tier Gemini models only (no billing needed). "Load models" shows everything, including paid ones.</div>
+      ` : k === 'groq' ? `
+      <div class="row">
+        <select id="free-sel-${k}" class="grow" onchange="pickModel('${k}', this.value)">
+          <option value="">Free-tier models…</option>
+        </select>
+        <button class="small ghost" onclick="fillFreeModels('${k}')">Free list</button>
+      </div>
+      <div class="hint" style="margin-top:-4px">Verified free-tier picks (gpt-oss + Qwen). "Load models" lists everything your key serves.</div>
+      ` : k === 'cloudflare' ? `
+      <div class="row">
+        <select id="free-sel-${k}" class="grow" onchange="pickModel('${k}', this.value)">
+          <option value="">Free-tier models…</option>
+        </select>
+        <button class="small ghost" onclick="fillFreeModels('${k}')">Free list</button>
+      </div>
+      <div class="row"><input class="grow" placeholder="Or type a @cf/… model name manually"
+        onchange="saveProvider('${k}','model',this.value)" value="${escapeHtml(v.model || '')}"></div>
+      <div class="hint" style="margin-top:-4px">Verified free-tier picks. Cloudflare has no OpenAI-style /models — "Load models" queries its account catalog; if that fails, type the model ID above.</div>
       ` : `
       <div class="row"><input class="grow" placeholder="Or type a model name manually"
         onchange="saveProvider('${k}','model',this.value)" value="${escapeHtml(v.model || '')}"></div>
@@ -1820,6 +1843,8 @@ async function loadSettings() {
       </div>` : ''}
     </div>`;
   }).join('');
+  const provCount = $('provider-cards-count');
+  if (provCount) provCount.textContent = `(${Object.keys(s.providers).length} providers)`;
   refreshStrataStatus();
 }
 
@@ -5171,15 +5196,29 @@ const FREE_GOOGLE_MODELS = [
   'models/gemini-2.5-flash', 'models/gemini-2.5-flash-lite', 'models/gemini-2.5-pro',
   'models/gemma-4-26b-a4b-it', 'models/gemma-4-31b-it',
 ];
+// Free-tier Groq chat models (verified against console.groq.com rate limits,
+// Dec 2026): gpt-oss-120b/20b + Qwen3.8-27b. The old llama-3.3-70b-versatile /
+// llama-3.1-8b-instant are retired on free keys (Aug 2026).
+const FREE_GROQ_MODELS = [
+  'openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b',
+];
+// Verified Workers AI chat model IDs (Cloudflare's own docs examples, Dec 2026).
+// Cloudflare has no OpenAI-style /models endpoint, so this curated list is the
+// reliable picker; "Load models" queries the account catalog as a best-effort.
+const FREE_CF_MODELS = [
+  '@cf/openai/gpt-oss-120b', '@cf/openai/gpt-oss-20b', '@cf/meta/llama-3.1-8b-instruct',
+];
+const FREE_MODEL_LISTS = { google: FREE_GOOGLE_MODELS, groq: FREE_GROQ_MODELS, cloudflare: FREE_CF_MODELS };
 function fillFreeModels(name) {
   const sel = $('free-sel-' + name);
   if (!sel) return;
+  const list = FREE_MODEL_LISTS[name] || [];
   const cur = (window._providerModels && window._providerModels[name] || {}).model || '';
-  const opts = FREE_GOOGLE_MODELS
+  const opts = list
     .map(m => `<option value="${escapeHtml(m)}" ${m === cur ? 'selected' : ''}>${escapeHtml(m.replace(/^models\//, ''))}</option>`)
     .join('');
   sel.innerHTML = `<option value="">Free-tier models…</option>${opts}`;
-  addEvent({kind:'settings', message:`Free-tier list shown for ${name} (${FREE_GOOGLE_MODELS.length} models)`, ts: Date.now()/1000});
+  addEvent({kind:'settings', message:`Free-tier list shown for ${name} (${list.length} models)`, ts: Date.now()/1000});
 }
 async function loadModels(name) {
   const sel = $('model-sel-' + name);

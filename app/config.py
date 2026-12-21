@@ -148,6 +148,30 @@ DEFAULT_PROVIDERS = {
                 "model — the 2.5 generation is retired for new keys. Press Load "
                 "models for stronger ones; a 503 'high demand' means retry.",
     },
+    "groq": {
+        "label": "Groq (cloud)",
+        "base_url": "https://api.groq.com/openai/v1",
+        "api_key": "",
+        "model": "openai/gpt-oss-120b",
+        "hint": "Paste an API key from console.groq.com (free tier available). "
+                "Fully OpenAI-compatible. Free chat models (Dec 2026): "
+                "openai/gpt-oss-120b, openai/gpt-oss-20b, qwen/qwen3.8-27b — "
+                "the old llama-3.3-70b-versatile is retired on free keys. "
+                "Press Load models to list everything your key serves.",
+    },
+    "cloudflare": {
+        "label": "Cloudflare Workers AI (cloud)",
+        "base_url": "https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT_ID/ai/v1",
+        "api_key": "",
+        "model": "@cf/openai/gpt-oss-120b",
+        "hint": "Paste an API token from dash.cloudflare.com and replace "
+                "YOUR_ACCOUNT_ID in the base URL with your account ID "
+                "(Dashboard → Workers & Pages → Account ID). Free daily quota "
+                "on most text models. Model IDs look like @cf/... — press Free "
+                "list for verified picks or type one manually; Cloudflare has "
+                "no OpenAI-style /models endpoint, so Load models queries its "
+                "account catalog instead.",
+    },
 }
 
 # Per-provider loading settings (editable in Settings UI, SQLite key 'loading').
