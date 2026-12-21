@@ -31,7 +31,7 @@ Design notes (why this file looks the way it does):
     can never race for the same WebView2 folder.
 
 Run standalone (for testing):
-  python slack_login_helper.py https://spotterai.slack.com http://127.0.0.1:8321
+  python slack_login_helper.py https://spotterai.slack.com http://127.0.0.1:8322
 """
 import faulthandler
 import json

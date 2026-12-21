@@ -60,7 +60,7 @@ STATIC_DIR = os.path.join(BUNDLE_DIR, "app", "static")
 ASSETS_DIR = os.path.join(BUNDLE_DIR, "app", "assets")
 
 HOST = os.environ.get("DA_HOST", "127.0.0.1")
-PORT = int(os.environ.get("DA_PORT", "8321"))
+PORT = int(os.environ.get("DA_PORT", "8322"))
 
 # Default knowledge hub address (public sync endpoint on the home server).
 # Used whenever no custom hub is configured; every client can override it in

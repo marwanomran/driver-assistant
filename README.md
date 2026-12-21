@@ -65,7 +65,7 @@ Or manually:
 ```powershell
 pip install -r requirements.txt
 python desktop.py     # native app window (recommended)
-python run.py         # headless server; open http://127.0.0.1:8321 in a browser
+python run.py         # headless server; open http://127.0.0.1:8322 in a browser
 ```
 
 Closing the native window stops the app (the server runs inside it).
@@ -322,7 +322,7 @@ with a clear error. Every provider has a **concurrency** loading setting
 
 ```bash
 docker build -t driver-assistant .
-docker run -d -p 8321:8321 -v driver-assistant-data:/app/data driver-assistant
+docker run -d -p 8322:8322 -v driver-assistant-data:/app/data driver-assistant
 ```
 
 Compose snippet:
@@ -330,7 +330,7 @@ Compose snippet:
 ```yaml
   driver-assistant:
     build: ./driver-assistant
-    ports: ["8321:8321"]
+    ports: ["8322:8322"]
     volumes: ["da-data:/app/data"]
     restart: unless-stopped
 volumes:

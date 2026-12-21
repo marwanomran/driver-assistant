@@ -3,6 +3,8 @@
 #
 # Exit codes:
 #   10 = behind origin -> the launcher should update first, then relaunch
+#        (EXCEPT when a recent failed apply already targeted this exact
+#        remote head - then 0: start the app as-is, anti-loop)
 #    0 = start the app as-is
 #
 # Every problem (not a git repo, git missing, offline/timeout, detached HEAD,
@@ -48,5 +50,26 @@ try {
 } catch {
     exit 0
 }
-if ($behind -gt 0 -and $ahead -eq 0) { exit 10 }
+if ($behind -gt 0 -and $ahead -eq 0) {
+    # Anti-loop: if the last APPLY attempt already FAILED against this exact
+    # remote head recently, do NOT ask for another update - start the app as-is
+    # (the UI still announces the failed update from update_result.json). The
+    # marker lives inside .git, so it never blocks or is blocked by the pull.
+    $gitdir = (& git rev-parse --absolute-git-dir 2>$null) | Select-Object -First 1
+    if ($gitdir) {
+        $markerPath = Join-Path $gitdir 'da_update_state.json'
+        if (Test-Path -LiteralPath $markerPath) {
+            $remoteHead = (& git rev-parse --short "origin/$branch" 2>$null) | Select-Object -First 1
+            try {
+                $marker = Get-Content -LiteralPath $markerPath -Raw | ConvertFrom-Json
+                if ($marker -and $marker.remote -eq $remoteHead -and [int]$marker.failures -ge 1) {
+                    $age = (New-TimeSpan -Start ([datetime]$marker.ts) -End (Get-Date)).TotalHours
+                    if ($age -lt 6) { exit 0 }
+                    # Older than 6 h: retry the update once (fresh chance).
+                }
+            } catch { }
+        }
+    }
+    exit 10
+}
 exit 0

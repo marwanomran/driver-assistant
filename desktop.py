@@ -33,7 +33,7 @@ os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
                       "--autoplay-policy=no-user-gesture-required")
 
 HOST = os.environ.get("DA_HOST", "127.0.0.1")
-PORT = int(os.environ.get("DA_PORT", "8321"))
+PORT = int(os.environ.get("DA_PORT", "8322"))
 URL = f"http://{HOST}:{PORT}"
 TITLE = "Driver Assistant"
 
@@ -266,7 +266,7 @@ def main() -> int:
         while not _server_up() and time.time() < deadline:
             time.sleep(0.25)
         if not _server_up():
-            print("[error] local server did not start — is port 8321 blocked?",
+            print(f"[error] local server did not start — is port {PORT} blocked?",
                   file=sys.stderr)
             return 1
     else:
