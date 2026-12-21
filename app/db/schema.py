@@ -1,6 +1,6 @@
 """Schema lifecycle: legacy-data migration, DDL, column migrations, reset.
 
-`init_db` creates the full schema (9 tables + 1 index) and runs the four
+`init_db` creates the full schema (11 tables + 3 indexes) and runs the four
 PRAGMA-guarded ALTER migrations for pre-existing databases. The `_schema_done`
 one-shot guard lives on the package module via the connection.py helpers.
 """
@@ -85,7 +85,36 @@ _SCHEMA_SQL = """        CREATE TABLE IF NOT EXISTS settings (
             estimated INTEGER NOT NULL DEFAULT 0,  -- 1 = backfilled estimate
             message_ts TEXT              -- driver message ts that triggered it
         );
-        CREATE INDEX IF NOT EXISTS idx_ai_usage_created ON ai_usage(created_at);"""
+        CREATE INDEX IF NOT EXISTS idx_ai_usage_created ON ai_usage(created_at);
+        CREATE TABLE IF NOT EXISTS task_runs (
+            id TEXT PRIMARY KEY,        -- task id (uuid4 hex)
+            kind TEXT NOT NULL,         -- 'toll_check' | ...
+            status TEXT NOT NULL,       -- running | done | failed | interrupted
+            window_days INTEGER NOT NULL DEFAULT 30,
+            started_at REAL NOT NULL,
+            finished_at REAL,
+            summary TEXT NOT NULL DEFAULT '',   -- JSON stats
+            report TEXT NOT NULL DEFAULT '',    -- JSON full report
+            error TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_task_runs_kind_started
+            ON task_runs(kind, started_at);
+        CREATE TABLE IF NOT EXISTS toll_flags (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id TEXT NOT NULL,
+            toll_id TEXT NOT NULL,
+            rule TEXT NOT NULL,         -- unattributed | driver_mismatch | pre_assignment
+            driver_name TEXT NOT NULL DEFAULT '',
+            driver_id TEXT NOT NULL DEFAULT '',
+            license_plate TEXT NOT NULL DEFAULT '',
+            plaza TEXT NOT NULL DEFAULT '',
+            amount REAL NOT NULL DEFAULT 0,
+            posting_dt TEXT NOT NULL DEFAULT '',
+            detail TEXT NOT NULL DEFAULT '',
+            created_at REAL NOT NULL,
+            UNIQUE(task_id, toll_id, rule)
+        );
+        CREATE INDEX IF NOT EXISTS idx_toll_flags_task ON toll_flags(task_id);"""
 
 
 def _legacy_data_dirs() -> list[str]:
@@ -150,8 +179,10 @@ def migrate_legacy_data() -> None:
 
 
 def init_db(migrate: bool = True) -> None:
-    """Create the full schema (9 tables + 1 index) and run column-level
-    migrations for pre-existing databases; one-shot per process.
+    """Create the full schema (11 tables + 3 indexes) and run column-level
+    migrations for pre-existing databases; one-shot per process. New TABLES
+    ride the CREATE-IF-NOT-EXISTS DDL, so pre-existing DBs gain them on the
+    next start without any ALTER.
     """
     if _get_schema_done():
         return

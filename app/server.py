@@ -137,6 +137,10 @@ async def _startup():
     # (killed mid-processing, or older builds that never finalized 'log'
     # messages). Runs after queued seeding so queue items stay 'queued'.
     await pipeline.recover_stuck_bubbles()
+    # Background tasks (Check Tolls) die with the process — closing the app
+    # window kills the server mid-task. Mark every still-running row
+    # interrupted so the UI never shows a phantom task.
+    db.recover_interrupted()
     pipeline.start()
     if first_run:
         await feed.publish("startup", "Driver Assistant started (dry-run by default)")
@@ -330,14 +334,14 @@ async def _shutdown():
 
 
 def create_app() -> FastAPI:
-    """Build the FastAPI app: lifecycle hooks, all 17 API routers, and the
+    """Build the FastAPI app: lifecycle hooks, all 18 API routers, and the
     MCP sub-app mount LAST (01-server.md §7.2:369-373). A root mount
     registered early would shadow every route below it (§6.2:329; R-MOUNT).
     The api modules are imported locally so their names do not shadow the
     app-level modules imported at the top (hub, knowledge, spotter)."""
     from .api import (ai_tests, alerts, channels, graph_settings, health,
                       history, hub, knowledge, models, pages, settings,
-                      sound, spotter, strata, sync, updates, ws)
+                      sound, spotter, strata, sync, tolls, updates, ws)
 
     app = FastAPI(title="Driver Assistant")
 
@@ -363,6 +367,7 @@ def create_app() -> FastAPI:
     app.include_router(knowledge.router)
     app.include_router(hub.router)
     app.include_router(sync.router)
+    app.include_router(tolls.router)
     app.include_router(ws.router)
 
     # MCP endpoint — mounted LAST so the root mount never shadows the routes

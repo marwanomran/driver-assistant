@@ -66,6 +66,16 @@ from .feed import (
     load_bubbles,
     prune_bubbles,
 )
+from .tasks import (
+    create_task,
+    get_task,
+    list_tasks,
+    finish_task,
+    add_flags,
+    task_flags,
+    running_task,
+    recover_interrupted,
+)
 
 # All 46 baseline symbols (42 functions + 4 constants) + the `config`/`pricing`
 # module attrs tests rely on.
@@ -87,4 +97,7 @@ __all__ = [
     "clear_alerts", "prune_old_alerts",
     "save_feed_event", "load_feed_events", "prune_feed_events",
     "upsert_bubble", "delete_bubble", "load_bubbles", "prune_bubbles",
+    # background task storage (Check Tolls)
+    "create_task", "get_task", "list_tasks", "finish_task",
+    "add_flags", "task_flags", "running_task", "recover_interrupted",
 ]

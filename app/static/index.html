@@ -265,9 +265,9 @@
   .review-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px;
                  border-bottom: 1px solid var(--border); background: var(--panel2); }
   .review-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
-  #manual-modal, #update-modal, #sanitize-modal, #diff-modal, #log-modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
+  #manual-modal, #update-modal, #sanitize-modal, #diff-modal, #log-modal, #toll-start-modal, #toll-task-modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
                   align-items: center; justify-content: center; z-index: 60; }
-  #manual-modal.open, #update-modal.open, #sanitize-modal.open, #diff-modal.open, #log-modal.open { display: flex; }
+  #manual-modal.open, #update-modal.open, #sanitize-modal.open, #diff-modal.open, #log-modal.open, #toll-start-modal.open, #toll-task-modal.open { display: flex; }
   /* Ask AI chat session: TWO panes — thoughts & steps on the left, the
      conversation on the right. Both resizable: drag the splitter between the
      panes, or resize the whole window by the corner grip. The grip runs its
@@ -477,6 +477,7 @@
       <div class="row">
         <button class="small" onclick="openSlackLogin()">Open Slack login</button>
         <button class="small" onclick="scanChannels()" title="Finds every channel whose name starts with 5 digits — public and private — using your token, so you can add them one by one or all at once. No browser login needed. Runs automatically on start, at most once every 30 minutes.">Scan for driver channels</button>
+        <button class="small" onclick="openTollCheck()" title="Background check of Spotter tolls against equipment assignments: unattributed tolls, driver/truck mismatches, and tolls dated before a driver's contract start. Runs in the background — the report pops up when it's done.">Check Tolls</button>
         <button class="hlp" onclick="openHelp('channels')" title="How the scan works: automatic on start, 30-minute limit — and how to add a channel manually">?</button>
         <button class="small" onclick="sessionStatus()" style="display:none">Session status</button>
         <span id="session-status" class="hint">Browser session: not captured</span>
@@ -718,6 +719,10 @@
     </div>
 
     <div class="tabpane" id="pane-history">
+      <h2 style="font-size:13px">Background tasks<button class="hlp" onclick="openTollCheck()" title="Start a new Check Tolls task" style="margin-left:6px">+</button></h2>
+      <div class="hint">Toll checks run in the background — open any task (running or finished) to see the AI's steps and report.</div>
+      <div id="toll-tasks"></div>
+      <h2 style="font-size:13px;margin-top:16px">Message decisions</h2>
       <div id="decisions"></div>
     </div>
 
@@ -914,6 +919,42 @@
   </div>
 </div>
 
+<!-- Check Tolls: start dialog + task report (steps stream via review-step WS) -->
+<div id="toll-start-modal" onclick="if (event.target === this) closeTollStart()">
+  <div class="review-box">
+    <div class="review-head">
+      <b>&#128678; Check Tolls</b>
+      <span class="hint grow">Spotter tolls vs. equipment assignments.</span>
+      <button class="small ghost" onclick="closeTollStart()">X close</button>
+    </div>
+    <div class="review-body">
+      <div class="hint">The AI checks three things: tolls with <b>no driver attribution</b>, tolls charged to a driver who is <b>not on the truck's current assignment</b>, and tolls dated <b>before a driver's contract start</b>. Pending tolls are skipped. Runs in the background &mdash; you can keep working; the report pops up when it's done and stays in History.</div>
+      <div class="row">
+        <label class="hint">Window (days)</label>
+        <input id="toll-window" type="number" min="1" max="365" value="30" style="width:90px">
+        <button class="primary small" id="toll-start-btn" onclick="startTollCheck()">Start check</button>
+        <span id="toll-start-status" class="hint grow"></span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="toll-task-modal" onclick="if (event.target === this) closeTollTask()">
+  <div class="review-box">
+    <div class="review-head">
+      <b>&#128678; Check Tolls</b>
+      <span id="toll-task-status" class="hint grow"></span>
+      <button class="small ghost" onclick="closeTollTask()">X close</button>
+    </div>
+    <div class="review-body">
+      <div id="toll-task-summary" class="hint"></div>
+      <div id="toll-task-log" class="step-log"></div>
+      <div id="toll-task-ai"></div>
+      <div id="toll-task-flags" style="max-height:220px;overflow-y:auto"></div>
+    </div>
+  </div>
+</div>
+
 <div id="manual-modal" onclick="if (event.target === this) closeManual()">
   <div id="manual-box" class="review-box">
     <div class="review-head">
@@ -1090,7 +1131,7 @@ function tab(name) {
     b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('.tabpane').forEach(p =>
     p.classList.toggle('active', p.id === 'pane-' + name));
-  if (name === 'history') loadDecisions();
+  if (name === 'history') { loadDecisions(); loadTollTasks(); }
   if (name === 'metrics') loadMetrics();
   if (name === 'channels') { loadChannels(); refreshSessionStatus(); }
   if (name === 'settings') loadSettings();
@@ -1282,6 +1323,9 @@ function addEvent(ev, replay) {
   feedInsert(div, div.dataset.sort);
   if (ev.data && ev.data.sound && !replay) playAlertSound();
   if (ev.kind === 'alert') refreshAlerts();
+  // Check Tolls finished (or failed): the alert carries the task id — pop
+  // the report open. Replay on reconnect must not re-pop old completions.
+  if (!replay && ev.data && ev.data.task_id) openTollTask(ev.data.task_id);
   if (ev.kind === 'knowledge' && !replay
       && $('pane-knowledge').classList.contains('active')) loadKnowledge();
 }
@@ -5369,6 +5413,203 @@ async function loadDecisions() {
     if (!bubbleData.has(b.key)) bubbleData.set(b.key, b);
     return `<div class="bubble st-${status}" data-key="${escapeHtml(b.key)}">${bubbleHtml(b)}</div>`;
   }).join('') : '<div class="hint">No decisions yet.</div>';
+}
+
+// ---------- check tolls (background task) ----------
+// The start dialog POSTs /api/tolls/check; the runner broadcasts its steps on
+// the review-step WS channel tagged with the task id. Opening a task
+// registers its step log in _stepTargets so live steps render in the modal;
+// the finished report (including the persisted step list) renders when done.
+// Closing the modal only unsubscribes the viewer — the task keeps running
+// server-side; reopen it any time from History.
+
+const TOLL_RULE_LABEL = {
+  unattributed: 'No driver attribution',
+  driver_mismatch: 'Driver / truck mismatch',
+  pre_assignment: 'Toll before contract start',
+};
+let _tollTaskId = '';    // task currently open in the modal ('' = none)
+let _tollPoll = null;    // interval id while watching a running task
+
+function tollStatusIcon(status) {
+  if (status === 'done') return '✅';
+  if (status === 'failed') return '❌';
+  if (status === 'interrupted') return '⚠️';
+  return '⏳';
+}
+
+function openTollCheck() {
+  $('toll-window').value = 30;
+  $('toll-start-status').textContent = '';
+  $('toll-start-btn').disabled = false;
+  $('toll-start-modal').classList.add('open');
+}
+
+function closeTollStart() { $('toll-start-modal').classList.remove('open'); }
+
+async function startTollCheck() {
+  const btn = $('toll-start-btn');
+  const status = $('toll-start-status');
+  const days = parseInt($('toll-window').value, 10) || 30;
+  btn.disabled = true;
+  status.textContent = 'Starting…';
+  try {
+    const r = await fetch('/api/tolls/check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ window_days: days }),
+    });
+    const j = await r.json();
+    if (r.status === 409) {          // one at a time — open the running one
+      status.textContent = j.error || 'A check is already running.';
+      closeTollStart();
+      openTollTask(j.task_id);
+      return;
+    }
+    if (!r.ok || !j.ok) {
+      status.textContent = j.error || 'Request failed (' + r.status + ')';
+      return;
+    }
+    closeTollStart();
+    loadTollTasks();
+    openTollTask(j.task_id);
+  } catch (e) {
+    status.textContent = 'Could not start the check: ' + e;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function loadTollTasks() {
+  const box = $('toll-tasks');
+  if (!box) return;
+  try {
+    const r = await fetch('/api/tolls/check/tasks');
+    const j = await r.json();
+    const tasks = j.tasks || [];
+    box.innerHTML = tasks.length ? tasks.map(t => {
+      const s = t.summary || {};
+      const when = new Date((t.started_at || 0) * 1000).toLocaleString();
+      let sub;
+      if (t.status === 'running') sub = 'running…';
+      else if (s.tolls !== undefined)
+        sub = s.tolls + ' tolls · ' + (s.flags || 0) + ' flags';
+      else sub = t.status;
+      if (t.error) sub += ' — ' + t.error;
+      return '<div class="bubble" style="cursor:pointer" '
+           + 'onclick="openTollTask(\'' + escapeHtml(t.id) + '\')">'
+           + '<div>' + tollStatusIcon(t.status) + ' Check Tolls — last '
+           + escapeHtml(String(t.window_days)) + ' days</div>'
+           + '<div class="hint">' + escapeHtml(when) + ' · '
+           + escapeHtml(sub) + '</div></div>';
+    }).join('')
+      : '<div class="hint">No toll checks yet — start one with the + button '
+        + 'or the Check Tolls button on the Channels tab.</div>';
+  } catch (e) {
+    box.innerHTML = '<div class="hint">Could not load tasks: '
+                  + escapeHtml(String(e)) + '</div>';
+  }
+}
+
+// Render persisted steps of a finished task (live steps already streamed
+// into the log while it ran — never duplicate them).
+function renderTollSteps(steps) {
+  const log = $('toll-task-log');
+  if (log.querySelector('.rstep')) return;      // live steps already there
+  if (!steps.length) {
+    log.innerHTML = '<div class="hint">No steps recorded for this task.</div>';
+    return;
+  }
+  for (const s of steps) addStepTo(log, s);
+}
+
+async function refreshTollTask() {
+  const id = _tollTaskId;
+  if (!id) return;
+  let j = null, ok = false;
+  try {
+    const r = await fetch('/api/tolls/check/' + encodeURIComponent(id));
+    ok = r.ok;
+    j = await r.json();
+  } catch (e) { return; }            // transient network hiccup; poll retries
+  if (_tollTaskId !== id || !j) return;   // modal moved to another task
+  if (!ok || !j.task) {
+    $('toll-task-status').textContent = (j && j.error) || 'Task not found.';
+    return;
+  }
+  const t = j.task;
+  const s = t.summary || {};
+  const rep = t.report || {};
+  const running = t.status === 'running';
+  $('toll-task-status').textContent = tollStatusIcon(t.status) + ' '
+    + t.status + ' — last ' + t.window_days + ' days';
+  if (running) {
+    $('toll-task-summary').textContent =
+      'Checking Spotter — steps appear in the log below…';
+    $('toll-task-ai').innerHTML = '';
+    $('toll-task-flags').innerHTML = '';
+    return;
+  }
+  // Finished: render the full report once, then stop polling.
+  if (_tollPoll) { clearInterval(_tollPoll); _tollPoll = null; }
+  const bits = [];
+  if (s.tolls !== undefined) bits.push(s.tolls + ' tolls');
+  if (s.total_amount !== undefined)
+    bits.push('$' + Number(s.total_amount).toFixed(2) + ' total');
+  if (s.flags !== undefined) bits.push(s.flags + ' flags');
+  if (s.by_rule)
+    bits.push(Object.keys(s.by_rule).map(k =>
+      (TOLL_RULE_LABEL[k] || k) + ': ' + s.by_rule[k]).join(', '));
+  $('toll-task-summary').textContent =
+    bits.join(' · ') || (t.error ? 'Failed: ' + t.error : '');
+  renderTollSteps(rep.steps || []);
+  const ai = rep.ai || '';
+  const aiErr = rep.ai_error || '';
+  $('toll-task-ai').innerHTML =
+    (ai ? '<div class="hint" style="white-space:pre-wrap">'
+          + escapeHtml(ai) + '</div>' : '')
+    + (aiErr ? '<div class="hint">AI analysis unavailable: '
+               + escapeHtml(aiErr) + '</div>' : '');
+  const flags = j.flags || [];
+  $('toll-task-flags').innerHTML = flags.length ? flags.map(f => {
+    const label = TOLL_RULE_LABEL[f.rule] || f.rule;
+    const meta = [f.driver_name || f.driver_id || 'no driver',
+                  f.license_plate, f.plaza, f.posting_dt]
+      .filter(Boolean).join(' · ');
+    return '<div class="alert-item"><div class="grow">'
+         + '<b>' + escapeHtml(label) + '</b>'
+         + '<div class="hint">' + escapeHtml(f.detail || '') + '</div>'
+         + '<div class="hint">' + escapeHtml(meta) + '</div></div>'
+         + '<div><b>$' + Number(f.amount || 0).toFixed(2) + '</b></div>'
+         + '</div>';
+  }).join('') : '<div class="hint">No flags — tolls look clean.</div>';
+  loadTollTasks();                    // keep the History list fresh
+}
+
+async function openTollTask(id) {
+  if (!id) return;
+  _tollTaskId = id;
+  $('toll-task-modal').classList.add('open');
+  $('toll-task-status').textContent = 'Loading…';
+  $('toll-task-summary').textContent = '';
+  $('toll-task-ai').innerHTML = '';
+  $('toll-task-flags').innerHTML = '';
+  // Register the log so live review-step events for this task render.
+  beginStepLog(id, $('toll-task-log'));
+  if (_tollPoll) { clearInterval(_tollPoll); _tollPoll = null; }
+  await refreshTollTask();
+  // Poll until the task finishes (refreshTollTask stops the interval itself).
+  _tollPoll = setInterval(refreshTollTask, 3000);
+}
+
+function closeTollTask() {
+  $('toll-task-modal').classList.remove('open');
+  if (_tollPoll) { clearInterval(_tollPoll); _tollPoll = null; }
+  // Unsubscribe only: the task keeps running server-side regardless.
+  const log = $('toll-task-log');
+  for (const k of Object.keys(_stepTargets))
+    if (_stepTargets[k] === log) delete _stepTargets[k];
+  _tollTaskId = '';
 }
 
 // ---------- metrics ----------
