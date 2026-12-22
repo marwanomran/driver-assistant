@@ -775,7 +775,7 @@
     </div>
 
     <div class="tabpane" id="pane-history">
-      <h2 style="font-size:13px">History<button class="hlp" onclick="openTollCheck()" title="Start a new Toll Ownership Check task" style="margin-left:6px">+</button></h2>
+      <h2 style="font-size:13px">History</h2>
       <div class="hint">Background tasks and message decisions in one feed, newest first. Open any toll check to see the AI's steps and report.</div>
       <div id="history-feed"></div>
     </div>
@@ -5531,7 +5531,7 @@ function renderHistoryFeed() {
   items.sort((a, b) => b.ts - a.ts);      // newest first, both kinds mixed
   box.innerHTML = items.length
     ? items.map(i => i.html).join('')
-    : '<div class="hint">No history yet — start a toll check with the + button.</div>';
+    : '<div class="hint">No history yet — start a Toll Ownership Check with the Tasks button.</div>';
 }
 
 async function loadDecisions() {
@@ -5963,7 +5963,7 @@ function toggleTasksMenu(ev) {
   menu.classList.add('open');
   menu.innerHTML =
     '<div class="tmi" onclick="closeTasksMenu(); openTollCheck();">'
-    + '&#65291; Start a new toll check&hellip;</div>'
+    + '&#65291; Start a new Toll Ownership Check&hellip;</div>'
     + '<div class="hint" style="padding:4px 10px">Past runs are in the '
     + 'History tab as task cards.</div>';
 }
