@@ -7,16 +7,18 @@ from .connection import _conn
 
 def create_alert(kind: str, title: str, body: str, link: str = "",
                  channel_id: str = "", channel_name: str = "",
-                 message_ts: str = "") -> int:
+                 message_ts: str = "", task_id: str = "") -> int:
     """Persist an alert; returns the new alert id. `message_ts` is the driver
     message's Slack ts — the Alerts tab uses it to reply inside that thread.
+    `task_id` ties the alert to a background task (Check Tolls) so that task's
+    report window can acknowledge it directly.
     """
     con = _conn()
     cur = con.execute(
         "INSERT INTO alerts(kind,channel_id,channel_name,title,body,link,ack,"
-        "message_ts,created_at) VALUES(?,?,?,?,?,?,0,?,?)",
+        "message_ts,task_id,created_at) VALUES(?,?,?,?,?,?,0,?,?,?)",
         (kind, channel_id, channel_name, title, body, link, message_ts,
-         time.time()))
+         task_id, time.time()))
     con.commit()
     rid = cur.lastrowid
     con.close()
@@ -77,6 +79,20 @@ def acknowledge_all_alerts() -> int:
     con = _conn()
     cur = con.execute("UPDATE alerts SET ack=1, acked_at=? WHERE ack=0",
                       (time.time(),))
+    con.commit()
+    n = cur.rowcount
+    con.close()
+    return n
+
+
+def acknowledge_task_alerts(task_id: str) -> int:
+    """Ack every unacknowledged alert tied to this task id; returns count.
+    The Check Tolls report window uses this so its Acknowledge button only
+    touches its own alert."""
+    con = _conn()
+    cur = con.execute(
+        "UPDATE alerts SET ack=1, acked_at=? WHERE task_id=? AND ack=0",
+        (time.time(), task_id))
     con.commit()
     n = cur.rowcount
     con.close()

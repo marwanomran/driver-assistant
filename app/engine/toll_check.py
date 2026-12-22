@@ -897,7 +897,7 @@ async def run_check(task_id: str) -> None:
     else:
         title, body = "Toll Ownership Check failed", error or "unknown error"
     try:
-        db.create_alert("toll-check", title, body)
+        db.create_alert("toll-check", title, body, task_id=task_id)
     except Exception:
         pass
     try:

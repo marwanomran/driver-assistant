@@ -33,6 +33,7 @@ def test_toll_routes_are_mounted():
     assert "/api/tolls/check" in paths
     assert "/api/tolls/check/tasks" in paths
     assert "/api/tolls/check/{task_id}" in paths
+    assert "/api/tolls/check/{task_id}/alert-ack" in paths
 
 
 class _FakeCM:

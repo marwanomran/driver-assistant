@@ -45,3 +45,14 @@ async def get_toll_check(task_id: str):
         return JSONResponse({"ok": False, "error": "task not found"},
                             status_code=404)
     return {"ok": True, "task": t, "flags": db.task_flags(task_id)}
+
+
+@router.post("/api/tolls/check/{task_id}/alert-ack")
+async def acknowledge_toll_alert(task_id: str):
+    """Acknowledge the alert(s) this task raised (the report window's
+    Acknowledge button). Returns how many were acked — 0 when the alert was
+    already acked or never raised."""
+    if not db.get_task(task_id):
+        return JSONResponse({"ok": False, "error": "task not found"},
+                            status_code=404)
+    return {"ok": True, "acknowledged": db.acknowledge_task_alerts(task_id)}

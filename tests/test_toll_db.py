@@ -92,3 +92,22 @@ def test_list_tasks_filters_kind(fresh_db):
     items = db.list_tasks("toll_check")
     assert [t["id"] for t in items] == [a]
     assert len(db.list_tasks()) == 2
+
+
+def test_alert_task_id_roundtrip(fresh_db):
+    _init(fresh_db)
+    db.create_alert("toll-check", "T", "B", task_id="t123")
+    rows = db.list_alerts()
+    assert rows[0]["task_id"] == "t123"
+    assert rows[0]["ack"] == 0
+
+
+def test_acknowledge_task_alerts(fresh_db):
+    _init(fresh_db)
+    db.create_alert("toll-check", "T", "B", task_id="t1")
+    db.create_alert("toll-check", "T", "B", task_id="t1")
+    db.create_alert("toll-check", "T", "B", task_id="t2")
+    assert db.acknowledge_task_alerts("t1") == 2
+    acked = {r["task_id"]: r["ack"] for r in db.list_alerts()}
+    assert acked["t1"] == 1 and acked["t2"] == 0
+    assert db.acknowledge_task_alerts("t1") == 0   # nothing left to ack

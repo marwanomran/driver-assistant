@@ -264,6 +264,7 @@ def test_run_check_happy_path(wired, monkeypatch):
     alerts = _alerts()
     assert len(alerts) == 1
     assert alerts[0]["kind"] == "toll-check"
+    assert alerts[0]["task_id"] == tid   # report window can ack THIS alert
 
     alert_events = [p for p in wired["published"] if p[0] == "alert"]
     assert alert_events, "completion must publish an alert event"

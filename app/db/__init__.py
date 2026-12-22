@@ -56,6 +56,7 @@ from .alerts import (
     has_unacked_alert,
     acknowledge_alert,
     acknowledge_all_alerts,
+    acknowledge_task_alerts,
     clear_alerts,
     prune_old_alerts,
 )
@@ -97,6 +98,7 @@ __all__ = [
     "cancel_delayed_for_message",
     "create_alert", "get_alert", "list_alerts", "unacked_count",
     "has_unacked_alert", "acknowledge_alert", "acknowledge_all_alerts",
+    "acknowledge_task_alerts",
     "clear_alerts", "prune_old_alerts",
     "save_feed_event", "load_feed_events", "prune_feed_events",
     "upsert_bubble", "delete_bubble", "load_bubbles", "prune_bubbles",

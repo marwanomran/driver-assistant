@@ -996,6 +996,9 @@
     <div class="review-head">
       <b>&#128678; Toll Ownership Check</b>
       <span id="toll-task-status" class="hint grow"></span>
+      <button id="toll-task-ack" class="small primary" style="display:none"
+              title="Acknowledge this check's alert — stops the alert sound"
+              onclick="ackTollTaskAlert()">Acknowledge</button>
       <button class="small ghost" onclick="closeTollTask()">X close</button>
     </div>
     <div id="toll-task-panes">
@@ -5656,6 +5659,7 @@ async function refreshTollTask() {
   const rep = t.report || {};
   const running = t.status === 'running';
   $('toll-task-status').textContent = tollStatusIcon(t.status) + ' ' + t.status;
+  updateTollTaskAlert();   // Acknowledge button follows this task's alert
   const wk = $('toll-task-week');
   if (running) {
     wk.textContent = 'Checking Spotter \u2014 steps stream in the left pane\u2026';
@@ -5825,6 +5829,7 @@ async function openTollTask(id) {
   $('toll-task-stats').innerHTML = '';
   $('toll-task-ai').innerHTML = '';
   $('toll-task-flags').innerHTML = '';
+  $('toll-task-ack').style.display = 'none';  // shown once alert state is known
   // Register the log so live review-step events for this task render.
   beginStepLog(id, $('toll-task-log'));
   if (_tollPoll) { clearInterval(_tollPoll); _tollPoll = null; }
@@ -5841,6 +5846,25 @@ function closeTollTask() {
   for (const k of Object.keys(_stepTargets))
     if (_stepTargets[k] === log) delete _stepTargets[k];
   _tollTaskId = '';
+}
+
+// Acknowledge button for the report window: visible while this task's alert
+// is unacknowledged (the same alert the Alerts tab lists). Clicking it acks
+// server-side, then refreshes the badge and the alert sound loop.
+function updateTollTaskAlert() {
+  const b = $('toll-task-ack');
+  if (!b) return;
+  const has = (_alertCache || []).some(a => a.task_id === _tollTaskId && !a.ack);
+  b.style.display = has ? '' : 'none';
+}
+async function ackTollTaskAlert() {
+  if (!_tollTaskId) return;
+  try {
+    await fetch('/api/tolls/check/' + encodeURIComponent(_tollTaskId) + '/alert-ack',
+                { method: 'POST' });
+  } catch (e) { /* the next poll / refresh fixes the button state */ }
+  await refreshAlerts();       // cache + badge + syncLoopWithAlerts
+  updateTollTaskAlert();
 }
 
 // Backdrop-click guard for the report window: a grip/splitter drag released

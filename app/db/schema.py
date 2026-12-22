@@ -60,7 +60,8 @@ _SCHEMA_SQL = """        CREATE TABLE IF NOT EXISTS settings (
             link TEXT,
             ack INTEGER DEFAULT 0,       -- 0 = pending acknowledgment
             created_at REAL NOT NULL,
-            acked_at REAL
+            acked_at REAL,
+            task_id TEXT DEFAULT ''      -- background task that raised this alert
         );
         CREATE TABLE IF NOT EXISTS feed_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -205,6 +206,22 @@ def init_db(migrate: bool = True) -> None:
     acols = {r["name"] for r in con.execute("PRAGMA table_info(alerts)").fetchall()}
     if "message_ts" not in acols:
         con.execute("ALTER TABLE alerts ADD COLUMN message_ts TEXT DEFAULT ''")
+    if "task_id" not in acols:
+        con.execute("ALTER TABLE alerts ADD COLUMN task_id TEXT DEFAULT ''")
+        # One-time backfill: toll-check alerts were created right after their
+        # task finished — tie each to the toll_check task that finished
+        # closest in time, so older alerts get the in-window Acknowledge too.
+        for r in con.execute(
+                "SELECT id, created_at FROM alerts "
+                "WHERE kind='toll-check' AND task_id=''").fetchall():
+            t = con.execute(
+                "SELECT id, finished_at FROM task_runs "
+                "WHERE kind='toll_check' AND finished_at IS NOT NULL "
+                "ORDER BY ABS(finished_at - ?) LIMIT 1",
+                (r["created_at"],)).fetchone()
+            if t is not None and abs((t["finished_at"] or 0) - r["created_at"]) <= 10:
+                con.execute("UPDATE alerts SET task_id=? WHERE id=?",
+                            (t["id"], r["id"]))
     ucols = {r["name"] for r in con.execute("PRAGMA table_info(ai_usage)").fetchall()}
     if "estimated" not in ucols:
         con.execute("ALTER TABLE ai_usage ADD COLUMN estimated INTEGER NOT NULL DEFAULT 0")
