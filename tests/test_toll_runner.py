@@ -18,19 +18,20 @@ from app.integrations import tms
 from app.integrations.ai import AIError
 from app.integrations.tms import SpotterError
 
-# Tolls inside the PAY CYCLE: the runner scopes everything to the cycle the
-# pay run carries — FakeSpotter's payroll rows state payStartDate/payEndDate
-# 2026-12-15..2026-12-21 (Tuesday..Monday) for pay date 2026-12-24. Cycle
-# membership follows the POSTING date; the ownership rule follows the EXIT
-# date against the truck's assignment change-log (LOGS below).
+# The runner scopes EVERY pending row of a driver the pay run charges,
+# regardless of posting date (the Tolls tab list == the payroll total).
+# FakeSpotter's payroll rows state payStartDate/payEndDate
+# 2026-12-15..2026-12-21 (Tuesday..Monday) for pay date 2026-12-24; the
+# cycle is reported as context. The ownership rule follows the EXIT date
+# against the truck's assignment change-log (LOGS below).
 #   TOLL       — driver "111" (Ann) charged to truck "12211"; the log shows
 #                None -> Ann (111) on 2026-11-01 (open window) and the toll
 #                EXITED 2026-12-18 inside it -> no flag.
 #   TOLL_FLAG  — driver "222" (Bob) on the same truck; the log shows
 #                None -> Bob (222) on 2026-12-16 12:00, but the toll EXITED
 #                2026-12-16 10:00 — before his window -> outside_assignment.
-#   TOLL_OUT   — same as TOLL_FLAG but POSTED before the cycle: outside it
-#                -> excluded by scoping even though it would flag.
+#   TOLL_OUT   — same as TOLL_FLAG but POSTED before the cycle: dates do
+#                not matter -> included by scoping and flagged.
 _POSTING = datetime(2026, 12, 18, 8, 30, tzinfo=timezone.utc)  # Friday, in cycle
 POSTING = _POSTING.strftime("%Y-%m-%d %H:%M:%S UTC")
 PAY_DATE = "2026-12-24"
@@ -280,11 +281,29 @@ def test_run_check_happy_path(wired, monkeypatch):
     assert chat_calls, "AI analysis must run when a chat provider exists"
 
 
-def test_run_check_scopes_to_pay_cycle(wired, monkeypatch):
-    """The report covers the pay cycle only: tolls dated outside it are
-    excluded from counts, flags and totals (even when they'd be flagged)."""
-    fake = FakeSpotter(tolls_rows=[TOLL, TOLL_FLAG, TOLL_OUT],
-                       asg_rows=[ASG])
+def test_run_check_scopes_to_charged_drivers_regardless_of_date(wired, monkeypatch):
+    """Every pending row of a charged driver is inspected regardless of
+    posting date — the Tolls tab list equals the payroll total to the penny.
+    Rows of drivers the run does not charge and orphan rows stay out."""
+    payroll = [
+        {"driverId": "111", "driverName": "Ann", "status": ":active",
+         "tolls": 47.84, "payStartDate": CYCLE_START,
+         "payEndDate": CYCLE_END},
+        {"driverId": "222", "driverName": "Bob", "status": ":active",
+         "tolls": 24.00, "payStartDate": CYCLE_START,
+         "payEndDate": CYCLE_END},
+    ]
+    t_other = {"id": "t8", "driverId": "999", "truckId": "12211",
+               "postingDt": POSTING, "exitDt": "2026-12-18 07:00:00 UTC",
+               "amount": 50.00, "plaza": "Plaza-Q", "licensePlate": "NOPE",
+               "isPending": True}
+    t_orphan = {"id": "t7", "driverId": "", "truckId": "12211",
+                "postingDt": POSTING, "exitDt": "2026-12-18 07:00:00 UTC",
+                "amount": 30.00, "plaza": "Plaza-R", "licensePlate": "ORPH",
+                "isPending": True}
+    fake = FakeSpotter(
+        tolls_rows=[TOLL, TOLL_FLAG, TOLL_OUT, t_other, t_orphan],
+        asg_rows=[ASG], payroll_rows=payroll)
     monkeypatch.setattr(tms, "SpotterClient", lambda: fake)
     monkeypatch.setattr("app.knowledge_agent.run_chat",
                         _chat(result={"final": "clean"}))
@@ -294,13 +313,17 @@ def test_run_check_scopes_to_pay_cycle(wired, monkeypatch):
 
     t = db.get_task(tid)
     assert t["status"] == "done"
-    # only the in-cycle tolls survive scoping: 2 tolls, $59.84, one flag
-    assert t["summary"]["tolls"] == 2
-    assert t["summary"]["total_amount"] == 59.84
-    assert t["summary"]["flags"] == 1
+    # the out-of-cycle row (t9) is in: 3 rows, $71.84 == the payroll total,
+    # two flags (t2 and t9 exited before Bob's window); driver 999 and the
+    # orphan row stay out
+    assert t["summary"]["tolls"] == 3
+    assert t["summary"]["total_amount"] == 71.84
+    assert t["summary"]["driver_toll_total"] == 71.84
+    assert t["summary"]["total_amount"] == t["summary"]["driver_toll_total"]
+    assert t["summary"]["flags"] == 2
     assert t["report"]["cycle"] == {"start": CYCLE_START, "end": CYCLE_END}
     ids = [f["toll_id"] for f in db.task_flags(tid)]
-    assert ids == ["t2"]            # the outside-cycle mismatch (t9) is excluded
+    assert ids == ["t2", "t9"]
 
 
 def test_run_check_unchecked_when_no_assignment_log(wired, monkeypatch):

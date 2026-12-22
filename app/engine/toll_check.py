@@ -8,17 +8,15 @@ toll happened?** Tolls exited outside the driver's assignment windows are
 charged to someone who did not incur them — the driver is paying for a toll
 they did not drive.
 
-The report covers the PAY CYCLE only: Tuesday -> Monday, the cycle the pay
-run itself carries. The calculator payload's payroll rows state it
-(`payStartDate`/`payEndDate`, e.g. 2026-12-15..2026-12-21 for pay date
-2026-12-24) and the runner takes the cycle from them. Cycle membership
-follows the POSTING date; the ownership rule follows the EXIT date. When no
-payroll row carries dates, the cycle is derived from the pay date (the
-Tuesday..Monday week ending the Monday on or before it).
-
-Scope: only PENDING toll rows of drivers whose payroll `tolls` > 0 — the
-charges the coming payroll run will pay out, matching the Calculator's
-per-driver totals to the penny; posted/reconciled rows are excluded.
+Scope: EVERY PENDING toll row of a driver the pay run charges (payroll
+`tolls` > 0), regardless of posting date — Spotter's Tolls column is
+exactly that sum, so the inspected total always equals the attributed
+total to the penny, per driver. Posted/reconciled rows and rows of drivers
+the run does not charge are excluded. The pay cycle (Tuesday -> Monday,
+from the payroll rows' `payStartDate`/`payEndDate`, e.g.
+2026-12-15..2026-12-21 for pay date 2026-12-24; fallback: derived from the
+pay date) is reported as context only. The ownership rule follows the EXIT
+date.
 Per-driver toll totals come from the pay run's payroll rows — the Spotter
 UI's Tolls column, attributed server-side: every driver on the run, their
 $ total, who is clean (no tolls). That is what the report shows per driver,
@@ -135,11 +133,7 @@ def _toll_date(toll: dict):
     return None
 
 
-def _posting_date(toll: dict):
-    """The posting date (when the charge lands): pay-cycle membership
-    follows it; falls back to the exit/created date when missing."""
-    dt = parse_spotter_dt(toll.get("postingDt"))
-    return dt if dt is not None else _toll_date(toll)
+
 
 
 def _is_pending(toll: dict) -> bool:
@@ -351,14 +345,7 @@ def _cycle_bounds(payroll_rows, pay_date):
     return monday - timedelta(days=6), monday
 
 
-def _in_cycle(toll, cycle_start, cycle_end) -> bool:
-    """True when the toll's POSTING date falls inside the pay cycle
-    [start, end] (both ends inclusive — the cycle's Monday is its last
-    day). Cycle membership follows posting (when the charge lands); the
-    ownership rule separately follows the exit date. Rows with no
-    parseable date cannot be placed in a cycle: excluded."""
-    dt = _posting_date(toll)
-    return dt is not None and cycle_start <= dt.date() <= cycle_end
+
 
 
 def _coverage(tolls) -> dict:
@@ -538,8 +525,7 @@ def _ai_prompt(summary: dict, flags: list) -> str:
              f"{summary.get('pay_date', '?')}), across "
              f"{len(summary.get('companies') or [])} companies: "
              f"${summary.get('driver_toll_total', 0):.2f} in tolls attributed "
-             f"to drivers; {summary.get('tolls', 0)} toll rows in the cycle "
-             f"(${summary.get('total_amount', 0):.2f}); "
+             f"to drivers across {summary.get('tolls', 0)} pending rows; "
              f"{summary.get('flags', 0)} tolls exited outside the charged driver's assignment windows "
              f"(${summary.get('flag_amount', 0):.2f}); {summary.get('unchecked', 0)} unchecked."]
     dv = summary.get("drivers") or {}
@@ -609,11 +595,10 @@ async def run_check(task_id: str) -> None:
             companies = [{"id": original_id,
                           "name": current.get("name") or "Spotter"}]
 
-        # PAY CYCLE scope: the Tuesday->Monday cycle the pay run carries,
-        # taken from the payroll rows' payStartDate/payEndDate (fallback:
-        # derived from the pay date), derived once from the first company
-        # that answers. Raw toll rows dated outside the cycle are excluded
-        # from counts, flags and the AI analysis.
+        # The pay cycle (Tuesday->Monday) the pay run carries, taken from
+        # the payroll rows' payStartDate/payEndDate (fallback: derived from
+        # the pay date), derived once from the first company that answers.
+        # Context only: scope follows the run's charged drivers, not dates.
         pay_date = ""
         cycle_start = cycle_end = None
         blocks: list = []            # per-company report blocks (all MCs)
@@ -647,22 +632,19 @@ async def run_check(task_id: str) -> None:
                     pay_date = pd
                     cycle_start, cycle_end = _cycle_bounds(payroll_rows, pd)
                 pay_date = pay_date or pd
-                # Scope: PENDING rows only (the charges the coming payroll
-                # run will pay out — they reconcile to the Calculator's
-                # per-driver totals to the penny), inside the pay cycle,
-                # and belonging to a driver the run charges (payroll `tolls`
-                # > 0); orphan rows (no driverId) stay in for the
-                # unattributed grace rule. Posted/reconciled rows are out.
+                # Scope: EVERY PENDING row of a driver the run charges
+                # (payroll `tolls` > 0), regardless of posting date — the
+                # Calculator's Tolls tab lists exactly these, and the
+                # payroll total equals their sum to the penny. Orphan rows
+                # (no driverId) tie to no driver's total: out. Posted/
+                # reconciled rows are out.
                 pp = _payroll_picture(payroll_rows)
                 toll_ids = {d["driver_id"] for d in pp["toll_drivers"]
                             if d["driver_id"]}
                 scoped = [t for t in tolls
                           if isinstance(t, dict)
                           and _is_pending(t)
-                          and _in_cycle(t, cycle_start, cycle_end)
-                          and (not str(t.get("driverId") or "").strip()
-                               or str(t.get("driverId") or "").strip()
-                               in toll_ids)]
+                          and str(t.get("driverId") or "").strip() in toll_ids]
                 c_total = round(sum(_amount(t) for t in scoped), 2)
                 cov = _coverage(scoped)
                 if cov["start"] and (not cov_start or cov["start"] < cov_start):
@@ -877,9 +859,8 @@ async def run_check(task_id: str) -> None:
             title = (f"Toll Ownership Check: clean — pay date "
                      f"{summary.get('pay_date', '?')}")
         body = (f"${summary.get('driver_toll_total', 0):.2f} in tolls "
-                f"attributed to drivers; {summary.get('tolls', 0)} toll rows "
-                f"in the cycle (${summary.get('total_amount', 0):.2f}) "
-                f"({summary.get('cycle_start', '?')} to "
+                f"attributed to drivers across {summary.get('tolls', 0)} "
+                f"pending rows ({summary.get('cycle_start', '?')} to "
                 f"{summary.get('cycle_end', '?')}, pay date "
                 f"{summary.get('pay_date', '?')}) across "
                 f"{len(summary.get('companies') or [])} companies; "

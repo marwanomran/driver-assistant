@@ -5682,7 +5682,7 @@ async function refreshTollTask() {
   else if (s.pay_date) head = 'Pay date ' + escapeHtml(s.pay_date);
   else head = 'Last ' + escapeHtml(String(t.window_days || '?')) + ' days';
   wk.innerHTML = head;
-  // Stat cards: per-driver toll total + cycle rows, and the flagged subset
+  // Stat cards: per-driver toll total + pending rows, and the flagged subset
   // up front; the rule breakdown sits under them as chips.
   let statsHtml = '';
   if (t.error) {
@@ -5696,11 +5696,7 @@ async function refreshTollTask() {
                + '<div class="l">tolls attributed to drivers</div></div>');
     if (s.tolls !== undefined)
       cards.push('<div class="stat"><div class="n">' + s.tolls + '</div>'
-               + '<div class="l">toll rows in the cycle</div></div>');
-    if (s.total_amount !== undefined)
-      cards.push('<div class="stat"><div class="n">$'
-               + Number(s.total_amount).toFixed(2) + '</div>'
-               + '<div class="l">total charged</div></div>');
+               + '<div class="l">pending toll rows</div></div>');
     if (s.flags !== undefined) {
       const cls = s.flags ? 'stat hot' : 'stat good';
       cards.push('<div class="' + cls + '"><div class="n">' + s.flags + '</div>'
